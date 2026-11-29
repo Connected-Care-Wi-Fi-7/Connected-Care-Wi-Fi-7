@@ -17,7 +17,7 @@ You can use two antennas on an NIC to calculate the angle of arrival, giving you
 
 Intersecting the ellipse and ray gives you the estimated position.
 
-this method can estimate a position with a single sender-receiver link, however accuracy increases the more links you add, as you can calculate a mean position estimate, and therefore reduce expected error.
+This method can estimate a position with a single sender-receiver link, however accuracy increases with more links, as you can calculate a mean position estimate, and therefore reduce expected error.
 
 ![alt text](image.png)
 
