@@ -19,7 +19,7 @@ Intersecting the ellipse and ray gives you the estimated position.
 
 this method can estimate a position with a single sender-receiver link, however accuracy increases the more links you add, as you can calculate a mean position estimate, and therefore reduce expected error.
 
-![[Pasted image 20261129155202.png|700]]
+![alt text](image.png)
 
 # 2.  Link Weighting
 
@@ -33,13 +33,15 @@ The highest scoring voxel is where the links agree motion occured.
 
 If you don't have every voxel covered by a strip, you won't detect motion there; this method requires lots of hardware to cover the whole space.
 
-![[Pasted image 20261129155230.png|700]]
+
+![alt text](image.png)
 
 # 3. Fresnel Zones
 
 The same idea with the same assumption as link weighting, however instead of rectangular strips, we use mathematically defined elliptic zones. Same point about having all voxels covered applies here.
 
-![[Pasted image 20261129155251.png|700]]
+
+![alt text](image.png)
 
 # 4. Simple Tomography
 
@@ -51,7 +53,7 @@ Solve the simultaneous equations to find the motion score for each voxel. The hi
 
 Same point about having all voxels covered applies here.
 
-![[Pasted image 20261129155315.png|700]]
+![alt text](image.png)
 
 # Hardware Requirements Comparison
 
