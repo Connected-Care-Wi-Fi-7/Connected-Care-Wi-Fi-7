@@ -3,6 +3,8 @@ use std::{collections::HashSet, fs, io, path::Path};
 use serde::Deserialize;
 use thiserror::Error;
 
+const NANOS_PER_MILLISECOND: u64 = 1_000_000;
+
 /// A room scene whose duration and occupant paths have been validated.
 #[derive(Debug)]
 pub struct Scene(SceneFile);
@@ -30,6 +32,19 @@ pub struct Occupant {
 pub struct Keyframe {
     /// Milliseconds since the start of the scene.
     pub time_ms: u64,
+    /// Horizontal x position in metres.
+    pub x_m: f64,
+    /// Horizontal y position in metres.
+    pub y_m: f64,
+    /// Vertical extent above the floor in metres.
+    pub height_m: f64,
+}
+
+/// An occupant's pose at a sampled scene time.
+#[derive(Debug)]
+pub struct OccupantSample {
+    /// Numeric ID of the scripted occupant.
+    pub id: u64,
     /// Horizontal x position in metres.
     pub x_m: f64,
     /// Horizontal y position in metres.
@@ -79,7 +94,12 @@ impl Scene {
     /// Returns an error for malformed TOML or an invalid scene.
     pub fn from_toml(contents: &str) -> Result<Self, SceneLoadError> {
         let file: SceneFile = toml::from_str(contents)?;
-        if file.duration_ms == 0 || file.duration_ms.checked_mul(1_000_000).is_none() {
+        if file.duration_ms == 0
+            || file
+                .duration_ms
+                .checked_mul(NANOS_PER_MILLISECOND)
+                .is_none()
+        {
             return Err(SceneLoadError::InvalidDuration);
         }
         let mut ids = HashSet::new();
@@ -114,8 +134,69 @@ impl Scene {
         self.0.duration_ms
     }
 
+    /// Returns the scene duration in nanoseconds.
+    pub fn duration_ns(&self) -> u64 {
+        self.duration_ms() * NANOS_PER_MILLISECOND
+    }
+
     /// Returns the occupants in file order. An empty slice describes an empty room.
     pub fn occupants(&self) -> &[Occupant] {
         &self.0.occupants
+    }
+
+    /// Samples all occupants in file order at a time in nanoseconds from scene start.
+    ///
+    /// Exact keyframe times return the scripted pose. Times between keyframes
+    /// use linear interpolation. The end of the scene is valid. Later times
+    /// return `None`, and an empty room returns an empty iterator.
+    pub fn sample_at_ns(&self, time_ns: u64) -> Option<impl Iterator<Item = OccupantSample> + '_> {
+        if time_ns > self.duration_ns() {
+            return None;
+        }
+        Some(
+            self.occupants()
+                .iter()
+                .map(move |occupant| occupant.sample(time_ns)),
+        )
+    }
+}
+
+impl Occupant {
+    fn sample(&self, time_ns: u64) -> OccupantSample {
+        let keyframes = &self.keyframes;
+        let time_of = |frame: &Keyframe| frame.time_ms * NANOS_PER_MILLISECOND;
+        let [x_m, y_m, height_m] = match keyframes.binary_search_by_key(&time_ns, time_of) {
+            Ok(index) => {
+                let frame = &keyframes[index];
+                [frame.x_m, frame.y_m, frame.height_m]
+            }
+            // The validated path spans the scene, so a non-exact time has two neighbours.
+            Err(next) => {
+                let start = &keyframes[next - 1];
+                let end = &keyframes[next];
+                let start_ns = time_of(start);
+                let fraction = (time_ns - start_ns) as f64 / (time_of(end) - start_ns) as f64;
+                [
+                    interpolate(start.x_m, end.x_m, fraction),
+                    interpolate(start.y_m, end.y_m, fraction),
+                    interpolate(start.height_m, end.height_m, fraction),
+                ]
+            }
+        };
+        OccupantSample {
+            id: self.id,
+            x_m,
+            y_m,
+            height_m,
+        }
+    }
+}
+
+fn interpolate(start: f64, end: f64, fraction: f64) -> f64 {
+    // Opposite-sign coordinates can overflow when subtracted, even when both are finite.
+    if start.is_sign_negative() != end.is_sign_negative() {
+        (1.0 - fraction) * start + fraction * end
+    } else {
+        (start + fraction * (end - start)).clamp(start.min(end), start.max(end))
     }
 }

@@ -3,4 +3,4 @@
 
 mod scene;
 
-pub use scene::{Keyframe, Occupant, Scene, SceneLoadError};
+pub use scene::{Keyframe, Occupant, OccupantSample, Scene, SceneLoadError};
