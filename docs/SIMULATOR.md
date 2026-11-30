@@ -71,4 +71,6 @@ The noise generator starts from `seed ^ captured_at_ns` for each frame, where `^
 
 ## Model limits
 
-The weights are chosen to exercise downstream algorithms. The model omits physical path lengths, wall and furniture materials, antenna geometry, and device-specific radio impairments. The eight synthetic tones provide a compact test input for the CSI interface and its consumers. Results measured with these scenes should be reported as simulator-verified.
+The weights are chosen to exercise downstream algorithms. The model omits physical path lengths, wall and furniture materials, antenna geometry, and device-specific radio impairments. The eight synthetic tones provide a compact test input for the CSI interface and its consumers.
+
+Every tone uses the same weighted combination of the x and y coordinates. Distinct floor positions at the same height can therefore produce effectively identical CSI at the same timestamp and seed. For example, `(0.5, 0.0)` and `(0.0, 1.0)` metres give the same horizontal phase term in the model. This limits what the scenes can establish about localisation accuracy. Results measured with these scenes should be reported as simulator-verified.
