@@ -1,4 +1,4 @@
-//! Scripted room simulation for Connected Care.
+#![doc = include_str!("../../../docs/SIMULATOR.md")]
 #![forbid(unsafe_code)]
 
 mod scene;
