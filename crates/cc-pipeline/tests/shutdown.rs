@@ -243,6 +243,8 @@ fn sink_failure_is_counted_and_the_pipeline_keeps_running() {
         (200, 4, 4)
     );
     assert_eq!(alert_outputs, 4);
+    let reason = report.last_alert_error.as_deref().unwrap_or_default();
+    assert!(reason.contains("test publish failure"), "{reason:?}");
     // Undelivered alerts must not count towards alert delivery latency.
     assert_eq!(report.latency.alert_end_to_end.count, 0);
     assert_eq!(report.latency.end_to_end.count, 200);
@@ -259,6 +261,8 @@ fn aux_failure_is_counted_and_alerts_are_still_published() {
         (report.frames, report.alerts, report.aux_failed),
         (200, 4, 200)
     );
+    let reason = report.last_aux_error.as_deref().unwrap_or_default();
+    assert!(reason.contains("test aux failure"), "{reason:?}");
     assert_eq!(alerts.lock().unwrap().len(), 4);
 }
 

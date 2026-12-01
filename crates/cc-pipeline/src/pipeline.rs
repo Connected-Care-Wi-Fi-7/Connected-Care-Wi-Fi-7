@@ -127,6 +127,10 @@ pub struct PipelineReport {
     pub aux_readings: u64,
     /// Auxiliary sensor polls that failed. The pipeline keeps running.
     pub aux_failed: u64,
+    /// Why the most recent failed publish failed, if any did.
+    pub last_alert_error: Option<String>,
+    /// Why the most recent failed auxiliary poll failed, if any did.
+    pub last_aux_error: Option<String>,
     /// Per-stage and end-to-end latency.
     pub latency: LatencyReport,
 }
@@ -138,6 +142,12 @@ impl fmt::Display for PipelineReport {
         writeln!(f, "alerts failed: {}", self.alerts_failed)?;
         writeln!(f, "aux readings: {}", self.aux_readings)?;
         writeln!(f, "aux failed: {}", self.aux_failed)?;
+        if let Some(error) = &self.last_alert_error {
+            writeln!(f, "last alert error: {error}")?;
+        }
+        if let Some(error) = &self.last_aux_error {
+            writeln!(f, "last aux error: {error}")?;
+        }
         writeln!(f)?;
         write!(f, "{}", self.latency)
     }
@@ -218,6 +228,8 @@ impl RunningPipeline {
             alerts_failed: last.alerts_failed,
             aux_readings: last.aux_readings,
             aux_failed: last.aux_failed,
+            last_alert_error: last.last_alert_error,
+            last_aux_error: last.last_aux_error,
             latency: LatencyReport {
                 stages,
                 end_to_end: last.end_to_end.summary(),

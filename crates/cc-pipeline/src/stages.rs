@@ -37,6 +37,8 @@ pub(crate) struct StageOutcome {
     pub(crate) alerts_failed: u64,
     pub(crate) aux_readings: u64,
     pub(crate) aux_failed: u64,
+    pub(crate) last_alert_error: Option<String>,
+    pub(crate) last_aux_error: Option<String>,
 }
 
 /// The result of one stage thread.
@@ -131,10 +133,12 @@ pub(crate) fn run_alerts(
         for alert in &alerts {
             // A failed publish must not stop fall detection, so it is counted
             // and the alert still goes to the output channel. Retrying is #42.
-            if sink.publish(alert).is_ok() {
-                delivered += 1;
-            } else {
-                outcome.alerts_failed += 1;
+            match sink.publish(alert) {
+                Ok(()) => delivered += 1,
+                Err(error) => {
+                    outcome.alerts_failed += 1;
+                    outcome.last_alert_error = Some(error.to_string());
+                }
             }
         }
         // Polled after publishing, and a failure is only counted, so a faulty
@@ -142,7 +146,10 @@ pub(crate) fn run_alerts(
         match aux.poll_reading() {
             Ok(Some(_)) => outcome.aux_readings += 1,
             Ok(None) => {}
-            Err(_) => outcome.aux_failed += 1,
+            Err(error) => {
+                outcome.aux_failed += 1;
+                outcome.last_aux_error = Some(error.to_string());
+            }
         }
         outcome.latency.record(started.elapsed());
         // Stop the clock before the output sends, so a slow viewer cannot inflate it.
