@@ -1,0 +1,11 @@
+[package]
+name = "cc-alerts"
+description = "Zone and fall rules that raise alerts for Connected Care."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cc-core.workspace = true
+thiserror.workspace = true
