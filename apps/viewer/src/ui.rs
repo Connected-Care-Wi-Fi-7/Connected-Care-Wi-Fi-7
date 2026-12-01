@@ -1,18 +1,24 @@
 //! 2D user interface drawn with egui (see ADR 0004).
 //!
-//! For now this is a status panel with the live frame counter. The alert
-//! panel (#30) and zone editor (#29) add their own panels here.
+//! A status panel with live pipeline counters and the alert feed (#30). The
+//! zone editor (#29) adds its own panel here.
+
+use std::time::Duration;
 
 use bevy::{
     camera::CameraUpdateSystems, prelude::*, transform::TransformSystems, window::PrimaryWindow,
 };
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
+use cc_core::AlertKind;
 
 use crate::{
-    alert_log::AlertLog,
+    alert_log::{AlertEntry, AlertLog},
     bridge::{BridgeStats, LatestOccupancy, LatestTracks},
     scene::{AP_RGB, PERSON_RGB, Room},
 };
+
+/// Colour for fall alerts, which must stand out from everything else.
+const FALL_COLOUR: egui::Color32 = egui::Color32::from_rgb(220, 50, 47);
 
 /// Draws the viewer's panels.
 pub struct UiPlugin;
@@ -20,7 +26,10 @@ pub struct UiPlugin;
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(EguiPlugin::default())
-            .add_systems(EguiPrimaryContextPass, (status_panel, map_labels))
+            .add_systems(
+                EguiPrimaryContextPass,
+                ((alert_panel, status_panel).chain(), map_labels),
+            )
             .configure_sets(
                 PostUpdate,
                 EguiPostUpdateSet::EndPass
@@ -30,14 +39,14 @@ impl Plugin for UiPlugin {
     }
 }
 
-/// Formats a latency in milliseconds, or "-" when unknown.
-fn millis(latency: Option<std::time::Duration>) -> String {
-    latency.map_or("-".to_owned(), |d| format!("{} ms", d.as_millis()))
-}
-
 /// Formats a session timestamp in nanoseconds as seconds.
 fn seconds(timestamp_ns: u64) -> String {
     format!("{:.1} s", timestamp_ns as f64 / 1e9)
+}
+
+/// Formats a latency in milliseconds, or "-" when unknown.
+fn millis(latency: Option<Duration>) -> String {
+    latency.map_or("-".to_owned(), |d| format!("{} ms", d.as_millis()))
 }
 
 fn status_panel(
@@ -45,7 +54,6 @@ fn status_panel(
     stats: Res<BridgeStats>,
     occupancy: Res<LatestOccupancy>,
     tracks: Res<LatestTracks>,
-    alerts: Res<AlertLog>,
 ) -> Result {
     let session_time = occupancy
         .0
@@ -70,19 +78,6 @@ fn status_panel(
             ui.label(format!("Session time: {session_time}"));
             ui.label(format!("Latency: {}", millis(stats.state_latency)));
             ui.label(format!("Tracks: {}", tracks.0.len()));
-            ui.label(format!(
-                "Unacknowledged alerts: {}",
-                alerts.unacknowledged()
-            ));
-            let last = alerts.entries().front().map_or("-".to_owned(), |e| {
-                format!(
-                    "{:?} at {} ({})",
-                    e.alert.kind,
-                    seconds(e.alert.timestamp),
-                    millis(e.latency)
-                )
-            });
-            ui.label(format!("Last alert: {last}"));
         });
     Ok(())
 }
@@ -128,4 +123,88 @@ fn map_labels(
         );
     }
     Ok(())
+}
+
+/// The live alert feed, newest first, with an acknowledge button per alert.
+fn alert_panel(
+    mut contexts: EguiContexts,
+    mut log: ResMut<AlertLog>,
+    mut unacknowledged_only: Local<bool>,
+) -> Result {
+    let ctx = contexts.ctx_mut()?;
+    egui::Window::new("Alerts")
+        .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
+        .default_size([380.0, 420.0])
+        .resizable(true)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(format!("{} unacknowledged", log.unacknowledged()));
+                ui.checkbox(&mut unacknowledged_only, "Unacknowledged only");
+            });
+            ui.separator();
+
+            let shown: Vec<usize> = (0..log.entries().len())
+                .filter(|&i| !*unacknowledged_only || !log.entries()[i].acknowledged)
+                .collect();
+            if shown.is_empty() {
+                ui.weak("No alerts");
+                return;
+            }
+
+            let mut acknowledge = None;
+            // Only the visible rows are laid out, so a long log stays cheap.
+            let row_height = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+                ui,
+                row_height,
+                shown.len(),
+                |ui, rows| {
+                    for &i in &shown[rows] {
+                        let entry = &log.entries()[i];
+                        // Keyed by alert ID, so a new alert arriving at the top
+                        // cannot move a click onto a different row.
+                        ui.push_id(entry.alert.id, |ui| {
+                            if alert_row(ui, entry) {
+                                acknowledge = Some(entry.alert.id);
+                            }
+                        });
+                    }
+                },
+            );
+            if let Some(id) = acknowledge {
+                log.acknowledge(id);
+            }
+        });
+    Ok(())
+}
+
+/// Draws one alert. Returns whether its acknowledge button was clicked.
+fn alert_row(ui: &mut egui::Ui, entry: &AlertEntry) -> bool {
+    let alert = &entry.alert;
+    let kind = match alert.kind {
+        AlertKind::PossibleFall => egui::RichText::new("Possible fall")
+            .color(FALL_COLOUR)
+            .strong(),
+        AlertKind::ZoneEntry => egui::RichText::new("Zone entry"),
+    };
+    let zone = alert
+        .zone_id
+        .map_or("-".to_owned(), |id| format!("Zone {id}"));
+
+    ui.horizontal(|ui| {
+        ui.monospace(seconds(alert.timestamp));
+        ui.label(kind);
+        ui.label(zone);
+        ui.weak(millis(entry.latency));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if entry.acknowledged {
+                ui.weak("Acknowledged");
+                false
+            } else {
+                ui.small_button("Acknowledge").clicked()
+            }
+        })
+        .inner
+    })
+    .inner
 }

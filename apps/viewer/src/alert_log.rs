@@ -50,6 +50,23 @@ impl AlertLog {
         }
     }
 
+    /// Acknowledges the alert with this ID. Returns `false` if no
+    /// unacknowledged alert has that ID.
+    pub fn acknowledge(&mut self, id: u64) -> bool {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.alert.id == id && !e.acknowledged);
+        match entry {
+            Some(entry) => {
+                entry.acknowledged = true;
+                self.unacknowledged -= 1;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// All entries, newest first.
     pub fn entries(&self) -> &VecDeque<AlertEntry> {
         &self.entries
@@ -107,13 +124,45 @@ mod tests {
     }
 
     #[test]
+    fn acknowledging_targets_the_alert_by_id() {
+        let mut log = AlertLog::default();
+        for id in 1..=150 {
+            log.push(alert(id), None);
+        }
+        assert!(log.acknowledge(42));
+        assert!(!log.acknowledge(42), "already acknowledged");
+        assert!(!log.acknowledge(999), "no such alert");
+        let acked: Vec<u64> = log
+            .entries()
+            .iter()
+            .filter(|e| e.acknowledged)
+            .map(|e| e.alert.id)
+            .collect();
+        assert_eq!(acked, vec![42]);
+        assert_eq!(log.unacknowledged(), 149);
+    }
+
+    #[test]
     fn log_drops_the_oldest_past_the_cap() {
         let mut log = AlertLog::default();
-        for id in 0..=MAX_ALERTS as u64 {
+        log.push(alert(0), None);
+        log.acknowledge(0);
+        for id in 1..=MAX_ALERTS as u64 {
             log.push(alert(id), None);
         }
         assert_eq!(log.entries().len(), MAX_ALERTS);
         assert_eq!(log.entries().back().map(|e| e.alert.id), Some(1));
-        assert_eq!(log.unacknowledged(), MAX_ALERTS);
+        assert_eq!(
+            log.unacknowledged(),
+            MAX_ALERTS,
+            "dropping an acknowledged alert"
+        );
+
+        log.push(alert(MAX_ALERTS as u64 + 1), None);
+        assert_eq!(
+            log.unacknowledged(),
+            MAX_ALERTS,
+            "dropping an unacknowledged alert"
+        );
     }
 }
