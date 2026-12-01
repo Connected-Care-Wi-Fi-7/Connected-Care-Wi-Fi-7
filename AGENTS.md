@@ -13,9 +13,10 @@ Connected Care Wi-Fi 7 is a UCL COMP0016 team project with Intel. It is a Rust a
 - `apps/viewer` (package `cc-viewer`): the Bevy app, split into plugins with a pipeline bridge fed by a fake source (see `docs/VIEWER.md`).
 - `crates/cc-core`: the shared data contracts, plug-in traits and plug-in config loader.
 - `crates/cc-mapping`: the room configuration and voxel grid.
+- `crates/cc-pipeline`: the headless stage wiring, latency metrics and runner, with fake stages for now (see `docs/PIPELINE.md`).
 - `crates/cc-sim`: the scripted scene loader and synthetic CSI source (see `docs/SIMULATOR.md`).
 
-The target architecture includes three future crates (`cc-dsp`, `cc-alerts`, and `cc-pipeline`). See `docs/ARCHITECTURE.md` for their planned responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
+The target architecture includes two future crates (`cc-dsp` and `cc-alerts`). See `docs/ARCHITECTURE.md` for their planned responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
 
 ## Read before changing anything
 
@@ -33,6 +34,7 @@ The Rust toolchain is pinned in `rust-toolchain.toml`; `rustup` installs it auto
 
 ```sh
 cargo run -p cc-viewer                                  # run the desktop app
+cargo run -p cc-pipeline -- config/plugins.example.toml # run the headless pipeline with fakes
 cargo fmt --all                                         # format
 cargo fmt --all -- --check                              # CI format check
 cargo clippy --workspace --all-targets -- -D warnings   # CI lint, warnings are errors
