@@ -2198,6 +2198,7 @@ name = "cc-alerts"
 version = "0.1.0"
 dependencies = [
  "cc-core",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
