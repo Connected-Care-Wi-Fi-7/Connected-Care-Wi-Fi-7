@@ -3,11 +3,12 @@
 use std::{
     error::Error,
     fmt, io,
+    sync::mpsc::{Receiver, sync_channel},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread::JoinHandle,
+    thread::{Builder, JoinHandle},
     time::Duration,
 };
 
@@ -20,7 +21,7 @@ use thiserror::Error;
 
 use crate::{
     metrics::{LatencyReport, Stage},
-    stages::{StageOutcome, StageResult},
+    stages::{StageOutcome, StageResult, run_alerts, run_source, run_stage},
 };
 
 /// An error raised by a DSP, mapping or alert-rules stage.
@@ -219,6 +220,103 @@ impl RunningPipeline {
             },
         })
     }
+}
+
+/// Starts every stage on its own thread, joined by bounded channels.
+///
+/// The returned receiver yields every [`PipelineOutput`]. It must be drained
+/// or dropped: a receiver that is held but not read fills its channel, which
+/// blocks the alerts stage and, through backpressure, the whole pipeline.
+/// Dropping it is safe; outputs are then discarded.
+///
+/// # Errors
+///
+/// Returns [`PipelineError::Spawn`] if a thread cannot be started. Threads
+/// already started are told to stop and wind down on their own.
+pub fn spawn(
+    stages: Stages,
+    options: PipelineOptions,
+) -> Result<(RunningPipeline, Receiver<PipelineOutput>), PipelineError> {
+    let Stages {
+        source,
+        mut dsp,
+        mut mapping,
+        mut classifier,
+        rules,
+        aux,
+        sink,
+    } = stages;
+    let session = source.session().clone();
+    let capacity = options.channel_capacity;
+    let (raw_tx, raw_rx) = sync_channel(capacity);
+    let (dsp_tx, dsp_rx) = sync_channel(capacity);
+    let (map_tx, map_rx) = sync_channel(capacity);
+    let (cls_tx, cls_rx) = sync_channel(capacity);
+    let (out_tx, out_rx) = sync_channel(capacity);
+    let stop = StopHandle::default();
+    let flag = Arc::clone(&stop.0);
+
+    let bodies: [(Stage, Box<dyn FnOnce() -> StageResult + Send>); 5] = [
+        (
+            Stage::Source,
+            Box::new(move || run_source(source, raw_tx, &flag, options.idle_poll)),
+        ),
+        (
+            Stage::Dsp,
+            Box::new(move || {
+                run_stage(raw_rx, dsp_tx, |frame| {
+                    dsp(&session, frame).map_err(|source| stage_error(Stage::Dsp, source))
+                })
+            }),
+        ),
+        (
+            Stage::Mapping,
+            Box::new(move || {
+                run_stage(dsp_rx, map_tx, |frame: ProcessedFrame| {
+                    let mapped = mapping(&frame).map_err(|e| stage_error(Stage::Mapping, e))?;
+                    Ok((frame, mapped))
+                })
+            }),
+        ),
+        (
+            Stage::Classifier,
+            Box::new(move || {
+                run_stage(
+                    map_rx,
+                    cls_tx,
+                    |(frame, mapped): (ProcessedFrame, MappingOutput)| {
+                        let events = classifier
+                            .classify(&frame, &mapped.tracks)
+                            .map_err(PipelineError::Classifier)?;
+                        Ok((mapped, events))
+                    },
+                )
+            }),
+        ),
+        (
+            Stage::Alerts,
+            Box::new(move || run_alerts(cls_rx, out_tx, rules, aux, sink)),
+        ),
+    ];
+
+    let mut threads = Vec::with_capacity(bodies.len());
+    for (stage, body) in bodies {
+        match Builder::new()
+            .name(format!("cc-pipeline-{stage}"))
+            .spawn(body)
+        {
+            Ok(thread) => threads.push((stage, thread)),
+            Err(error) => {
+                stop.stop();
+                return Err(PipelineError::Spawn(error));
+            }
+        }
+    }
+    Ok((RunningPipeline { threads, stop }, out_rx))
+}
+
+fn stage_error(stage: Stage, source: StageError) -> PipelineError {
+    PipelineError::Stage { stage, source }
 }
 
 #[cfg(test)]

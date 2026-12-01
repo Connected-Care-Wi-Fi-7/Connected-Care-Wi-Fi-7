@@ -1,6 +1,4 @@
 //! The loop each stage thread runs.
-// `spawn` starts these loops on threads in the next change; until then only the tests call them.
-#![cfg_attr(not(test), expect(dead_code, reason = "wired up by spawn"))]
 
 use std::{
     sync::{
