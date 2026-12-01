@@ -4,6 +4,7 @@
 pub mod fakes;
 pub mod metrics;
 pub mod pipeline;
+mod stages;
 
 pub use fakes::{
     FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeFallClassifier, FakeOptions,
