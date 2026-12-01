@@ -4,9 +4,12 @@ use std::time::{Duration, Instant};
 
 use cc_core::{
     ComplexCsi, CsiFrame, CsiLayout, CsiPoll, CsiSession, CsiSource, CsiSourceError, CsiTensor,
-    FallClassifier, FallClassifierError, FallEvent, ProcessedFrame, Track,
+    FallClassifier, FallClassifierError, FallEvent, OccupancyFrame, OccupancyGrid, OccupancyState,
+    Position, ProcessedFrame, ProcessedSample, Track,
 };
 use thiserror::Error;
+
+use crate::pipeline::{MappingOutput, StageError};
 
 /// Settings for the fake source and classifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +174,69 @@ impl FallClassifier for FakeFallClassifier {
     }
 }
 
+/// Converts raw CSI into amplitude and phase without filtering.
+///
+/// # Errors
+///
+/// Returns an error if the frame does not match the session layout.
+pub fn fake_dsp(session: &CsiSession, frame: CsiFrame) -> Result<ProcessedFrame, StageError> {
+    let layout = &session.layout;
+    let mut values = Vec::new();
+    for tx in 0..layout.tx_count {
+        for rx in 0..layout.rx_count {
+            for sc in 0..layout.subcarrier_indices.len() {
+                let value = frame
+                    .csi
+                    .get(layout, tx, rx, sc)
+                    .ok_or_else(|| StageError("CSI frame does not match the layout".into()))?;
+                values.push(value.as_ref().map(|c| ProcessedSample {
+                    amplitude: c.real.hypot(c.imaginary),
+                    phase_rad: Some(c.imaginary.atan2(c.real)),
+                    dynamic_amplitude: 0.0,
+                    variance: None,
+                }));
+            }
+        }
+    }
+    let signals = CsiTensor::new(layout, values).map_err(|e| StageError(e.into()))?;
+    Ok(ProcessedFrame {
+        captured_at_ns: frame.captured_at_ns,
+        signals,
+        motion_energy: None,
+    })
+}
+
+/// Returns a one-voxel grid in state `Unknown` and a single track at its centre.
+///
+/// # Errors
+///
+/// Never fails; the signature matches [`crate::MappingStage`].
+pub fn fake_mapping(frame: &ProcessedFrame) -> Result<MappingOutput, StageError> {
+    let centre = || Position {
+        x: 0.5,
+        y: 0.5,
+        z: None,
+    };
+    Ok(MappingOutput {
+        occupancy: OccupancyFrame {
+            timestamp: frame.captured_at_ns,
+            grid: OccupancyGrid {
+                origin: [0.0; 3],
+                dimensions: [1; 3],
+                extent: [1.0; 3],
+                voxel_size: [1.0; 3],
+                cells: vec![OccupancyState::Unknown],
+            },
+            centroids: vec![centre()],
+        },
+        tracks: vec![Track {
+            id: 1,
+            position: centre(),
+            timestamp: frame.captured_at_ns,
+        }],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use cc_core::{CsiPoll, CsiSource, FallClassifier, ProcessedFrame, Track};
@@ -258,5 +324,38 @@ mod tests {
             .classify(&frame, &tracks)
             .unwrap()[0];
         assert_eq!((event.timestamp, event.track_id), (7, Some(9)));
+    }
+
+    fn session() -> cc_core::CsiSession {
+        FakeCsiSource::new(&FakeOptions::default())
+            .unwrap()
+            .session()
+            .clone()
+    }
+
+    #[test]
+    fn dsp_keeps_timestamp_and_layout() {
+        let session = session();
+        let c = |real, imaginary| Some(cc_core::ComplexCsi { real, imaginary });
+        let values = vec![c(3.0, 4.0), None, c(1.0, 0.0), c(0.0, 1.0)];
+        let frame = cc_core::CsiFrame {
+            captured_at_ns: 42,
+            csi: cc_core::CsiTensor::new(&session.layout, values).unwrap(),
+        };
+        let processed = fake_dsp(&session, frame).unwrap();
+        assert_eq!(processed.captured_at_ns, 42);
+        processed.signals.validate_for(&session.layout).unwrap();
+        let first = processed.signals.get(&session.layout, 0, 0, 0).unwrap();
+        assert_eq!(first.as_ref().unwrap().amplitude, 5.0);
+        assert!(
+            processed
+                .signals
+                .get(&session.layout, 0, 0, 1)
+                .unwrap()
+                .is_none()
+        );
+        let mapped = fake_mapping(&processed).unwrap();
+        assert_eq!(mapped.occupancy.timestamp, 42);
+        assert_eq!(mapped.tracks[0].timestamp, 42);
     }
 }

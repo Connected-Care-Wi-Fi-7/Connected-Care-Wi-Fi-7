@@ -3,6 +3,10 @@
 
 pub mod fakes;
 pub mod metrics;
+pub mod pipeline;
 
-pub use fakes::{FakeCsiSource, FakeFallClassifier, FakeOptions, FakeOptionsError};
+pub use fakes::{
+    FakeCsiSource, FakeFallClassifier, FakeOptions, FakeOptionsError, fake_dsp, fake_mapping,
+};
 pub use metrics::{LatencyRecorder, LatencyReport, LatencySummary, SAMPLE_WINDOW, Stage};
+pub use pipeline::{MappingOutput, StageError};
