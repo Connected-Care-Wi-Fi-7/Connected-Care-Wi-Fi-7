@@ -3,4 +3,4 @@
 
 pub mod metrics;
 
-pub use metrics::Stage;
+pub use metrics::{LatencyRecorder, LatencyReport, LatencySummary, SAMPLE_WINDOW, Stage};
