@@ -4,5 +4,5 @@
 pub mod fakes;
 pub mod metrics;
 
-pub use fakes::{FakeCsiSource, FakeOptions, FakeOptionsError};
+pub use fakes::{FakeCsiSource, FakeFallClassifier, FakeOptions, FakeOptionsError};
 pub use metrics::{LatencyRecorder, LatencyReport, LatencySummary, SAMPLE_WINDOW, Stage};

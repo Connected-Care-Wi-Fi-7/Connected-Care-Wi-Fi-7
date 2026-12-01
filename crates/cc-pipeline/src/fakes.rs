@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use cc_core::{
     ComplexCsi, CsiFrame, CsiLayout, CsiPoll, CsiSession, CsiSource, CsiSourceError, CsiTensor,
+    FallClassifier, FallClassifierError, FallEvent, ProcessedFrame, Track,
 };
 use thiserror::Error;
 
@@ -135,9 +136,44 @@ impl CsiSource for FakeCsiSource {
     }
 }
 
+/// A classifier that reports one fall on every `fall_every`-th update.
+#[derive(Debug)]
+pub struct FakeFallClassifier {
+    fall_every: u64,
+    calls: u64,
+}
+
+impl FakeFallClassifier {
+    /// Creates a classifier that fires on updates `fall_every`, `2 * fall_every`, and so on.
+    /// A `fall_every` of zero never fires.
+    pub fn new(fall_every: u64) -> Self {
+        Self {
+            fall_every,
+            calls: 0,
+        }
+    }
+}
+
+impl FallClassifier for FakeFallClassifier {
+    fn classify(
+        &mut self,
+        frame: &ProcessedFrame,
+        tracks: &[Track],
+    ) -> Result<Vec<FallEvent>, FallClassifierError> {
+        self.calls += 1;
+        if self.fall_every == 0 || !self.calls.is_multiple_of(self.fall_every) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![FallEvent {
+            timestamp: frame.captured_at_ns,
+            track_id: tracks.first().map(|t| t.id),
+        }])
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use cc_core::{CsiPoll, CsiSource};
+    use cc_core::{CsiPoll, CsiSource, FallClassifier, ProcessedFrame, Track};
 
     use super::*;
 
@@ -191,5 +227,36 @@ mod tests {
             Err(FakeOptionsError::ZeroFallInterval)
         ));
         assert!(FakeOptions::default().validate().is_ok());
+    }
+
+    #[test]
+    fn classifier_fires_every_nth_update() {
+        let session = FakeCsiSource::new(&FakeOptions::default())
+            .unwrap()
+            .session()
+            .clone();
+        let frame = ProcessedFrame {
+            captured_at_ns: 7,
+            signals: cc_core::CsiTensor::new(&session.layout, vec![None; 4]).unwrap(),
+            motion_energy: None,
+        };
+        let tracks = [Track {
+            id: 9,
+            position: cc_core::Position {
+                x: 0.0,
+                y: 0.0,
+                z: None,
+            },
+            timestamp: 7,
+        }];
+        let mut classifier = FakeFallClassifier::new(3);
+        let fired: Vec<usize> = (1..=9)
+            .filter(|_| !classifier.classify(&frame, &tracks).unwrap().is_empty())
+            .collect();
+        assert_eq!(fired, [3, 6, 9]);
+        let event = &FakeFallClassifier::new(1)
+            .classify(&frame, &tracks)
+            .unwrap()[0];
+        assert_eq!((event.timestamp, event.track_id), (7, Some(9)));
     }
 }
