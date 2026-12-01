@@ -39,10 +39,20 @@ struct AlertCount {
 }
 
 fn count_alerts(mut alerts: MessageReader<AlertReceived>, mut count: ResMut<AlertCount>) {
-    for AlertReceived(alert) in alerts.read() {
+    for AlertReceived { alert, latency } in alerts.read() {
         count.total += 1;
-        count.last = Some(format!("{:?} at {}", alert.kind, seconds(alert.timestamp)));
+        count.last = Some(format!(
+            "{:?} at {} ({})",
+            alert.kind,
+            seconds(alert.timestamp),
+            millis(*latency)
+        ));
     }
+}
+
+/// Formats a latency in milliseconds, or "-" when unknown.
+fn millis(latency: Option<std::time::Duration>) -> String {
+    latency.map_or("-".to_owned(), |d| format!("{} ms", d.as_millis()))
 }
 
 /// Formats a session timestamp in nanoseconds as seconds.
@@ -78,6 +88,7 @@ fn status_panel(
             ui.label(format!("Updates received: {}", stats.received));
             ui.label(format!("Updates dropped: {}", stats.dropped));
             ui.label(format!("Session time: {session_time}"));
+            ui.label(format!("Latency: {}", millis(stats.state_latency)));
             ui.label(format!("Tracks: {}", tracks.0.len()));
             ui.label(format!("Alerts: {}", alerts.total));
             ui.label(format!(

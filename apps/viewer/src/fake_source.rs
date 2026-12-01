@@ -5,7 +5,7 @@
 //! every few seconds. All data is synthetic.
 
 use std::f64::consts::TAU;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{sync::Arc, thread};
 
 use bevy::prelude::*;
@@ -60,9 +60,15 @@ impl Plugin for FakeSourcePlugin {
 }
 
 /// Sends frames until the viewer closes its end of the channel.
+///
+/// Each tick is sent at its scheduled time, `start + tick * period`, so session
+/// time and wall-clock time stay in step and the measured latency does not
+/// drift upwards as sleeps overrun.
 fn run(tx: &PipelineSender, room: &VoxelGrid) {
-    let period = Duration::from_nanos(1_000_000_000 / FRAME_RATE_HZ);
-    for tick in 0.. {
+    let period_ns = 1_000_000_000 / FRAME_RATE_HZ;
+    let start = Instant::now();
+    tx.start_session(start);
+    for tick in 0_u64.. {
         for output in frame_outputs(room, tick) {
             match tx.send(output) {
                 Ok(()) => {}
@@ -79,7 +85,8 @@ fn run(tx: &PipelineSender, room: &VoxelGrid) {
                 }
             }
         }
-        thread::sleep(period);
+        let next = start + Duration::from_nanos(period_ns.saturating_mul(tick + 1));
+        thread::sleep(next.saturating_duration_since(Instant::now()));
     }
 }
 
