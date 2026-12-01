@@ -126,7 +126,8 @@ pub struct LatencyReport {
     /// From the source receiving a frame to the alerts stage publishing its
     /// alerts, before the frame is sent to the output channel.
     pub end_to_end: LatencySummary,
-    /// [`LatencyReport::end_to_end`] for frames that raised at least one alert.
+    /// [`LatencyReport::end_to_end`] for frames with at least one alert that
+    /// the sink accepted. Frames whose alerts all failed to publish are left out.
     pub alert_end_to_end: LatencySummary,
 }
 

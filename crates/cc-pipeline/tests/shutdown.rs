@@ -229,6 +229,9 @@ fn sink_failure_is_counted_and_the_pipeline_keeps_running() {
         (200, 4, 4)
     );
     assert_eq!(alert_outputs, 4);
+    // Undelivered alerts must not count towards alert delivery latency.
+    assert_eq!(report.latency.alert_end_to_end.count, 0);
+    assert_eq!(report.latency.end_to_end.count, 200);
 }
 
 #[test]

@@ -129,10 +129,13 @@ pub(crate) fn run_alerts(
         if aux.poll_reading().map_err(PipelineError::Aux)?.is_some() {
             outcome.aux_readings += 1;
         }
+        let mut delivered = 0_u64;
         for alert in &alerts {
             // A failed publish must not stop fall detection, so it is counted
             // and the alert still goes to the output channel. Retrying is #42.
-            if sink.publish(alert).is_err() {
+            if sink.publish(alert).is_ok() {
+                delivered += 1;
+            } else {
                 outcome.alerts_failed += 1;
             }
         }
@@ -152,7 +155,8 @@ pub(crate) fn run_alerts(
             let _ = out.send(PipelineOutput::Alert(alert));
         }
         outcome.end_to_end.record(elapsed);
-        if raised > 0 {
+        // Only frames whose alerts reached the sink count as delivered.
+        if delivered > 0 {
             outcome.alert_end_to_end.record(elapsed);
         }
         outcome.frames += 1;
