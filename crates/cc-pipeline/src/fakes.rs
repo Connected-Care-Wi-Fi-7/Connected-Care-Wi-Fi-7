@@ -152,7 +152,8 @@ pub struct FakeFallClassifier {
 
 impl FakeFallClassifier {
     /// Creates a classifier that fires on updates `fall_every`, `2 * fall_every`, and so on.
-    /// A `fall_every` of zero never fires.
+    /// [`FakeOptions::validate`] rejects a zero interval; a classifier built
+    /// directly with zero never fires rather than dividing by zero.
     pub fn new(fall_every: u64) -> Self {
         Self {
             fall_every,
