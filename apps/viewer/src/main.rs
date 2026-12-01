@@ -32,6 +32,7 @@ fn main() -> io::Result<()> {
             primary_window: Some(Window {
                 title: "Connected Care".into(),
                 name: Some("Connected Care".into()),
+                resolution: (1120, 740).into(),
                 ..default()
             }),
             ..default()
@@ -39,7 +40,7 @@ fn main() -> io::Result<()> {
         .add_plugins((
             bridge::BridgePlugin,
             fake_source,
-            scene::ScenePlugin,
+            scene::ScenePlugin::new(space),
             ui::UiPlugin,
         ))
         .run();
