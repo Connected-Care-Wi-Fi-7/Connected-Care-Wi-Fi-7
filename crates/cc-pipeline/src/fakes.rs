@@ -1,11 +1,15 @@
 //! Fake stages that stand in for real implementations until they exist.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use cc_core::{
-    ComplexCsi, CsiFrame, CsiLayout, CsiPoll, CsiSession, CsiSource, CsiSourceError, CsiTensor,
-    FallClassifier, FallClassifierError, FallEvent, OccupancyFrame, OccupancyGrid, OccupancyState,
-    Position, ProcessedFrame, ProcessedSample, Track,
+    Alert, AlertKind, AlertSink, AlertSinkError, AuxReading, AuxSensor, AuxSensorError, ComplexCsi,
+    CsiFrame, CsiLayout, CsiPoll, CsiSession, CsiSource, CsiSourceError, CsiTensor, FallClassifier,
+    FallClassifierError, FallEvent, OccupancyFrame, OccupancyGrid, OccupancyState, Position,
+    ProcessedFrame, ProcessedSample, Track,
 };
 use thiserror::Error;
 
@@ -237,6 +241,84 @@ pub fn fake_mapping(frame: &ProcessedFrame) -> Result<MappingOutput, StageError>
     })
 }
 
+/// Turns every fall event into one `PossibleFall` alert, numbered from 1.
+#[derive(Debug, Default)]
+pub struct FakeAlertRules {
+    issued: u64,
+}
+
+impl FakeAlertRules {
+    /// Creates rules whose first alert has id 1.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns one alert per event.
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the signature matches [`crate::AlertRules`].
+    pub fn apply(&mut self, events: &[FallEvent]) -> Result<Vec<Alert>, StageError> {
+        Ok(events
+            .iter()
+            .map(|event| {
+                self.issued += 1;
+                Alert {
+                    id: self.issued,
+                    timestamp: event.timestamp,
+                    kind: AlertKind::PossibleFall,
+                    track_id: event.track_id,
+                    zone_id: None,
+                }
+            })
+            .collect())
+    }
+}
+
+/// An auxiliary sensor that never has a reading.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FakeAuxSensor;
+
+impl AuxSensor for FakeAuxSensor {
+    fn poll_reading(&mut self) -> Result<Option<AuxReading>, AuxSensorError> {
+        Ok(None)
+    }
+}
+
+/// Alerts collected by a [`FakeAlertSink`], shared with the caller.
+pub type SharedAlerts = Arc<Mutex<Vec<Alert>>>;
+
+/// An alert sink that keeps every published alert in memory.
+#[derive(Debug, Default)]
+pub struct FakeAlertSink {
+    alerts: SharedAlerts,
+}
+
+impl FakeAlertSink {
+    /// Creates an empty sink.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns a handle to the published alerts, which stays valid after the sink moves.
+    pub fn alerts(&self) -> SharedAlerts {
+        Arc::clone(&self.alerts)
+    }
+}
+
+impl AlertSink for FakeAlertSink {
+    fn publish(&mut self, alert: &Alert) -> Result<(), AlertSinkError> {
+        let mut alerts = self
+            .alerts
+            .lock()
+            .map_err(|_| AlertSinkError::PublishFailed {
+                source: "fake alert sink lock is poisoned".into(),
+            })?;
+        alerts.push(alert.clone());
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use cc_core::{CsiPoll, CsiSource, FallClassifier, ProcessedFrame, Track};
@@ -357,5 +439,41 @@ mod tests {
         let mapped = fake_mapping(&processed).unwrap();
         assert_eq!(mapped.occupancy.timestamp, 42);
         assert_eq!(mapped.tracks[0].timestamp, 42);
+    }
+
+    #[test]
+    fn rules_number_alerts_from_one() {
+        let mut rules = FakeAlertRules::new();
+        let event = FallEvent {
+            timestamp: 5,
+            track_id: Some(1),
+        };
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            for alert in rules.apply(std::slice::from_ref(&event)).unwrap() {
+                assert!(matches!(alert.kind, cc_core::AlertKind::PossibleFall));
+                assert_eq!((alert.timestamp, alert.zone_id), (5, None));
+                ids.push(alert.id);
+            }
+        }
+        assert_eq!(ids, [1, 2]);
+    }
+
+    #[test]
+    fn sink_collects_published_alerts() {
+        let mut sink = FakeAlertSink::new();
+        let shared = sink.alerts();
+        let alerts = FakeAlertRules::new()
+            .apply(&[FallEvent {
+                timestamp: 1,
+                track_id: None,
+            }])
+            .unwrap();
+        cc_core::AlertSink::publish(&mut sink, &alerts[0]).unwrap();
+        assert_eq!(shared.lock().unwrap().len(), 1);
+        assert_eq!(
+            cc_core::AuxSensor::poll_reading(&mut FakeAuxSensor).unwrap(),
+            None
+        );
     }
 }
