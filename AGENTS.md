@@ -8,12 +8,14 @@ Everything an agent needs is in this file and the documents it links. Do not rel
 
 Connected Care Wi-Fi 7 is a UCL COMP0016 team project with Intel. It is a Rust application that runs entirely on a local machine and turns Wi-Fi 7 Channel State Information (CSI) into occupancy tracking, zone triggers and fall alerts. The user interface is a native Bevy desktop app.
 
-**Current state:** early scaffold. The workspace contains only:
+**Current workspace**
 
 - `apps/viewer` (package `cc-viewer`): the Bevy app, split into plugins with a pipeline bridge fed by a fake source (see `docs/VIEWER.md`).
 - `crates/cc-core`: the shared data contracts, plug-in traits and plug-in config loader.
+- `crates/cc-mapping`: the room configuration and voxel grid.
+- `crates/cc-sim`: the scripted scene loader and synthetic CSI source (see `docs/SIMULATOR.md`).
 
-The rest of the crates in `docs/ARCHITECTURE.md` (`cc-sim`, `cc-dsp`, `cc-mapping`, `cc-alerts`, `cc-pipeline`) are planned, not built. Do not assume their types or APIs exist. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
+The target architecture includes three future crates (`cc-dsp`, `cc-alerts`, and `cc-pipeline`). See `docs/ARCHITECTURE.md` for their planned responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
 
 ## Read before changing anything
 

@@ -1,0 +1,7 @@
+duration_ms = 1000
+[[occupants]]
+id = 1
+keyframes = [
+    { time_ms = 0, x_m = 0.5, y_m = 1.0, height_m = 1.7 },
+    { time_ms = 1000, x_m = 1.5, y_m = 1.0, height_m = 1.2 },
+]

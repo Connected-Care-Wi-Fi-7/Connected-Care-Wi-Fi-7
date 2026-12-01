@@ -1,6 +1,6 @@
 # Architecture
 
-**Status: target design.** This document describes where the code is going. The crates listed here do not exist yet. Names and boundaries may change through ADRs in `docs/adr/`. Exact types and function signatures are decided in the `cc-core` issues, not here.
+**Status: target design.** The layout and data flow describe the intended pipeline. Names and boundaries may change through ADRs in `docs/adr/`. Exact types and function signatures are decided in the `cc-core` issues.
 
 ## Overview
 
@@ -22,7 +22,7 @@ crates/cc-pipeline  wires stages with channels, per-stage latency metrics (headl
 apps/viewer         Bevy app: 3D view, zone editor, alert panel
 ```
 
-Today `crates/cc-core` and `apps/viewer` exist. The viewer's internal structure is described in [VIEWER.md](VIEWER.md).
+The current workspace has `cc-core`, `cc-sim`, `cc-mapping`, and `cc-viewer`. The simulator provides scripted CSI through `CsiSource`, and the viewer has its own fake pipeline producer. [Simulator guide](SIMULATOR.md) · [Viewer guide](VIEWER.md)
 
 ## Data flow
 

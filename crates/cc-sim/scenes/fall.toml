@@ -1,0 +1,11 @@
+# The occupant stands for one second, falls over 250 ms, then stays low.
+duration_ms = 3000
+
+[[occupants]]
+id = 1
+keyframes = [
+    { time_ms = 0, x_m = 2.0, y_m = 1.5, height_m = 1.75 },
+    { time_ms = 1000, x_m = 2.0, y_m = 1.5, height_m = 1.75 },
+    { time_ms = 1250, x_m = 2.5, y_m = 1.5, height_m = 0.25 },
+    { time_ms = 3000, x_m = 2.5, y_m = 1.5, height_m = 0.25 },
+]

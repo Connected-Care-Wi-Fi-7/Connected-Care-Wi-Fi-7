@@ -1,0 +1,17 @@
+# Two occupants move at the same time along distinct paths.
+duration_ms = 4000
+
+[[occupants]]
+id = 1
+keyframes = [
+    { time_ms = 0, x_m = 0.5, y_m = 1.0, height_m = 1.75 },
+    { time_ms = 4000, x_m = 4.5, y_m = 1.0, height_m = 1.75 },
+]
+
+[[occupants]]
+id = 2
+keyframes = [
+    { time_ms = 0, x_m = 3.5, y_m = 3.5, height_m = 1.5 },
+    { time_ms = 1000, x_m = 3.5, y_m = 3.5, height_m = 1.5 },
+    { time_ms = 4000, x_m = 3.5, y_m = 2.0, height_m = 1.5 },
+]
