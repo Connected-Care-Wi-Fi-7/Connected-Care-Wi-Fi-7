@@ -2,7 +2,8 @@
 //!
 //! A background thread sends a scripted scene through the bridge: one person
 //! walking in a circle inside the configured room, with a zone-entry alert
-//! every few seconds. All data is synthetic.
+//! every few seconds and a possible-fall alert now and then. All data is
+//! synthetic.
 
 use std::f64::consts::TAU;
 use std::time::{Duration, Instant};
@@ -20,6 +21,8 @@ pub const FRAME_RATE_HZ: u64 = 10;
 const FRAMES_PER_LAP: u64 = 100;
 /// A zone-entry alert is raised every this many frames.
 const ALERT_EVERY: u64 = 50;
+/// A possible-fall alert is raised every this many frames.
+const FALL_EVERY: u64 = 170;
 /// The single fake person's track ID.
 const TRACK_ID: u64 = 1;
 // A stalled viewer can queue 256 updates. Keep total queued cell data bounded
@@ -107,13 +110,24 @@ pub fn frame_outputs(room: &VoxelGrid, tick: u64) -> Vec<PipelineOutput> {
             timestamp,
         }]),
     ];
+    // IDs are unique per alert: even for zone entries, odd for falls, so the
+    // two never collide when they land on the same tick.
     if tick > 0 && tick.is_multiple_of(ALERT_EVERY) {
         outputs.push(PipelineOutput::Alert(Alert {
-            id: tick / ALERT_EVERY,
+            id: tick * 2,
             timestamp,
             kind: AlertKind::ZoneEntry,
             track_id: Some(TRACK_ID),
             zone_id: Some(1),
+        }));
+    }
+    if tick > 0 && tick.is_multiple_of(FALL_EVERY) {
+        outputs.push(PipelineOutput::Alert(Alert {
+            id: tick * 2 + 1,
+            timestamp,
+            kind: AlertKind::PossibleFall,
+            track_id: Some(TRACK_ID),
+            zone_id: None,
         }));
     }
     outputs
@@ -220,6 +234,27 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn falls_are_scripted_and_alert_ids_stay_unique() {
+        let room = example_grid();
+        let alerts: Vec<Alert> = (0..=ALERT_EVERY * FALL_EVERY)
+            .flat_map(|tick| frame_outputs(&room, tick))
+            .filter_map(|o| match o {
+                PipelineOutput::Alert(alert) => Some(alert),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            alerts
+                .iter()
+                .any(|a| matches!(a.kind, AlertKind::PossibleFall))
+        );
+        let mut ids: Vec<u64> = alerts.iter().map(|a| a.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), alerts.len(), "no two alerts share an ID");
     }
 
     #[test]
