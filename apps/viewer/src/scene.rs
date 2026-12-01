@@ -1,12 +1,15 @@
-//! Top-down floor plan with access points.
+//! Top-down floor plan with access points and a person marker.
 
 use bevy::{camera::ScalingMode, core_pipeline::tonemapping::Tonemapping, prelude::*};
 use cc_mapping::SpaceConfig;
 
+use crate::bridge::{BridgeStats, LatestOccupancy};
+
 const AP_RGB: [u8; 3] = [161, 203, 180];
+const PERSON_RGB: [u8; 3] = [255, 157, 125];
 const ROOM_RGB: [u8; 3] = [41, 45, 40];
 
-/// Draws the configured space.
+/// Draws the configured space and its latest person position.
 pub struct ScenePlugin {
     room: Room,
 }
@@ -14,15 +17,20 @@ pub struct ScenePlugin {
 /// The configured room footprint in viewer coordinates.
 #[derive(Clone, Resource)]
 pub(crate) struct Room {
+    origin: [f64; 3],
     footprint: Vec2,
     access_points: Vec<Vec3>,
 }
+
+#[derive(Component)]
+struct PersonMarker;
 
 impl ScenePlugin {
     /// Prepares the room geometry in Bevy coordinates.
     pub fn new(space: SpaceConfig) -> Self {
         Self {
             room: Room {
+                origin: space.origin,
                 footprint: Vec2::new(space.width as f32, space.depth as f32),
                 access_points: space
                     .access_points
@@ -39,11 +47,20 @@ impl Plugin for ScenePlugin {
         app.insert_resource(ClearColor(Color::srgb_u8(27, 30, 27)))
             .insert_resource(self.room.clone())
             .add_systems(Startup, setup)
-            .add_systems(Update, draw_room);
+            .add_systems(Update, (draw_room, update_person_marker));
     }
 }
 
 impl Room {
+    /// Maps a project position in metres to the floor plane.
+    pub(crate) fn floor_position(&self, x: f64, y: f64) -> Vec3 {
+        floor_position(x, y, self.origin)
+    }
+
+    fn person_marker_radius(&self) -> f32 {
+        self.footprint.max_element() * 0.023
+    }
+
     fn centre(&self) -> Vec3 {
         Vec3::new(self.footprint.x * 0.5, 0.0, -self.footprint.y * 0.5)
     }
@@ -88,6 +105,17 @@ fn setup(
         Transform::from_translation(centre.with_y(-thickness * 0.5)),
     ));
 
+    let radius = room.person_marker_radius();
+    let [red, green, blue] = PERSON_RGB;
+    let person = materials.add(flat_material(Color::srgb_u8(red, green, blue)));
+    commands.spawn((
+        PersonMarker,
+        Mesh3d(meshes.add(Cylinder::new(radius, radius * 0.2))),
+        MeshMaterial3d(person),
+        Transform::default(),
+        Visibility::Hidden,
+    ));
+
     if !room.access_points.is_empty() {
         let marker = meshes.add(Cuboid::from_size(Vec3::new(1.0, 0.16, 1.0) * size * 0.028));
         let [red, green, blue] = AP_RGB;
@@ -125,6 +153,34 @@ fn draw_room(room: Res<Room>, mut gizmos: Gizmos) {
     gizmos.linestrip(corners.into_iter().chain([corners[0]]), edge);
 }
 
+fn update_person_marker(
+    room: Res<Room>,
+    occupancy: Res<LatestOccupancy>,
+    stats: Res<BridgeStats>,
+    marker: Single<(&mut Transform, &mut Visibility), With<PersonMarker>>,
+) {
+    let (mut transform, mut visibility) = marker.into_inner();
+    if !stats.connected {
+        *visibility = Visibility::Hidden;
+        return;
+    }
+
+    let Some(person) = occupancy
+        .0
+        .as_ref()
+        .and_then(|frame| frame.centroids.first())
+        .filter(|person| person.x.is_finite() && person.y.is_finite())
+    else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+
+    transform.translation = room
+        .floor_position(person.x, person.y)
+        .with_y(room.person_marker_radius());
+    *visibility = Visibility::Visible;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +203,78 @@ access_points = [[11.0, 1.0, 6.5]]
         assert_eq!(room.footprint, Vec2::new(5.0, 4.0));
         assert_eq!(room.centre(), Vec3::new(2.5, 0.0, -2.0));
         assert_eq!(room.access_points, [Vec3::new(1.0, 0.0, -4.0)]);
+    }
+
+    #[test]
+    fn person_marker_follows_centroids_and_hides_for_empty_frames() {
+        use crate::{bridge::PipelineOutput, fake_source::frame_outputs};
+        use cc_mapping::VoxelGrid;
+
+        let space =
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+        let demo_grid = VoxelGrid::new(&space).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Room {
+            origin: [1.0, 0.0, 4.0],
+            footprint: Vec2::new(5.0, 4.0),
+            access_points: Vec::new(),
+        })
+        .init_resource::<LatestOccupancy>()
+        .insert_resource(BridgeStats {
+            connected: true,
+            ..default()
+        })
+        .add_systems(Update, update_person_marker);
+
+        let marker = app
+            .world_mut()
+            .spawn((PersonMarker, Transform::default(), Visibility::Hidden))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(marker),
+            Some(&Visibility::Hidden)
+        );
+
+        for tick in [0, 10] {
+            let Some(PipelineOutput::Occupancy(frame)) =
+                frame_outputs(&demo_grid, tick).into_iter().next()
+            else {
+                panic!("expected an occupancy frame");
+            };
+            let person = &frame.centroids[0];
+            let expected = Vec3::new((person.x - 1.0) as f32, 5.0 * 0.023, -person.y as f32);
+            app.world_mut().resource_mut::<LatestOccupancy>().0 = Some(frame);
+            app.update();
+            assert_eq!(
+                app.world().get::<Visibility>(marker),
+                Some(&Visibility::Visible)
+            );
+            assert_eq!(
+                app.world().get::<Transform>(marker).unwrap().translation,
+                expected
+            );
+        }
+
+        app.world_mut().resource_mut::<BridgeStats>().connected = false;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(marker),
+            Some(&Visibility::Hidden)
+        );
+
+        app.world_mut().resource_mut::<BridgeStats>().connected = true;
+        app.world_mut()
+            .resource_mut::<LatestOccupancy>()
+            .0
+            .as_mut()
+            .unwrap()
+            .centroids
+            .clear();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(marker),
+            Some(&Visibility::Hidden)
+        );
     }
 }
