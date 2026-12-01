@@ -34,6 +34,7 @@ pub(crate) struct StageOutcome {
     pub(crate) alert_end_to_end: LatencyRecorder,
     pub(crate) frames: u64,
     pub(crate) alerts: u64,
+    pub(crate) alerts_failed: u64,
     pub(crate) aux_readings: u64,
 }
 
@@ -129,7 +130,11 @@ pub(crate) fn run_alerts(
             outcome.aux_readings += 1;
         }
         for alert in &alerts {
-            sink.publish(alert).map_err(PipelineError::Sink)?;
+            // A failed publish must not stop fall detection, so it is counted
+            // and the alert still goes to the output channel. Retrying is #42.
+            if sink.publish(alert).is_err() {
+                outcome.alerts_failed += 1;
+            }
         }
         outcome.latency.record(started.elapsed());
         let raised = alerts.len() as u64;

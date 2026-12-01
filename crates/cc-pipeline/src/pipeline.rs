@@ -13,9 +13,8 @@ use std::{
 };
 
 use cc_core::{
-    Alert, AlertSink, AlertSinkError, AuxSensor, AuxSensorError, CsiFrame, CsiSession, CsiSource,
-    CsiSourceError, FallClassifier, FallClassifierError, FallEvent, OccupancyFrame, ProcessedFrame,
-    Track,
+    Alert, AlertSink, AuxSensor, AuxSensorError, CsiFrame, CsiSession, CsiSource, CsiSourceError,
+    FallClassifier, FallClassifierError, FallEvent, OccupancyFrame, ProcessedFrame, Track,
 };
 use thiserror::Error;
 
@@ -116,8 +115,10 @@ impl StopHandle {
 pub struct PipelineReport {
     /// Frames that finished every stage.
     pub frames: u64,
-    /// Alerts published to the sink.
+    /// Alerts raised by the rules. Each is sent to the sink and the output channel.
     pub alerts: u64,
+    /// Alerts the sink failed to accept. The pipeline keeps running.
+    pub alerts_failed: u64,
     /// Auxiliary sensor readings received.
     pub aux_readings: u64,
     /// Per-stage and end-to-end latency.
@@ -128,6 +129,7 @@ impl fmt::Display for PipelineReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "frames: {}", self.frames)?;
         writeln!(f, "alerts: {}", self.alerts)?;
+        writeln!(f, "alerts failed: {}", self.alerts_failed)?;
         writeln!(f, "aux readings: {}", self.aux_readings)?;
         writeln!(f)?;
         write!(f, "{}", self.latency)
@@ -155,9 +157,6 @@ pub enum PipelineError {
     /// The fall classifier failed.
     #[error("fall classifier failed: {0}")]
     Classifier(#[source] FallClassifierError),
-    /// The alert sink failed.
-    #[error("alert sink failed: {0}")]
-    Sink(#[source] AlertSinkError),
     /// The auxiliary sensor failed.
     #[error("auxiliary sensor failed: {0}")]
     Aux(#[source] AuxSensorError),
@@ -212,6 +211,7 @@ impl RunningPipeline {
         Ok(PipelineReport {
             frames: last.frames,
             alerts: last.alerts,
+            alerts_failed: last.alerts_failed,
             aux_readings: last.aux_readings,
             latency: LatencyReport {
                 stages,

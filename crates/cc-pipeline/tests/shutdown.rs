@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cc_core::{CsiPoll, CsiSession, CsiSource, CsiSourceError};
+use cc_core::{Alert, AlertSink, AlertSinkError, CsiPoll, CsiSession, CsiSource, CsiSourceError};
 use cc_pipeline::{
     FakeCsiSource, FakeOptions, PipelineError, PipelineOptions, PipelineReport, RunningPipeline,
     Stage, StageError, spawn,
@@ -74,6 +74,17 @@ impl CsiSource for OneThenPending {
         }
         self.1 = true;
         self.0.poll_frame()
+    }
+}
+
+/// A sink that rejects every alert.
+struct FailingSink;
+
+impl AlertSink for FailingSink {
+    fn publish(&mut self, _alert: &Alert) -> Result<(), AlertSinkError> {
+        Err(AlertSinkError::PublishFailed {
+            source: "test publish failure".into(),
+        })
     }
 }
 
@@ -199,6 +210,25 @@ fn source_error_is_reported() {
         matches!(result, Err(PipelineError::Source(_))),
         "{result:?}"
     );
+}
+
+#[test]
+fn sink_failure_is_counted_and_the_pipeline_keeps_running() {
+    let (mut stages, _) = common::fake_stages(&common::options(200, 50));
+    stages.sink = Box::new(FailingSink);
+    let (pipeline, outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    // Draining ends when the alerts stage exits, so a stall would hang here;
+    // join_within below still bounds the run.
+    let alert_outputs = outputs
+        .iter()
+        .filter(|o| matches!(o, cc_pipeline::PipelineOutput::Alert(_)))
+        .count();
+    let report = join_within(pipeline, Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        (report.frames, report.alerts, report.alerts_failed),
+        (200, 4, 4)
+    );
+    assert_eq!(alert_outputs, 4);
 }
 
 #[test]
