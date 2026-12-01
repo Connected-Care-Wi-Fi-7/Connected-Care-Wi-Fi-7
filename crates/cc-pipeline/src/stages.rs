@@ -11,9 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cc_core::{CsiFrame, CsiPoll, CsiSource};
+use cc_core::{AlertSink, AuxSensor, CsiFrame, CsiPoll, CsiSource, FallEvent};
 
-use crate::{metrics::LatencyRecorder, pipeline::PipelineError};
+use crate::{
+    metrics::{LatencyRecorder, Stage},
+    pipeline::{AlertRules, MappingOutput, PipelineError, PipelineOutput},
+};
 
 /// A frame or stage result travelling between stages.
 pub(crate) struct Timed<T> {
@@ -29,6 +32,11 @@ pub(crate) struct Timed<T> {
 #[derive(Debug, Default)]
 pub(crate) struct StageOutcome {
     pub(crate) latency: LatencyRecorder,
+    pub(crate) end_to_end: LatencyRecorder,
+    pub(crate) alert_end_to_end: LatencyRecorder,
+    pub(crate) frames: u64,
+    pub(crate) alerts: u64,
+    pub(crate) aux_readings: u64,
 }
 
 /// The result of one stage thread.
@@ -98,13 +106,65 @@ pub(crate) fn run_stage<I, O>(
     Ok(outcome)
 }
 
+/// Applies the alert rules, polls the auxiliary sensor, publishes alerts and
+/// sends each frame, then its alerts, to the output channel.
+pub(crate) fn run_alerts(
+    rx: Receiver<Timed<(MappingOutput, Vec<FallEvent>)>>,
+    out: SyncSender<PipelineOutput>,
+    mut rules: AlertRules,
+    mut aux: Box<dyn AuxSensor>,
+    mut sink: Box<dyn AlertSink>,
+) -> StageResult {
+    let mut outcome = StageOutcome::default();
+    for Timed {
+        seq,
+        ingested_at,
+        item: (mapped, events),
+    } in rx
+    {
+        let started = Instant::now();
+        let alerts = rules(&events).map_err(|source| PipelineError::Stage {
+            stage: Stage::Alerts,
+            source,
+        })?;
+        if aux.poll_reading().map_err(PipelineError::Aux)?.is_some() {
+            outcome.aux_readings += 1;
+        }
+        for alert in &alerts {
+            sink.publish(alert).map_err(PipelineError::Sink)?;
+        }
+        outcome.latency.record(started.elapsed());
+        let raised = alerts.len() as u64;
+        // A send fails only once the receiver is dropped; outputs are then discarded.
+        let frame = PipelineOutput::Frame {
+            seq,
+            occupancy: mapped.occupancy,
+            tracks: mapped.tracks,
+        };
+        let _ = out.send(frame);
+        for alert in alerts {
+            let _ = out.send(PipelineOutput::Alert(alert));
+        }
+        let elapsed = ingested_at.elapsed();
+        outcome.end_to_end.record(elapsed);
+        if raised > 0 {
+            outcome.alert_end_to_end.record(elapsed);
+        }
+        outcome.frames += 1;
+        outcome.alerts += raised;
+    }
+    Ok(outcome)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::sync_channel;
 
+    use cc_core::FallEvent;
+
     use super::*;
-    use crate::fakes::{FakeCsiSource, FakeOptions};
-    use crate::{Stage, StageError};
+    use crate::fakes::{FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeOptions};
+    use crate::{Stage, StageError, fake_mapping};
 
     fn timed<T>(seq: u64, item: T) -> Timed<T> {
         Timed {
@@ -158,5 +218,47 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn alerts_stage_publishes_counts_and_times_alerting_frames() {
+        let mut source = FakeCsiSource::new(&FakeOptions::default()).unwrap();
+        let Ok(cc_core::CsiPoll::Frame(raw)) = source.poll_frame() else {
+            panic!("expected a frame");
+        };
+        let frame = crate::fake_dsp(source.session(), raw).unwrap();
+        let mapped = fake_mapping(&frame).unwrap();
+        let event = FallEvent {
+            timestamp: 0,
+            track_id: Some(1),
+        };
+        let (tx, rx) = sync_channel(4);
+        tx.send(timed(0, (mapped.clone(), vec![event]))).unwrap();
+        tx.send(timed(1, (mapped, Vec::new()))).unwrap();
+        drop(tx);
+        let sink = FakeAlertSink::new();
+        let published = sink.alerts();
+        let mut rules = FakeAlertRules::new();
+        let (out_tx, out_rx) = sync_channel(8);
+        let outcome = run_alerts(
+            rx,
+            out_tx,
+            Box::new(move |events| rules.apply(events)),
+            Box::new(FakeAuxSensor),
+            Box::new(sink),
+        )
+        .unwrap();
+        assert_eq!(
+            (outcome.frames, outcome.alerts, outcome.aux_readings),
+            (2, 1, 0)
+        );
+        assert_eq!(outcome.end_to_end.summary().count, 2);
+        assert_eq!(outcome.alert_end_to_end.summary().count, 1);
+        assert_eq!(published.lock().unwrap().len(), 1);
+        let kinds: Vec<bool> = out_rx
+            .iter()
+            .map(|o| matches!(o, PipelineOutput::Frame { .. }))
+            .collect();
+        assert_eq!(kinds, [true, false, true]);
     }
 }
