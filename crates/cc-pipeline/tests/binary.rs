@@ -1,0 +1,46 @@
+//! The headless binary runs a config file and prints the latency report.
+
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_cc-pipeline");
+const EXAMPLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../config/plugins.example.toml"
+);
+
+#[test]
+fn binary_runs_example_config_and_prints_latency() {
+    let output = Command::new(BIN)
+        .args([EXAMPLE, "--frames", "30"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("frames: 30"), "{stdout}");
+    assert!(stdout.contains("end-to-end"), "{stdout}");
+}
+
+#[test]
+fn binary_rejects_missing_config() {
+    let output = Command::new(BIN)
+        .arg("does/not/exist.toml")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn binary_rejects_bad_arguments() {
+    for args in [
+        &[][..],
+        &[EXAMPLE, "--frames"],
+        &[EXAMPLE, "--frames", "x"],
+        &[EXAMPLE, EXAMPLE],
+    ] {
+        let output = Command::new(BIN).args(args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("usage"), "{args:?}: {stderr}");
+    }
+}

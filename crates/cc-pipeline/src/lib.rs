@@ -1,11 +1,13 @@
 #![doc = include_str!("../../../docs/PIPELINE.md")]
 #![forbid(unsafe_code)]
 
+pub mod factory;
 pub mod fakes;
 pub mod metrics;
 pub mod pipeline;
 mod stages;
 
+pub use factory::build_stages;
 pub use fakes::{
     FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeFallClassifier, FakeOptions,
     FakeOptionsError, SharedAlerts, fake_dsp, fake_mapping,
