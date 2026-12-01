@@ -1,12 +1,16 @@
 //! 2D user interface drawn with egui (see ADR 0004).
 //!
-//! A status panel with live pipeline counters and the alert feed (#30). The
-//! zone editor (#29) adds its own panel here.
+//! A telemetry panel and the alert feed (#30). The zone editor (#29) adds its
+//! own panel here.
 
 use std::time::Duration;
 
 use bevy::{
-    camera::CameraUpdateSystems, prelude::*, transform::TransformSystems, window::PrimaryWindow,
+    camera::CameraUpdateSystems,
+    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
+    prelude::*,
+    transform::TransformSystems,
+    window::PrimaryWindow,
 };
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
 use cc_core::AlertKind;
@@ -15,10 +19,13 @@ use crate::{
     alert_log::{AlertEntry, AlertLog},
     bridge::{BridgeStats, LatestOccupancy, LatestTracks},
     scene::{AP_RGB, PERSON_RGB, Room},
+    telemetry::{InputRate, LATENCY_TARGET, within_target},
 };
 
 /// Colour for fall alerts, which must stand out from everything else.
 const FALL_COLOUR: egui::Color32 = egui::Color32::from_rgb(220, 50, 47);
+/// Colour for a latency within the target.
+const OK_COLOUR: egui::Color32 = egui::Color32::from_rgb(60, 160, 80);
 
 /// Draws the viewer's panels.
 pub struct UiPlugin;
@@ -49,16 +56,37 @@ fn millis(latency: Option<Duration>) -> String {
     latency.map_or("-".to_owned(), |d| format!("{} ms", d.as_millis()))
 }
 
+/// Draws a latency in green within the target and red outside it.
+fn latency_label(ui: &mut egui::Ui, name: &str, latency: Option<Duration>) {
+    let text = egui::RichText::new(format!("{name}: {}", millis(latency)));
+    ui.label(match within_target(latency) {
+        Some(true) => text.color(OK_COLOUR),
+        Some(false) => text.color(FALL_COLOUR).strong(),
+        None => text,
+    });
+}
+
+/// Formats a rate in frames per second, or "-" when unknown.
+fn per_second(rate: Option<f64>) -> String {
+    rate.map_or("-".to_owned(), |r| format!("{r:.0} /s"))
+}
+
 fn status_panel(
     mut contexts: EguiContexts,
     stats: Res<BridgeStats>,
     occupancy: Res<LatestOccupancy>,
     tracks: Res<LatestTracks>,
+    input_rate: Res<InputRate>,
+    alerts: Res<AlertLog>,
+    diagnostics: Res<DiagnosticsStore>,
 ) -> Result {
     let session_time = occupancy
         .0
         .as_ref()
         .map_or("-".to_owned(), |f| seconds(f.timestamp));
+    let render_fps = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|d| d.smoothed());
 
     egui::Window::new("Floor plan")
         .default_pos(egui::pos2(16.0, 16.0))
@@ -73,11 +101,22 @@ fn status_panel(
             } else {
                 "Demo feed disconnected"
             });
-            ui.label(format!("Updates received: {}", stats.received));
-            ui.label(format!("Updates dropped: {}", stats.dropped));
             ui.label(format!("Session time: {session_time}"));
-            ui.label(format!("Latency: {}", millis(stats.state_latency)));
             ui.label(format!("Tracks: {}", tracks.0.len()));
+            ui.separator();
+            ui.strong("Telemetry");
+            ui.label(format!(
+                "Input rate: {}",
+                per_second(input_rate.per_second())
+            ));
+            ui.label(format!("Render rate: {}", per_second(render_fps)));
+            ui.label(format!("Updates dropped: {}", stats.dropped));
+            latency_label(ui, "Frame latency", stats.state_latency);
+            latency_label(ui, "Worst alert latency", alerts.worst_latency());
+            ui.weak(format!(
+                "Target: end-to-end alert latency at most {} ms",
+                LATENCY_TARGET.as_millis()
+            ));
         });
     Ok(())
 }

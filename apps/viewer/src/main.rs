@@ -7,6 +7,7 @@ mod alert_log;
 mod bridge;
 mod fake_source;
 mod scene;
+mod telemetry;
 mod ui;
 
 use std::{env, path::PathBuf};
@@ -41,6 +42,7 @@ fn main() -> Result<()> {
             alert_log::AlertLogPlugin,
             fake_source,
             scene::ScenePlugin::new(space),
+            telemetry::TelemetryPlugin,
             ui::UiPlugin,
         ))
         .run();
