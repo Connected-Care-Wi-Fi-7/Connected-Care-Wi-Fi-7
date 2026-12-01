@@ -1,0 +1,6 @@
+#![doc = include_str!("../../../docs/PIPELINE.md")]
+#![forbid(unsafe_code)]
+
+pub mod metrics;
+
+pub use metrics::Stage;
