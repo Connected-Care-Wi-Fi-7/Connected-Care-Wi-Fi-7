@@ -13,7 +13,7 @@ pub enum Stage {
     Mapping,
     /// Runs the fall classifier.
     Classifier,
-    /// Applies alert rules, polls the auxiliary sensor and publishes alerts.
+    /// Applies alert rules, publishes alerts and polls the auxiliary sensor.
     Alerts,
 }
 

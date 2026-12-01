@@ -13,7 +13,7 @@
 
 Each stage runs on its own thread, named `cc-pipeline-<stage>`, and reads from a `std::sync::mpsc::sync_channel`. A full channel blocks the sender, so the pipeline applies backpressure and never drops a frame. Frames keep the order the source produced them in, and each carries a sequence number from 0.
 
-The alerts stage applies the alert rules to the frame's tracks and fall events, so zone-entry rules can use track positions. It then polls the auxiliary sensor once per frame, publishes every alert to the sink and sends the frame to the output channel, followed by its alerts. A failed publish does not stop the pipeline: it is counted as `alerts failed` in the report, and the alert still goes to the output channel. Retrying failed alerts is #42. Auxiliary readings are counted and then discarded until `cc-alerts` exists.
+The alerts stage applies the alert rules to the frame's tracks and fall events, so zone-entry rules can use track positions. It then publishes every alert to the sink, polls the auxiliary sensor once per frame and sends the frame to the output channel, followed by its alerts. A failed publish does not stop the pipeline: it is counted as `alerts failed` in the report, and the alert still goes to the output channel. Retrying failed alerts is #42. The sensor is polled after publishing, and a failed poll is counted as `aux failed` without stopping the pipeline, so a faulty sensor cannot delay or block fall alerts. Auxiliary readings are counted and then discarded until `cc-alerts` exists.
 
 ## Stage seam
 

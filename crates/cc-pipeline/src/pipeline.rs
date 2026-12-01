@@ -13,8 +13,8 @@ use std::{
 };
 
 use cc_core::{
-    Alert, AlertSink, AuxSensor, AuxSensorError, CsiFrame, CsiSession, CsiSource, CsiSourceError,
-    FallClassifier, FallClassifierError, FallEvent, OccupancyFrame, ProcessedFrame, Track,
+    Alert, AlertSink, AuxSensor, CsiFrame, CsiSession, CsiSource, CsiSourceError, FallClassifier,
+    FallClassifierError, FallEvent, OccupancyFrame, ProcessedFrame, Track,
 };
 use thiserror::Error;
 
@@ -125,6 +125,8 @@ pub struct PipelineReport {
     pub alerts_failed: u64,
     /// Auxiliary sensor readings received.
     pub aux_readings: u64,
+    /// Auxiliary sensor polls that failed. The pipeline keeps running.
+    pub aux_failed: u64,
     /// Per-stage and end-to-end latency.
     pub latency: LatencyReport,
 }
@@ -135,6 +137,7 @@ impl fmt::Display for PipelineReport {
         writeln!(f, "alerts: {}", self.alerts)?;
         writeln!(f, "alerts failed: {}", self.alerts_failed)?;
         writeln!(f, "aux readings: {}", self.aux_readings)?;
+        writeln!(f, "aux failed: {}", self.aux_failed)?;
         writeln!(f)?;
         write!(f, "{}", self.latency)
     }
@@ -161,9 +164,6 @@ pub enum PipelineError {
     /// The fall classifier failed.
     #[error("fall classifier failed: {0}")]
     Classifier(#[source] FallClassifierError),
-    /// The auxiliary sensor failed.
-    #[error("auxiliary sensor failed: {0}")]
-    Aux(#[source] AuxSensorError),
     /// A stage thread panicked.
     #[error("{stage} stage panicked")]
     Panicked {
@@ -217,6 +217,7 @@ impl RunningPipeline {
             alerts: last.alerts,
             alerts_failed: last.alerts_failed,
             aux_readings: last.aux_readings,
+            aux_failed: last.aux_failed,
             latency: LatencyReport {
                 stages,
                 end_to_end: last.end_to_end.summary(),

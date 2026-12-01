@@ -36,6 +36,7 @@ pub(crate) struct StageOutcome {
     pub(crate) alerts: u64,
     pub(crate) alerts_failed: u64,
     pub(crate) aux_readings: u64,
+    pub(crate) aux_failed: u64,
 }
 
 /// The result of one stage thread.
@@ -105,7 +106,7 @@ pub(crate) fn run_stage<I, O>(
     Ok(outcome)
 }
 
-/// Applies the alert rules, polls the auxiliary sensor, publishes alerts and
+/// Applies the alert rules, publishes alerts, polls the auxiliary sensor and
 /// sends each frame, then its alerts, to the output channel.
 pub(crate) fn run_alerts(
     rx: Receiver<Timed<(MappingOutput, Vec<FallEvent>)>>,
@@ -126,9 +127,6 @@ pub(crate) fn run_alerts(
             stage: Stage::Alerts,
             source,
         })?;
-        if aux.poll_reading().map_err(PipelineError::Aux)?.is_some() {
-            outcome.aux_readings += 1;
-        }
         let mut delivered = 0_u64;
         for alert in &alerts {
             // A failed publish must not stop fall detection, so it is counted
@@ -138,6 +136,13 @@ pub(crate) fn run_alerts(
             } else {
                 outcome.alerts_failed += 1;
             }
+        }
+        // Polled after publishing, and a failure is only counted, so a faulty
+        // sensor can neither delay nor stop fall alerts.
+        match aux.poll_reading() {
+            Ok(Some(_)) => outcome.aux_readings += 1,
+            Ok(None) => {}
+            Err(_) => outcome.aux_failed += 1,
         }
         outcome.latency.record(started.elapsed());
         // Stop the clock before the output sends, so a slow viewer cannot inflate it.
