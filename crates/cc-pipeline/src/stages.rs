@@ -145,6 +145,7 @@ pub(crate) fn run_alerts(
             seq,
             occupancy: mapped.occupancy,
             tracks: mapped.tracks,
+            ingested_at,
         };
         let _ = out.send(frame);
         for alert in alerts {
@@ -297,7 +298,9 @@ mod tests {
             track_id: Some(1),
         };
         let (tx, rx) = sync_channel(4);
-        tx.send(timed(0, (mapped.clone(), vec![event]))).unwrap();
+        let first = timed(0, (mapped.clone(), vec![event]));
+        let first_ingested_at = first.ingested_at;
+        tx.send(first).unwrap();
         tx.send(timed(1, (mapped, Vec::new()))).unwrap();
         drop(tx);
         let sink = FakeAlertSink::new();
@@ -319,10 +322,15 @@ mod tests {
         assert_eq!(outcome.end_to_end.summary().count, 2);
         assert_eq!(outcome.alert_end_to_end.summary().count, 1);
         assert_eq!(published.lock().unwrap().len(), 1);
-        let kinds: Vec<bool> = out_rx
+        let outputs: Vec<PipelineOutput> = out_rx.iter().collect();
+        let kinds: Vec<bool> = outputs
             .iter()
             .map(|o| matches!(o, PipelineOutput::Frame { .. }))
             .collect();
         assert_eq!(kinds, [true, false, true]);
+        assert!(matches!(
+            outputs[0],
+            PipelineOutput::Frame { ingested_at, .. } if ingested_at == first_ingested_at
+        ));
     }
 }

@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{Builder, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cc_core::{
@@ -95,6 +95,9 @@ pub enum PipelineOutput {
         occupancy: OccupancyFrame,
         /// Track estimates for the frame.
         tracks: Vec<Track>,
+        /// When the source received the frame. `ingested_at.elapsed()` gives
+        /// the frame's latency so far.
+        ingested_at: Instant,
     },
     /// An alert raised by the frame before it.
     Alert(Alert),
