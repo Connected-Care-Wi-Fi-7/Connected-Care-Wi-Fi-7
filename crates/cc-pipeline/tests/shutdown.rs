@@ -60,6 +60,23 @@ impl CsiSource for FailingSource {
     }
 }
 
+/// A live source that yields one frame and then never has another ready.
+struct OneThenPending(FakeCsiSource, bool);
+
+impl CsiSource for OneThenPending {
+    fn session(&self) -> &CsiSession {
+        self.0.session()
+    }
+
+    fn poll_frame(&mut self) -> Result<CsiPoll, CsiSourceError> {
+        if self.1 {
+            return Ok(CsiPoll::Pending);
+        }
+        self.1 = true;
+        self.0.poll_frame()
+    }
+}
+
 fn fake_source(options: &FakeOptions) -> FakeCsiSource {
     FakeCsiSource::new(options).unwrap()
 }
@@ -131,6 +148,40 @@ fn stage_panic_is_reported() {
     stages.dsp = Box::new(|_, _| panic!("test dsp panic"));
     let (pipeline, _outputs) = spawn(stages, PipelineOptions::default()).unwrap();
     let result = join_within(pipeline, Duration::from_secs(5));
+    assert!(
+        matches!(result, Err(PipelineError::Panicked { stage: Stage::Dsp })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn stage_error_stops_a_pending_source_without_a_stop_request() {
+    let options = common::options(10, 50);
+    let (mut stages, _) = common::fake_stages(&options);
+    stages.source = Box::new(OneThenPending(fake_source(&options), false));
+    stages.dsp = Box::new(|_, _| Err(StageError("dsp failed".into())));
+    let (pipeline, _outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    let result = join_within(pipeline, Duration::from_secs(1));
+    assert!(
+        matches!(
+            result,
+            Err(PipelineError::Stage {
+                stage: Stage::Dsp,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn stage_panic_stops_a_pending_source_without_a_stop_request() {
+    let options = common::options(10, 50);
+    let (mut stages, _) = common::fake_stages(&options);
+    stages.source = Box::new(OneThenPending(fake_source(&options), false));
+    stages.dsp = Box::new(|_, _| panic!("test dsp panic"));
+    let (pipeline, _outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    let result = join_within(pipeline, Duration::from_secs(1));
     assert!(
         matches!(result, Err(PipelineError::Panicked { stage: Stage::Dsp })),
         "{result:?}"

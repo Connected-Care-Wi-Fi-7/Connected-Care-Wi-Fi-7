@@ -301,10 +301,13 @@ pub fn spawn(
 
     let mut threads = Vec::with_capacity(bodies.len());
     for (stage, body) in bodies {
+        let guard = StopOnExit(Arc::clone(&stop.0));
         match Builder::new()
             .name(format!("cc-pipeline-{stage}"))
-            .spawn(body)
-        {
+            .spawn(move || {
+                let _guard = guard;
+                body()
+            }) {
             Ok(thread) => threads.push((stage, thread)),
             Err(error) => {
                 stop.stop();
@@ -313,6 +316,17 @@ pub fn spawn(
         }
     }
     Ok((RunningPipeline { threads, stop }, out_rx))
+}
+
+/// Sets the stop flag when dropped, so the source stops polling as soon as any
+/// stage thread ends, fails or panics. Without it, a source that keeps
+/// returning `Pending` never notices that a later stage has gone.
+struct StopOnExit(Arc<AtomicBool>);
+
+impl Drop for StopOnExit {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 fn stage_error(stage: Stage, source: StageError) -> PipelineError {
