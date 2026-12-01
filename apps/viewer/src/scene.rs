@@ -19,6 +19,7 @@ pub struct ScenePlugin {
 pub(crate) struct Room {
     origin: [f64; 3],
     footprint: Vec2,
+    voxel_size: f64,
     access_points: Vec<Vec3>,
 }
 
@@ -32,6 +33,7 @@ impl ScenePlugin {
             room: Room {
                 origin: space.origin,
                 footprint: Vec2::new(space.width as f32, space.depth as f32),
+                voxel_size: space.voxel_size,
                 access_points: space
                     .access_points
                     .iter()
@@ -161,6 +163,24 @@ fn draw_room(room: Res<Room>, mut gizmos: Gizmos) {
         Vec3::new(0.0, floor, -depth),
     ];
     gizmos.linestrip(corners.into_iter().chain([corners[0]]), edge);
+
+    let grid = Color::srgba(0.65, 0.72, 0.65, 0.24);
+    for x in grid_lines(width, room.voxel_size) {
+        gizmos.line(Vec3::new(x, floor, 0.0), Vec3::new(x, floor, -depth), grid);
+    }
+    for y in grid_lines(depth, room.voxel_size) {
+        gizmos.line(Vec3::new(0.0, floor, -y), Vec3::new(width, floor, -y), grid);
+    }
+}
+
+fn grid_lines(extent: f32, voxel_size: f64) -> impl Iterator<Item = f32> {
+    let cells = (f64::from(extent) / voxel_size).ceil() as usize;
+    // Thin dense grids without moving any line off a voxel boundary.
+    let stride = cells.div_ceil(80).max(1);
+    (stride..cells)
+        .step_by(stride)
+        .map(move |index| (index as f64 * voxel_size) as f32)
+        .filter(move |&position| position < extent)
 }
 
 fn update_person_marker(
@@ -216,6 +236,14 @@ access_points = [[11.0, 1.0, 6.5]]
     }
 
     #[test]
+    fn grid_lines_follow_voxel_boundaries_inside_the_room() {
+        assert_eq!(grid_lines(1.25, 0.5).collect::<Vec<_>>(), [0.5, 1.0]);
+        assert_eq!(grid_lines(1.0, 0.5).collect::<Vec<_>>(), [0.5]);
+        assert_eq!(grid_lines(100.0, 0.5).next(), Some(1.5));
+        assert!(grid_lines(100.0, 0.5).count() <= 80);
+    }
+
+    #[test]
     fn person_marker_follows_centroids_and_hides_for_empty_frames() {
         use crate::{bridge::PipelineOutput, fake_source::frame_outputs};
         use cc_mapping::VoxelGrid;
@@ -227,6 +255,7 @@ access_points = [[11.0, 1.0, 6.5]]
         app.insert_resource(Room {
             origin: [1.0, 0.0, 4.0],
             footprint: Vec2::new(5.0, 4.0),
+            voxel_size: 0.5,
             access_points: Vec::new(),
         })
         .init_resource::<LatestOccupancy>()

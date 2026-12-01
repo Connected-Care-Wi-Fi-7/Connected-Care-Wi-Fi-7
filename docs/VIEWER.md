@@ -14,7 +14,8 @@ The viewer (`apps/viewer`, package `cc-viewer`) is the Bevy desktop app. It is s
 From the repository root, run `cargo run -p cc-viewer` to render the room from
 `config/space.example.toml`. Pass a different file with
 `cargo run -p cc-viewer -- path/to/space.toml`. The viewer draws the configured
-room as a top-down plan with labelled access points. The person marker follows
+room as a top-down plan with labelled access points and a faint voxel grid.
+Fine grids show every few voxel boundaries to keep the room readable. The person marker follows
 the first occupancy centroid from the demo feed and hides if the feed
 disconnects. The demo uses the same config as the floor plan and limits
 each queued occupancy grid to 256 KiB of cell data.
