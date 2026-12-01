@@ -150,6 +150,8 @@ pub struct AlertReceived {
 pub struct BridgeStats {
     /// Outputs (state updates and alerts) received since start-up.
     pub received: u64,
+    /// Occupancy frames received since start-up.
+    pub frames: u64,
     /// State updates dropped because the channel was full. Alerts are never dropped.
     pub dropped: u64,
     /// Whether a producer is still attached.
@@ -214,6 +216,7 @@ pub fn drain_pipeline(
                 stats.received += 1;
                 match output {
                     PipelineOutput::Occupancy(frame) => {
+                        stats.frames += 1;
                         stats.state_latency = latency_since(session_start, frame.timestamp, now);
                         occupancy.0 = Some(frame);
                     }
@@ -383,6 +386,21 @@ mod tests {
             *app.world().resource::<BridgeStats>(),
             BridgeStats::default()
         );
+    }
+
+    #[test]
+    fn occupancy_frames_are_counted() {
+        let (mut app, tx) = test_app();
+        let space =
+            cc_mapping::SpaceConfig::from_toml(include_str!("../../../config/space.example.toml"))
+                .unwrap();
+        let room = cc_mapping::VoxelGrid::new(&space).unwrap();
+        for output in crate::fake_source::frame_outputs(&room, 0) {
+            tx.send(output).unwrap();
+        }
+        app.update();
+        let stats = app.world().resource::<BridgeStats>();
+        assert_eq!(stats.frames, 1, "one occupancy frame among the outputs");
     }
 
     #[test]

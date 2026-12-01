@@ -31,11 +31,13 @@ pub struct AlertEntry {
 pub struct AlertLog {
     entries: VecDeque<AlertEntry>,
     unacknowledged: usize,
+    worst_latency: Option<Duration>,
 }
 
 impl AlertLog {
     /// Adds a new, unacknowledged alert at the front of the log.
     pub fn push(&mut self, alert: Alert, latency: Option<Duration>) {
+        self.worst_latency = self.worst_latency.max(latency);
         self.entries.push_front(AlertEntry {
             alert,
             latency,
@@ -75,6 +77,11 @@ impl AlertLog {
     /// Number of alerts not yet acknowledged.
     pub fn unacknowledged(&self) -> usize {
         self.unacknowledged
+    }
+
+    /// The highest alert latency seen this session, if any was measured.
+    pub fn worst_latency(&self) -> Option<Duration> {
+        self.worst_latency
     }
 }
 
@@ -164,5 +171,14 @@ mod tests {
             MAX_ALERTS,
             "dropping an unacknowledged alert"
         );
+    }
+
+    #[test]
+    fn worst_latency_is_the_highest_seen() {
+        let mut log = AlertLog::default();
+        log.push(alert(1), Some(Duration::from_millis(40)));
+        log.push(alert(2), None);
+        log.push(alert(3), Some(Duration::from_millis(12)));
+        assert_eq!(log.worst_latency(), Some(Duration::from_millis(40)));
     }
 }
