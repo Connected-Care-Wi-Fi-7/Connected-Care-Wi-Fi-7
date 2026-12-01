@@ -1,40 +1,54 @@
 //! Fake pipeline producer used until `cc-pipeline` exists.
 //!
 //! A background thread sends a scripted scene through the bridge: one person
-//! walking in a circle in a 4 m x 3 m x 2.5 m room, with a zone-entry alert
+//! walking in a circle inside the configured room, with a zone-entry alert
 //! every few seconds. All data is synthetic.
 
 use std::f64::consts::TAU;
-use std::thread;
 use std::time::Duration;
+use std::{sync::Arc, thread};
 
 use bevy::prelude::*;
 use cc_core::{Alert, AlertKind, OccupancyFrame, OccupancyGrid, OccupancyState, Position, Track};
+use cc_mapping::{SpaceConfig, VoxelGrid, VoxelGridError};
 
 use crate::bridge::{self, PipelineOutput, PipelineSender, SendError};
 
 /// Output rate of the fake source in frames per second.
 pub const FRAME_RATE_HZ: u64 = 10;
-/// Room size in metres along x, y and z.
-const ROOM_EXTENT: [f64; 3] = [4.0, 3.0, 2.5];
-/// Voxel edge length in metres.
-const VOXEL_SIZE: f64 = 0.5;
 /// Frames per full lap of the walking circle.
 const FRAMES_PER_LAP: u64 = 100;
 /// A zone-entry alert is raised every this many frames.
 const ALERT_EVERY: u64 = 50;
 /// The single fake person's track ID.
 const TRACK_ID: u64 = 1;
+// A stalled viewer can queue 256 updates. Keep total queued cell data bounded
+// to at most 64 MiB, even if every queued update is an occupancy grid.
+const DEMO_GRID_LIMIT: usize = 256 * 1024;
 
 /// Starts the fake producer thread and connects it to the bridge.
-pub struct FakeSourcePlugin;
+pub struct FakeSourcePlugin {
+    room: Arc<VoxelGrid>,
+}
+
+impl FakeSourcePlugin {
+    /// Builds the demo grid from the same configuration as the floor plan.
+    pub fn new(space: &SpaceConfig) -> Result<Self, VoxelGridError> {
+        let mut demo_space = space.clone();
+        demo_space.max_grid_bytes = demo_space.max_grid_bytes.min(DEMO_GRID_LIMIT);
+        Ok(Self {
+            room: Arc::new(VoxelGrid::new(&demo_space)?),
+        })
+    }
+}
 
 impl Plugin for FakeSourcePlugin {
     fn build(&self, app: &mut App) {
         let (tx, rx) = bridge::channel();
+        let room = Arc::clone(&self.room);
         let spawned = thread::Builder::new()
             .name("fake-pipeline".into())
-            .spawn(move || run(&tx));
+            .spawn(move || run(&tx, &room));
         match spawned {
             Ok(_) => {
                 app.insert_resource(rx);
@@ -46,10 +60,10 @@ impl Plugin for FakeSourcePlugin {
 }
 
 /// Sends frames until the viewer closes its end of the channel.
-fn run(tx: &PipelineSender) {
+fn run(tx: &PipelineSender, room: &VoxelGrid) {
     let period = Duration::from_nanos(1_000_000_000 / FRAME_RATE_HZ);
     for tick in 0.. {
-        for output in frame_outputs(tick) {
+        for output in frame_outputs(room, tick) {
             match tx.send(output) {
                 Ok(()) => {}
                 Err(SendError::Disconnected) => return,
@@ -70,14 +84,14 @@ fn run(tx: &PipelineSender) {
 }
 
 /// Builds the outputs for one tick. Timestamps start at zero, as in a CSI session.
-pub fn frame_outputs(tick: u64) -> Vec<PipelineOutput> {
+pub fn frame_outputs(room: &VoxelGrid, tick: u64) -> Vec<PipelineOutput> {
     let timestamp = tick * (1_000_000_000 / FRAME_RATE_HZ);
-    let position = walking_position(tick);
+    let position = walking_position(room.occupancy(), tick);
 
     let mut outputs = vec![
         PipelineOutput::Occupancy(OccupancyFrame {
             timestamp,
-            grid: grid_with_person(&position),
+            grid: grid_with_person(room, &position),
             centroids: vec![position.clone()],
         }),
         PipelineOutput::Tracks(vec![Track {
@@ -99,49 +113,54 @@ pub fn frame_outputs(tick: u64) -> Vec<PipelineOutput> {
 }
 
 /// Position on a circle centred in the room, at standing centroid height.
-fn walking_position(tick: u64) -> Position {
+fn walking_position(grid: &OccupancyGrid, tick: u64) -> Position {
     let angle = TAU * (tick % FRAMES_PER_LAP) as f64 / FRAMES_PER_LAP as f64;
+    let [ox, oy, oz] = grid.origin;
+    let [width, depth, height] = grid.extent;
+    let radius = (width.min(depth) * 0.32).min(1.0);
     Position {
-        x: ROOM_EXTENT[0] / 2.0 + 1.0 * angle.cos(),
-        y: ROOM_EXTENT[1] / 2.0 + 1.0 * angle.sin(),
-        z: Some(1.0),
+        x: ox + width * 0.5 + radius * angle.cos(),
+        y: oy + depth * 0.5 + radius * angle.sin(),
+        z: Some(oz + (height * 0.5).min(1.0)),
     }
 }
 
 /// An empty grid covering the room, with the person's column marked occupied.
-fn grid_with_person(person: &Position) -> OccupancyGrid {
-    let dims = ROOM_EXTENT.map(|e| (e / VOXEL_SIZE).ceil() as u32);
-    let mut cells = vec![OccupancyState::Empty; (dims[0] * dims[1] * dims[2]) as usize];
-    let cx = (person.x / VOXEL_SIZE) as u32;
-    let cy = (person.y / VOXEL_SIZE) as u32;
-    if cx < dims[0] && cy < dims[1] {
-        // A standing person fills the lower 2 m of their column.
-        let height_cells = (2.0 / VOXEL_SIZE) as u32;
-        for z in 0..height_cells.min(dims[2]) {
-            let index = cx + dims[0] * (cy + dims[1] * z);
-            cells[index as usize] = OccupancyState::Occupied;
+fn grid_with_person(room: &VoxelGrid, person: &Position) -> OccupancyGrid {
+    let mut grid = room.occupancy().clone();
+    grid.cells.fill(OccupancyState::Empty);
+    let position = [person.x, person.y, grid.origin[2]];
+    if let Ok([x, y, _]) = room.world_to_voxel(position) {
+        let [nx, ny, nz] = grid.dimensions.map(|axis| axis as usize);
+        let column = x as usize + nx * y as usize;
+        let layers = (2.0 / grid.voxel_size[2]).ceil() as usize;
+        for layer in 0..layers.min(nz) {
+            grid.cells[layer * nx * ny + column] = OccupancyState::Occupied;
         }
     }
-    OccupancyGrid {
-        origin: [0.0; 3],
-        dimensions: dims,
-        extent: ROOM_EXTENT,
-        voxel_size: [VOXEL_SIZE; 3],
-        cells,
-    }
+    grid
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn example_grid() -> VoxelGrid {
+        let space =
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+        VoxelGrid::new(&space).unwrap()
+    }
+
     #[test]
-    fn grid_matches_its_dimensions_and_marks_the_person() {
-        let Some(PipelineOutput::Occupancy(frame)) = frame_outputs(0).into_iter().next() else {
+    fn grid_matches_the_configured_room_and_marks_the_person() {
+        let room = example_grid();
+        let Some(PipelineOutput::Occupancy(frame)) = frame_outputs(&room, 0).into_iter().next()
+        else {
             panic!("first output should be occupancy");
         };
         let [x, y, z] = frame.grid.dimensions;
-        assert_eq!([x, y, z], [8, 6, 5]);
+        assert_eq!([x, y, z], [10, 8, 5]);
+        assert_eq!(frame.grid.extent, [5.0, 4.0, 2.5]);
         assert_eq!(frame.grid.cells.len(), (x * y * z) as usize);
         let occupied = frame
             .grid
@@ -153,18 +172,54 @@ mod tests {
     }
 
     #[test]
-    fn person_stays_inside_the_room() {
+    fn person_stays_inside_a_shifted_room_with_partial_cells() {
+        let mut space =
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+        space.origin = [10.0, -4.0, 2.0];
+        space.width = 1.25;
+        space.depth = 0.75;
+        space.height = 0.8;
+        space.access_points.clear();
+        let room = VoxelGrid::new(&space).unwrap();
         for tick in 0..FRAMES_PER_LAP {
-            let p = walking_position(tick);
-            assert!((0.0..ROOM_EXTENT[0]).contains(&p.x));
-            assert!((0.0..ROOM_EXTENT[1]).contains(&p.y));
+            let p = walking_position(room.occupancy(), tick);
+            assert!(room.world_to_voxel([p.x, p.y, p.z.unwrap()]).is_ok());
         }
+        let grid = grid_with_person(&room, &walking_position(room.occupancy(), 0));
+        assert_eq!(grid.origin, space.origin);
+        assert_eq!(grid.extent, [1.25, 0.75, 0.8]);
+        assert_eq!(grid.dimensions, [3, 2, 2]);
+        assert_eq!(
+            grid.cells
+                .iter()
+                .filter(|cell| matches!(cell, OccupancyState::Occupied))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn demo_rejects_a_grid_that_could_make_queued_frames_too_large() {
+        let mut space =
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+        space.width = 100.0;
+        space.depth = 100.0;
+        space.voxel_size = 0.25;
+
+        assert!(matches!(
+            FakeSourcePlugin::new(&space),
+            Err(VoxelGridError::MemoryLimitExceeded {
+                limit_bytes: DEMO_GRID_LIMIT,
+                ..
+            })
+        ));
     }
 
     #[test]
     fn alerts_arrive_on_schedule_with_session_timestamps() {
+        let room = example_grid();
         let has_alert = |tick| {
-            frame_outputs(tick)
+            frame_outputs(&room, tick)
                 .iter()
                 .any(|o| matches!(o, PipelineOutput::Alert(_)))
         };
@@ -172,7 +227,8 @@ mod tests {
         assert!(has_alert(ALERT_EVERY));
         assert!(!has_alert(ALERT_EVERY + 1));
 
-        let Some(PipelineOutput::Tracks(tracks)) = frame_outputs(FRAME_RATE_HZ).into_iter().nth(1)
+        let Some(PipelineOutput::Tracks(tracks)) =
+            frame_outputs(&room, FRAME_RATE_HZ).into_iter().nth(1)
         else {
             panic!("second output should be tracks");
         };

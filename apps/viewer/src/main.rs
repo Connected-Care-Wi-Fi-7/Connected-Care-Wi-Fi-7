@@ -8,9 +8,25 @@ mod fake_source;
 mod scene;
 mod ui;
 
-use bevy::prelude::*;
+use std::{env, io, path::PathBuf};
 
-fn main() {
+use bevy::prelude::*;
+use cc_mapping::SpaceConfig;
+
+fn main() -> io::Result<()> {
+    let path = env::args_os()
+        .nth(1)
+        .map_or_else(|| PathBuf::from("config/space.example.toml"), PathBuf::from);
+    let space = SpaceConfig::load(&path).map_err(|error| {
+        io::Error::other(format!(
+            "could not load space config {}: {error}",
+            path.display()
+        ))
+    })?;
+
+    let fake_source = fake_source::FakeSourcePlugin::new(&space)
+        .map_err(|error| io::Error::other(format!("could not build demo grid: {error}")))?;
+
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -22,9 +38,10 @@ fn main() {
         }))
         .add_plugins((
             bridge::BridgePlugin,
-            fake_source::FakeSourcePlugin,
+            fake_source,
             scene::ScenePlugin,
             ui::UiPlugin,
         ))
         .run();
+    Ok(())
 }

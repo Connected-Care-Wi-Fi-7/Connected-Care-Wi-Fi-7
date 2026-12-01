@@ -9,3 +9,4 @@ publish.workspace = true
 bevy.workspace = true
 bevy_egui.workspace = true
 cc-core.workspace = true
+cc-mapping = { path = "../../crates/cc-mapping" }

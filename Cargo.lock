@@ -2230,6 +2230,7 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "cc-core",
+ "cc-mapping",
 ]
 
 [[package]]
