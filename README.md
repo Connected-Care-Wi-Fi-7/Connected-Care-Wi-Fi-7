@@ -18,6 +18,8 @@ sudo apt-get install -y --no-install-recommends \
 
 From the repository root, run `cargo run -p cc-viewer`. The first build can take several minutes.
 
+To run the pipeline headless with fake stages and print its latency figures, run `cargo run -p cc-pipeline -- config/plugins.example.toml`. See the [pipeline guide](docs/PIPELINE.md).
+
 ## Check your changes
 
 ```sh
