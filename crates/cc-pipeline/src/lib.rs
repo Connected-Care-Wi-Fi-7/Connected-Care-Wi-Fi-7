@@ -13,5 +13,5 @@ pub use fakes::{
 pub use metrics::{LatencyRecorder, LatencyReport, LatencySummary, SAMPLE_WINDOW, Stage};
 pub use pipeline::{
     AlertRules, DspStage, MappingOutput, MappingStage, PipelineError, PipelineOptions,
-    PipelineOutput, PipelineReport, StageError, Stages, StopHandle,
+    PipelineOutput, PipelineReport, RunningPipeline, StageError, Stages, StopHandle,
 };

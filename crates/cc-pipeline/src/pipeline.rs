@@ -7,6 +7,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    thread::JoinHandle,
     time::Duration,
 };
 
@@ -17,7 +18,10 @@ use cc_core::{
 };
 use thiserror::Error;
 
-use crate::metrics::{LatencyReport, Stage};
+use crate::{
+    metrics::{LatencyReport, Stage},
+    stages::{StageOutcome, StageResult},
+};
 
 /// An error raised by a DSP, mapping or alert-rules stage.
 #[derive(Debug, Error)]
@@ -162,4 +166,124 @@ pub enum PipelineError {
         /// The stage whose thread panicked.
         stage: Stage,
     },
+}
+
+/// A pipeline whose stages are running on their own threads.
+#[derive(Debug)]
+pub struct RunningPipeline {
+    threads: Vec<(Stage, JoinHandle<StageResult>)>,
+    stop: StopHandle,
+}
+
+impl RunningPipeline {
+    /// Returns a handle that stops the source from another thread.
+    pub fn stop_handle(&self) -> StopHandle {
+        self.stop.clone()
+    }
+
+    /// Waits for every stage to finish and collects the report.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error in pipeline order if any stage failed or panicked.
+    pub fn join(self) -> Result<PipelineReport, PipelineError> {
+        let mut first_error = None;
+        let mut stages = Vec::new();
+        let mut last = StageOutcome::default();
+        for (stage, thread) in self.threads {
+            match thread.join() {
+                Ok(Ok(outcome)) => {
+                    stages.push((stage, outcome.latency.summary()));
+                    last = outcome;
+                }
+                Ok(Err(error)) => {
+                    first_error.get_or_insert(error);
+                }
+                Err(_) => {
+                    first_error.get_or_insert(PipelineError::Panicked { stage });
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        // The alerts stage runs last, so its outcome carries the counts and end-to-end figures.
+        Ok(PipelineReport {
+            frames: last.frames,
+            alerts: last.alerts,
+            aux_readings: last.aux_readings,
+            latency: LatencyReport {
+                stages,
+                end_to_end: last.end_to_end.summary(),
+                alert_end_to_end: last.alert_end_to_end.summary(),
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::*;
+
+    fn running(results: Vec<(Stage, fn() -> StageResult)>) -> RunningPipeline {
+        let threads = results
+            .into_iter()
+            .map(|(stage, body)| (stage, thread::spawn(body)))
+            .collect();
+        RunningPipeline {
+            threads,
+            stop: StopHandle::default(),
+        }
+    }
+
+    fn ok() -> StageResult {
+        Ok(StageOutcome::default())
+    }
+
+    #[test]
+    fn join_reports_counts_from_the_alerts_stage() {
+        let alerts: fn() -> StageResult = || {
+            let mut outcome = StageOutcome {
+                frames: 2,
+                alerts: 1,
+                ..StageOutcome::default()
+            };
+            outcome.end_to_end.record(Duration::from_millis(3));
+            Ok(outcome)
+        };
+        let mut stages: Vec<(Stage, fn() -> StageResult)> = Stage::ALL[..4]
+            .iter()
+            .map(|&s| (s, ok as fn() -> StageResult))
+            .collect();
+        stages.push((Stage::Alerts, alerts));
+        let report = running(stages).join().unwrap();
+        assert_eq!(
+            (report.frames, report.alerts, report.aux_readings),
+            (2, 1, 0)
+        );
+        assert_eq!(report.latency.stages.len(), 5);
+        assert_eq!(report.latency.end_to_end.count, 1);
+    }
+
+    #[test]
+    fn join_returns_the_first_failure_in_pipeline_order() {
+        let panics: fn() -> StageResult = || panic!("test panic");
+        let fails: fn() -> StageResult = || {
+            Err(PipelineError::Stage {
+                stage: Stage::Mapping,
+                source: StageError("boom".into()),
+            })
+        };
+        let stages = vec![
+            (Stage::Source, ok as fn() -> StageResult),
+            (Stage::Dsp, panics),
+            (Stage::Mapping, fails),
+        ];
+        assert!(matches!(
+            running(stages).join(),
+            Err(PipelineError::Panicked { stage: Stage::Dsp })
+        ));
+    }
 }
