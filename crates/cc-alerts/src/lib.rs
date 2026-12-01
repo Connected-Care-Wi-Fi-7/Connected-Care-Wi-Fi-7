@@ -5,6 +5,8 @@
 //! `AlertSink` from `cc-core`, never over the network.
 #![forbid(unsafe_code)]
 
+mod rules;
 mod zone;
 
+pub use rules::{AlertRules, DEFAULT_STALE_AFTER_NS};
 pub use zone::{Zone, ZoneError};
