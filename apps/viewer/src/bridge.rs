@@ -12,10 +12,16 @@
 //! blocking and exposes it as resources (latest state) and messages (every
 //! alert). Other plugins read only those, so they never deal with threads or
 //! channels.
+//!
+//! Timestamps count nanoseconds from the session's first capture. The producer
+//! calls [`PipelineSender::start_session`] with the wall-clock instant of that
+//! capture, so the viewer can measure end-to-end latency: how long after an
+//! event happened it reached the viewer.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use cc_core::{Alert, OccupancyFrame, Track};
@@ -54,9 +60,18 @@ pub struct PipelineSender {
     state: SyncSender<PipelineOutput>,
     alerts: Sender<Alert>,
     dropped: Arc<AtomicU64>,
+    session_start: Arc<OnceLock<Instant>>,
 }
 
 impl PipelineSender {
+    /// Records when session time zero (the first capture) happened on this
+    /// machine's clock. Only the first call has an effect. Until it is called,
+    /// the viewer reports latency as unknown.
+    pub fn start_session(&self, first_capture: Instant) {
+        // A second session start is ignored: the first defines time zero.
+        let _ = self.session_start.set(first_capture);
+    }
+
     /// Sends without blocking. Alerts always go through; a state update is
     /// counted as dropped and handed back if the state channel is full.
     ///
@@ -86,6 +101,7 @@ pub struct PipelineReceiver {
     state: Mutex<Receiver<PipelineOutput>>,
     alerts: Mutex<Receiver<Alert>>,
     dropped: Arc<AtomicU64>,
+    session_start: Arc<OnceLock<Instant>>,
 }
 
 /// Creates a connected sender and receiver. The state lane has
@@ -94,16 +110,19 @@ pub fn channel() -> (PipelineSender, PipelineReceiver) {
     let (state_tx, state_rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
     let (alert_tx, alert_rx) = mpsc::channel();
     let dropped = Arc::new(AtomicU64::new(0));
+    let session_start = Arc::new(OnceLock::new());
     (
         PipelineSender {
             state: state_tx,
             alerts: alert_tx,
             dropped: Arc::clone(&dropped),
+            session_start: Arc::clone(&session_start),
         },
         PipelineReceiver {
             state: Mutex::new(state_rx),
             alerts: Mutex::new(alert_rx),
             dropped,
+            session_start,
         },
     )
 }
@@ -118,7 +137,13 @@ pub struct LatestTracks(pub Vec<Track>);
 
 /// Sent once for every alert that arrives from the pipeline.
 #[derive(Message, Debug, Clone)]
-pub struct AlertReceived(pub Alert);
+pub struct AlertReceived {
+    /// The alert as raised by the pipeline.
+    pub alert: Alert,
+    /// Time from the alert's timestamp to its arrival in the viewer, or `None`
+    /// if the producer has not called [`PipelineSender::start_session`].
+    pub latency: Option<Duration>,
+}
 
 /// Counters describing the health of the bridge.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
@@ -129,6 +154,20 @@ pub struct BridgeStats {
     pub dropped: u64,
     /// Whether a producer is still attached.
     pub connected: bool,
+    /// End-to-end latency of the most recent state update, or `None` if unknown.
+    pub state_latency: Option<Duration>,
+}
+
+/// Time from `timestamp_ns` (session time) to `now`, given when the session
+/// started. Zero if the event appears to be in the future, which only happens
+/// if the producer's clock and this one disagree.
+fn latency_since(
+    session_start: Option<&Instant>,
+    timestamp_ns: u64,
+    now: Instant,
+) -> Option<Duration> {
+    let event = session_start?.checked_add(Duration::from_nanos(timestamp_ns))?;
+    Some(now.saturating_duration_since(event))
 }
 
 /// Registers the bridge's resources, messages and drain system.
@@ -166,17 +205,28 @@ pub fn drain_pipeline(
         return;
     };
     let mut connected = true;
+    let session_start = receiver.session_start.get();
+    let now = Instant::now();
 
     for _ in 0..MAX_OUTPUTS_PER_FRAME {
         match state_rx.try_recv() {
             Ok(output) => {
                 stats.received += 1;
                 match output {
-                    PipelineOutput::Occupancy(frame) => occupancy.0 = Some(frame),
-                    PipelineOutput::Tracks(latest) => tracks.0 = latest,
+                    PipelineOutput::Occupancy(frame) => {
+                        stats.state_latency = latency_since(session_start, frame.timestamp, now);
+                        occupancy.0 = Some(frame);
+                    }
+                    PipelineOutput::Tracks(latest) => {
+                        if let Some(newest) = latest.iter().map(|t| t.timestamp).max() {
+                            stats.state_latency = latency_since(session_start, newest, now);
+                        }
+                        tracks.0 = latest;
+                    }
                     // `send` routes alerts to their own lane; handle one here anyway.
                     PipelineOutput::Alert(alert) => {
-                        alerts.write(AlertReceived(alert));
+                        let latency = latency_since(session_start, alert.timestamp, now);
+                        alerts.write(AlertReceived { alert, latency });
                     }
                 }
             }
@@ -192,7 +242,8 @@ pub fn drain_pipeline(
         match alert_rx.try_recv() {
             Ok(alert) => {
                 stats.received += 1;
-                alerts.write(AlertReceived(alert));
+                let latency = latency_since(session_start, alert.timestamp, now);
+                alerts.write(AlertReceived { alert, latency });
             }
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Disconnected) => {
@@ -266,7 +317,7 @@ mod tests {
         let messages = app.world().resource::<Messages<AlertReceived>>();
         let alerts: Vec<u64> = messages
             .iter_current_update_messages()
-            .map(|m| m.0.id)
+            .map(|m| m.alert.id)
             .collect();
         assert_eq!(alerts, vec![7]);
     }
@@ -318,8 +369,8 @@ mod tests {
         let messages = app.world().resource::<Messages<AlertReceived>>();
         let received: Vec<_> = messages.iter_current_update_messages().collect();
         assert_eq!(received.len(), 1);
-        assert_eq!(received[0].0.id, 42);
-        assert!(matches!(received[0].0.kind, AlertKind::PossibleFall));
+        assert_eq!(received[0].alert.id, 42);
+        assert!(matches!(received[0].alert.kind, AlertKind::PossibleFall));
         assert_eq!(app.world().resource::<BridgeStats>().dropped, 1);
     }
 
@@ -332,6 +383,51 @@ mod tests {
             *app.world().resource::<BridgeStats>(),
             BridgeStats::default()
         );
+    }
+
+    #[test]
+    fn latency_is_unknown_until_the_session_starts() {
+        let (mut app, tx) = test_app();
+        tx.send(PipelineOutput::Alert(alert(1))).unwrap();
+        app.update();
+        let messages = app.world().resource::<Messages<AlertReceived>>();
+        let received: Vec<_> = messages.iter_current_update_messages().collect();
+        assert_eq!(received[0].latency, None);
+    }
+
+    #[test]
+    fn latency_counts_from_the_event_time() {
+        let start = Instant::now();
+        let now = start + Duration::from_millis(300);
+        let at_200ms = 200_000_000;
+        assert_eq!(
+            latency_since(Some(&start), at_200ms, now),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(latency_since(None, at_200ms, now), None);
+        assert_eq!(
+            latency_since(Some(&start), 400_000_000, now),
+            Some(Duration::ZERO),
+            "an event that seems to be in the future counts as zero"
+        );
+    }
+
+    #[test]
+    fn started_session_gives_alert_and_state_latency() {
+        let (mut app, tx) = test_app();
+        tx.start_session(Instant::now());
+        tx.send(PipelineOutput::Tracks(vec![track(1)])).unwrap();
+        tx.send(PipelineOutput::Alert(alert(1))).unwrap();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<BridgeStats>()
+                .state_latency
+                .is_some()
+        );
+        let messages = app.world().resource::<Messages<AlertReceived>>();
+        let received: Vec<_> = messages.iter_current_update_messages().collect();
+        assert!(received[0].latency.is_some());
     }
 
     #[test]
