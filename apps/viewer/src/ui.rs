@@ -9,7 +9,8 @@ use bevy::{
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
 
 use crate::{
-    bridge::{AlertReceived, BridgeStats, LatestOccupancy, LatestTracks},
+    alert_log::AlertLog,
+    bridge::{BridgeStats, LatestOccupancy, LatestTracks},
     scene::{AP_RGB, PERSON_RGB, Room},
 };
 
@@ -19,8 +20,6 @@ pub struct UiPlugin;
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(EguiPlugin::default())
-            .init_resource::<AlertCount>()
-            .add_systems(Update, count_alerts)
             .add_systems(EguiPrimaryContextPass, (status_panel, map_labels))
             .configure_sets(
                 PostUpdate,
@@ -28,25 +27,6 @@ impl Plugin for UiPlugin {
                     .after(CameraUpdateSystems)
                     .after(TransformSystems::Propagate),
             );
-    }
-}
-
-/// Alerts received since start-up: how many, and the most recent one.
-#[derive(Resource, Debug, Default)]
-struct AlertCount {
-    total: u64,
-    last: Option<String>,
-}
-
-fn count_alerts(mut alerts: MessageReader<AlertReceived>, mut count: ResMut<AlertCount>) {
-    for AlertReceived { alert, latency } in alerts.read() {
-        count.total += 1;
-        count.last = Some(format!(
-            "{:?} at {} ({})",
-            alert.kind,
-            seconds(alert.timestamp),
-            millis(*latency)
-        ));
     }
 }
 
@@ -65,7 +45,7 @@ fn status_panel(
     stats: Res<BridgeStats>,
     occupancy: Res<LatestOccupancy>,
     tracks: Res<LatestTracks>,
-    alerts: Res<AlertCount>,
+    alerts: Res<AlertLog>,
 ) -> Result {
     let session_time = occupancy
         .0
@@ -90,11 +70,19 @@ fn status_panel(
             ui.label(format!("Session time: {session_time}"));
             ui.label(format!("Latency: {}", millis(stats.state_latency)));
             ui.label(format!("Tracks: {}", tracks.0.len()));
-            ui.label(format!("Alerts: {}", alerts.total));
             ui.label(format!(
-                "Last alert: {}",
-                alerts.last.as_deref().unwrap_or("-")
+                "Unacknowledged alerts: {}",
+                alerts.unacknowledged()
             ));
+            let last = alerts.entries().front().map_or("-".to_owned(), |e| {
+                format!(
+                    "{:?} at {} ({})",
+                    e.alert.kind,
+                    seconds(e.alert.timestamp),
+                    millis(e.latency)
+                )
+            });
+            ui.label(format!("Last alert: {last}"));
         });
     Ok(())
 }
