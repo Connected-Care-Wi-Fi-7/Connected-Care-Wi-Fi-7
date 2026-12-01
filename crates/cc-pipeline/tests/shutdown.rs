@@ -1,0 +1,161 @@
+//! The pipeline shuts down cleanly on end of stream, on stop and on failure.
+
+mod common;
+
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use cc_core::{CsiPoll, CsiSession, CsiSource, CsiSourceError};
+use cc_pipeline::{
+    FakeCsiSource, FakeOptions, PipelineError, PipelineOptions, PipelineReport, RunningPipeline,
+    Stage, StageError, spawn,
+};
+
+/// Joins on a helper thread so that a hang fails the test instead of blocking CI.
+fn join_within(
+    pipeline: RunningPipeline,
+    limit: Duration,
+) -> Result<PipelineReport, PipelineError> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        // The receiver is gone only if the test already timed out.
+        let _ = tx.send(pipeline.join());
+    });
+    rx.recv_timeout(limit)
+        .unwrap_or_else(|_| panic!("pipeline did not finish within {limit:?}"))
+}
+
+/// A live source that never has a frame ready.
+struct PendingSource(CsiSession);
+
+impl CsiSource for PendingSource {
+    fn session(&self) -> &CsiSession {
+        &self.0
+    }
+
+    fn poll_frame(&mut self) -> Result<CsiPoll, CsiSourceError> {
+        Ok(CsiPoll::Pending)
+    }
+}
+
+/// A source that yields one frame and then fails.
+struct FailingSource(FakeCsiSource, u32);
+
+impl CsiSource for FailingSource {
+    fn session(&self) -> &CsiSession {
+        self.0.session()
+    }
+
+    fn poll_frame(&mut self) -> Result<CsiPoll, CsiSourceError> {
+        self.1 += 1;
+        if self.1 >= 2 {
+            return Err(CsiSourceError::ReadFailed {
+                source: "test read failure".into(),
+            });
+        }
+        self.0.poll_frame()
+    }
+}
+
+fn fake_source(options: &FakeOptions) -> FakeCsiSource {
+    FakeCsiSource::new(options).unwrap()
+}
+
+#[test]
+fn source_end_shuts_down_cleanly() {
+    let (stages, _) = common::fake_stages(&common::options(20, 50));
+    let (pipeline, outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    let report = join_within(pipeline, Duration::from_secs(5)).unwrap();
+    assert_eq!(report.frames, 20);
+    assert_eq!(outputs.try_iter().count(), 20);
+    assert!(matches!(
+        outputs.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+#[test]
+fn empty_source_reports_zero_frames() {
+    let (stages, _) = common::fake_stages(&common::options(0, 50));
+    let (pipeline, _outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    let report = join_within(pipeline, Duration::from_secs(5)).unwrap();
+    assert_eq!(report.frames, 0);
+    assert!(report.to_string().contains('-'), "{report}");
+}
+
+#[test]
+fn stop_handle_ends_a_pending_source() {
+    let (mut stages, _) = common::fake_stages(&common::options(1, 50));
+    let session = stages.source.session().clone();
+    stages.source = Box::new(PendingSource(session));
+    let (pipeline, _outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let stopped_at = Instant::now();
+    pipeline.stop_handle().stop();
+    let report = join_within(pipeline, Duration::from_secs(1)).unwrap();
+    assert_eq!(report.frames, 0);
+    assert!(stopped_at.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn stage_error_stops_pipeline_and_names_stage() {
+    let (mut stages, _) = common::fake_stages(&common::options(100, 50));
+    let mut calls = 0;
+    stages.mapping = Box::new(move |frame| {
+        calls += 1;
+        if calls == 4 {
+            return Err(StageError("mapping failed".into()));
+        }
+        cc_pipeline::fake_mapping(frame)
+    });
+    let (pipeline, _outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    let result = join_within(pipeline, Duration::from_secs(5));
+    assert!(
+        matches!(
+            result,
+            Err(PipelineError::Stage {
+                stage: Stage::Mapping,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn stage_panic_is_reported() {
+    let (mut stages, _) = common::fake_stages(&common::options(10, 50));
+    stages.dsp = Box::new(|_, _| panic!("test dsp panic"));
+    let (pipeline, _outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    let result = join_within(pipeline, Duration::from_secs(5));
+    assert!(
+        matches!(result, Err(PipelineError::Panicked { stage: Stage::Dsp })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn source_error_is_reported() {
+    let options = common::options(10, 50);
+    let (mut stages, _) = common::fake_stages(&options);
+    stages.source = Box::new(FailingSource(fake_source(&options), 0));
+    let (pipeline, _outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    let result = join_within(pipeline, Duration::from_secs(5));
+    assert!(
+        matches!(result, Err(PipelineError::Source(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn dropped_output_receiver_does_not_stall() {
+    let (stages, alerts) = common::fake_stages(&common::options(200, 50));
+    let (pipeline, outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    drop(outputs);
+    let report = join_within(pipeline, Duration::from_secs(5)).unwrap();
+    assert_eq!(report.frames, 200);
+    assert_eq!(alerts.lock().unwrap().len(), 4);
+}
