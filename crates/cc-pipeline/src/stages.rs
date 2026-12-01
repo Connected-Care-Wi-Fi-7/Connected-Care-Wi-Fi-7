@@ -282,9 +282,10 @@ mod tests {
         tx.send(timed(0, (mapped, Vec::new()))).unwrap();
         drop(tx);
         // A rendezvous channel: the send blocks until the slow reader takes it.
+        // The reader's delay is far above the bound so a busy CI host cannot flake.
         let (out_tx, out_rx) = sync_channel(0);
         let reader = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(200));
+            thread::sleep(Duration::from_millis(1_000));
             out_rx.iter().count()
         });
         let mut rules = FakeAlertRules::new();
@@ -298,7 +299,7 @@ mod tests {
         .unwrap();
         assert_eq!(reader.join().unwrap(), 1);
         let max = outcome.end_to_end.summary().max.unwrap();
-        assert!(max < Duration::from_millis(200), "{max:?}");
+        assert!(max < Duration::from_millis(500), "{max:?}");
     }
 
     #[test]
