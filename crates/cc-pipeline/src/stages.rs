@@ -137,6 +137,8 @@ pub(crate) fn run_alerts(
             }
         }
         outcome.latency.record(started.elapsed());
+        // Stop the clock before the output sends, so a slow viewer cannot inflate it.
+        let elapsed = ingested_at.elapsed();
         let raised = alerts.len() as u64;
         // A send fails only once the receiver is dropped; outputs are then discarded.
         let frame = PipelineOutput::Frame {
@@ -148,7 +150,6 @@ pub(crate) fn run_alerts(
         for alert in alerts {
             let _ = out.send(PipelineOutput::Alert(alert));
         }
-        let elapsed = ingested_at.elapsed();
         outcome.end_to_end.record(elapsed);
         if raised > 0 {
             outcome.alert_end_to_end.record(elapsed);
@@ -221,6 +222,37 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn end_to_end_excludes_a_slow_output_reader() {
+        let mut source = FakeCsiSource::new(&FakeOptions::default()).unwrap();
+        let Ok(cc_core::CsiPoll::Frame(raw)) = source.poll_frame() else {
+            panic!("expected a frame");
+        };
+        let frame = crate::fake_dsp(source.session(), raw).unwrap();
+        let mapped = fake_mapping(&frame).unwrap();
+        let (tx, rx) = sync_channel(1);
+        tx.send(timed(0, (mapped, Vec::new()))).unwrap();
+        drop(tx);
+        // A rendezvous channel: the send blocks until the slow reader takes it.
+        let (out_tx, out_rx) = sync_channel(0);
+        let reader = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            out_rx.iter().count()
+        });
+        let mut rules = FakeAlertRules::new();
+        let outcome = run_alerts(
+            rx,
+            out_tx,
+            Box::new(move |events| rules.apply(events)),
+            Box::new(FakeAuxSensor),
+            Box::new(FakeAlertSink::new()),
+        )
+        .unwrap();
+        assert_eq!(reader.join().unwrap(), 1);
+        let max = outcome.end_to_end.summary().max.unwrap();
+        assert!(max < Duration::from_millis(200), "{max:?}");
     }
 
     #[test]

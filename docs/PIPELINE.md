@@ -27,7 +27,7 @@ The alerts stage applies the alert rules, polls the auxiliary sensor once per fr
 | --- | --- |
 | `source` | Time inside a `poll_frame` call that returned a frame |
 | `dsp`, `mapping`, `classifier`, `alerts` | Time from taking an item off the input channel to finishing the work, before the send |
-| `end-to-end` | From the source receiving a frame to the alerts stage finishing it, after the sink publish and the output send |
+| `end-to-end` | From the source receiving a frame (the clock starts at ingestion) to the alerts stage finishing the sink publish, before the output send, so a slow viewer does not inflate it |
 | `alert end-to-end` | `end-to-end`, recorded only for frames that raised at least one alert |
 
 Count, minimum, maximum and mean are exact. Percentiles use nearest rank over the last 100,000 samples, so memory stays bounded on long runs.

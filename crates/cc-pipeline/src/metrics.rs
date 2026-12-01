@@ -123,7 +123,8 @@ pub struct LatencySummary {
 pub struct LatencyReport {
     /// Per-stage latency, in pipeline order.
     pub stages: Vec<(Stage, LatencySummary)>,
-    /// From the source receiving a frame to the alerts stage finishing it.
+    /// From the source receiving a frame to the alerts stage publishing its
+    /// alerts, before the frame is sent to the output channel.
     pub end_to_end: LatencySummary,
     /// [`LatencyReport::end_to_end`] for frames that raised at least one alert.
     pub alert_end_to_end: LatencySummary,
