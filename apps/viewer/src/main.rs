@@ -3,6 +3,7 @@
 // No console window behind the app in Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod alert_log;
 mod bridge;
 mod fake_source;
 mod scene;
@@ -37,6 +38,7 @@ fn main() -> Result<()> {
         }))
         .add_plugins((
             bridge::BridgePlugin,
+            alert_log::AlertLogPlugin,
             fake_source,
             scene::ScenePlugin::new(space),
             ui::UiPlugin,
