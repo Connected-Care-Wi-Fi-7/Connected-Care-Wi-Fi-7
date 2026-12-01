@@ -5,8 +5,8 @@ use cc_mapping::SpaceConfig;
 
 use crate::bridge::{BridgeStats, LatestOccupancy};
 
-const AP_RGB: [u8; 3] = [161, 203, 180];
-const PERSON_RGB: [u8; 3] = [255, 157, 125];
+pub(crate) const AP_RGB: [u8; 3] = [161, 203, 180];
+pub(crate) const PERSON_RGB: [u8; 3] = [255, 157, 125];
 const ROOM_RGB: [u8; 3] = [41, 45, 40];
 
 /// Draws the configured space and its latest person position.
@@ -52,6 +52,16 @@ impl Plugin for ScenePlugin {
 }
 
 impl Room {
+    /// Room width and depth in metres.
+    pub(crate) fn footprint(&self) -> Vec2 {
+        self.footprint
+    }
+
+    /// Access points projected onto the floor plane, in configuration order.
+    pub(crate) fn access_points(&self) -> &[Vec3] {
+        &self.access_points
+    }
+
     /// Maps a project position in metres to the floor plane.
     pub(crate) fn floor_position(&self, x: f64, y: f64) -> Vec3 {
         floor_position(x, y, self.origin)
