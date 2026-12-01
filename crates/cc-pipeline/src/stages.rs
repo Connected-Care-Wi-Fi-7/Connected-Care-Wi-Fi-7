@@ -122,7 +122,7 @@ pub(crate) fn run_alerts(
     } in rx
     {
         let started = Instant::now();
-        let alerts = rules(&events).map_err(|source| PipelineError::Stage {
+        let alerts = rules(&mapped.tracks, &events).map_err(|source| PipelineError::Stage {
             stage: Stage::Alerts,
             source,
         })?;
@@ -225,6 +225,35 @@ mod tests {
     }
 
     #[test]
+    fn rules_receive_the_frame_tracks() {
+        let mut source = FakeCsiSource::new(&FakeOptions::default()).unwrap();
+        let Ok(cc_core::CsiPoll::Frame(raw)) = source.poll_frame() else {
+            panic!("expected a frame");
+        };
+        let frame = crate::fake_dsp(source.session(), raw).unwrap();
+        let mapped = fake_mapping(&frame).unwrap();
+        let expected: Vec<u64> = mapped.tracks.iter().map(|t| t.id).collect();
+        let (tx, rx) = sync_channel(1);
+        tx.send(timed(0, (mapped, Vec::new()))).unwrap();
+        drop(tx);
+        let (out_tx, _out_rx) = sync_channel(4);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = std::sync::Arc::clone(&seen);
+        run_alerts(
+            rx,
+            out_tx,
+            Box::new(move |tracks, _| {
+                record.lock().unwrap().extend(tracks.iter().map(|t| t.id));
+                Ok(Vec::new())
+            }),
+            Box::new(FakeAuxSensor),
+            Box::new(FakeAlertSink::new()),
+        )
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), expected);
+    }
+
+    #[test]
     fn end_to_end_excludes_a_slow_output_reader() {
         let mut source = FakeCsiSource::new(&FakeOptions::default()).unwrap();
         let Ok(cc_core::CsiPoll::Frame(raw)) = source.poll_frame() else {
@@ -245,7 +274,7 @@ mod tests {
         let outcome = run_alerts(
             rx,
             out_tx,
-            Box::new(move |events| rules.apply(events)),
+            Box::new(move |_, events| rules.apply(events)),
             Box::new(FakeAuxSensor),
             Box::new(FakeAlertSink::new()),
         )
@@ -278,7 +307,7 @@ mod tests {
         let outcome = run_alerts(
             rx,
             out_tx,
-            Box::new(move |events| rules.apply(events)),
+            Box::new(move |_, events| rules.apply(events)),
             Box::new(FakeAuxSensor),
             Box::new(sink),
         )

@@ -26,7 +26,7 @@ pub fn fake_stages(options: &FakeOptions) -> (Stages, SharedAlerts) {
         dsp: Box::new(fake_dsp),
         mapping: Box::new(fake_mapping),
         classifier: Box::new(FakeFallClassifier::new(options.fall_every)),
-        rules: Box::new(move |events| rules.apply(events)),
+        rules: Box::new(move |_, events| rules.apply(events)),
         aux: Box::new(FakeAuxSensor),
         sink: Box::new(sink),
     };

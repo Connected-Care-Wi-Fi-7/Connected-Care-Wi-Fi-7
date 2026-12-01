@@ -44,8 +44,9 @@ pub type DspStage =
 /// Turns one processed frame into occupancy and tracks.
 pub type MappingStage = Box<dyn FnMut(&ProcessedFrame) -> Result<MappingOutput, StageError> + Send>;
 
-/// Turns the fall events of one frame into alerts.
-pub type AlertRules = Box<dyn FnMut(&[FallEvent]) -> Result<Vec<Alert>, StageError> + Send>;
+/// Turns the tracks and fall events of one frame into alerts.
+pub type AlertRules =
+    Box<dyn FnMut(&[Track], &[FallEvent]) -> Result<Vec<Alert>, StageError> + Send>;
 
 /// Every stage the pipeline runs, in pipeline order.
 pub struct Stages {

@@ -44,7 +44,7 @@ pub fn build_stages(
         dsp: Box::new(fake_dsp),
         mapping: Box::new(fake_mapping),
         classifier,
-        rules: Box::new(move |events| rules.apply(events)),
+        rules: Box::new(move |_, events| rules.apply(events)),
         aux,
         sink,
     })
