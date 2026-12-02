@@ -24,3 +24,8 @@ Closes #
 - [ ] ADR added if `cc-core` contracts or the architecture changed
 - [ ] Title is `type(scope): description` with no number, and each commit is under 200 changed lines (or has a `Large-Commit` trailer)
 - [ ] If an AI tool drafted any of this, the description ends with a one-line disclosure
+- [ ] My prompt log in `ai-logs/` is committed and checked for personal data
+
+<!-- Filled in automatically from ai-logs/ on every push. Do not edit between the markers. -->
+<!-- ai-prompts:start -->
+<!-- ai-prompts:end -->
