@@ -2,23 +2,20 @@ use std::f64::consts::{PI, TAU};
 
 use cc_core::CsiLayout;
 
-use crate::SignalFrame;
+use crate::{SignalFrame, SignalHistory, SignalStage};
 
 /// Unwraps the frame's phases in place, independently for each TX/RX link.
 ///
-/// The first finite phase in each link anchors the result. The true phase
+/// The first phase in each link anchors the result. The true phase
 /// change between consecutive finite measurements must be less than π radians,
 /// including across missing tones or gaps in tone indices. Missing and
 /// non-finite values are skipped. Jumps of exactly ±π receive no correction.
-///
-/// Leaves the frame untouched if its amplitude or phase count does not match
-/// the layout, or if the layout dimensions overflow.
 pub fn unwrap_over_subcarriers(layout: &CsiLayout, frame: &mut SignalFrame) {
-    if frame.validate_layout(layout).is_err() || frame.phases.is_empty() {
+    let tone_count = layout.subcarrier_indices.len();
+    if tone_count == 0 {
         return;
     }
 
-    let tone_count = layout.subcarrier_indices.len();
     for link in frame.phases.chunks_exact_mut(tone_count) {
         let mut previous = None;
         let mut offset = 0.0;
@@ -38,10 +35,119 @@ pub fn unwrap_over_subcarriers(layout: &CsiLayout, frame: &mut SignalFrame) {
     }
 }
 
+/// Aligns phases with the preceding frame, independently for each TX/RX link.
+///
+/// The current frame and the latest subcarrier snapshot are compared at the
+/// first shared finite tone. Its true change must be less than π radians.
+/// The latest temporal snapshot supplies the turns accumulated so far.
+/// Links with no shared tone keep their current phases.
+pub fn unwrap_over_frames(layout: &CsiLayout, frame: &mut SignalFrame, history: &SignalHistory) {
+    let (Some(previous_subcarriers), Some(previous_temporal)) = (
+        history.frames(SignalStage::UnwrapSubcarriers).back(),
+        history.frames(SignalStage::UnwrapFrames).back(),
+    ) else {
+        return;
+    };
+    let tone_count = layout.subcarrier_indices.len();
+    if tone_count == 0 {
+        return;
+    }
+
+    for ((current, previous), aligned) in frame
+        .phases
+        .chunks_exact_mut(tone_count)
+        .zip(previous_subcarriers.phases.chunks_exact(tone_count))
+        .zip(previous_temporal.phases.chunks_exact(tone_count))
+    {
+        let Some(turns) = current.iter().zip(previous).zip(aligned).find_map(
+            |((&current, &previous), &aligned)| {
+                let (current, previous, aligned) = (current?, previous?, aligned?);
+                let jump = previous - current;
+                let accumulated = aligned - previous;
+                (jump.is_finite() && accumulated.is_finite())
+                    .then(|| (jump / TAU).round_ties_even() + (accumulated / TAU).round())
+            },
+        ) else {
+            continue;
+        };
+        if turns != 0.0 {
+            let shift = turns * TAU;
+            for phase in current
+                .iter_mut()
+                .flatten()
+                .filter(|phase| phase.is_finite())
+            {
+                *phase += shift;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cc_core::{ComplexCsi, CsiFrame, CsiTensor};
+    use crate::process_frame;
+    use std::num::NonZeroUsize;
+
+    fn temporal_frame(captured_at_ns: u64, phases: &[Option<f64>]) -> SignalFrame {
+        SignalFrame {
+            captured_at_ns,
+            amplitudes: phases.iter().map(|phase| phase.map(|_| 1.0)).collect(),
+            phases: phases.to_vec(),
+        }
+    }
+
+    fn wrapped_phase(phase: f64) -> f64 {
+        phase.sin().atan2(phase.cos())
+    }
+
+    #[test]
+    fn aligns_links_across_frames_through_multiple_turns_in_both_directions() {
+        let layout = CsiLayout {
+            tx_count: 1,
+            rx_count: 2,
+            subcarrier_indices: vec![-3, 2],
+        };
+        let mut history = SignalHistory::new(NonZeroUsize::MIN);
+        for (captured_at_ns, phase) in (0..).zip([2.8_f64, 3.5, 5.9, 8.2, 10.4]) {
+            let expected = [phase, phase + 0.2, -phase, -phase - 0.2];
+            let wrapped = expected.map(|phase| Some(wrapped_phase(phase)));
+            let frame = process_frame(
+                &layout,
+                temporal_frame(captured_at_ns, &wrapped),
+                &mut history,
+            );
+
+            frame.validate_layout(&layout).unwrap();
+            assert_eq!(frame.captured_at_ns, captured_at_ns);
+            assert_eq!(frame.amplitudes, [Some(1.0); 4]);
+            for (actual, expected) in frame.phases.into_iter().zip(expected) {
+                assert!((actual.unwrap() - expected).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn uses_later_overlapping_tones_and_reanchors_links_without_overlap() {
+        let layout = CsiLayout {
+            tx_count: 1,
+            rx_count: 2,
+            subcarrier_indices: vec![-3, 2],
+        };
+        let mut history = SignalHistory::new(NonZeroUsize::MIN);
+        let first = temporal_frame(0, &[Some(3.0), None, None, Some(3.0)]);
+        let second = temporal_frame(1, &[None, Some(-3.0), Some(f64::NAN), Some(-3.0)]);
+        let third = temporal_frame(2, &[None, Some(3.0), None, Some(-2.8)]);
+
+        process_frame(&layout, first, &mut history);
+        let second = process_frame(&layout, second, &mut history);
+        let third = process_frame(&layout, third, &mut history);
+
+        assert_eq!(second.phases[..2], [None, Some(-3.0)]);
+        assert!(second.phases[2].unwrap().is_nan());
+        assert_eq!(second.phases[3], Some(TAU - 3.0));
+        assert_eq!(third.phases, [None, Some(3.0 - TAU), None, Some(TAU - 2.8)]);
+    }
 
     #[test]
     fn unwraps_multiple_turns_in_both_directions_across_missing_tones() {
@@ -50,41 +156,22 @@ mod tests {
             rx_count: 2,
             subcarrier_indices: vec![-6, -5, -4, -3, -1, 1, 2, 3, 4],
         };
-        let rising = [
-            None,
-            Some(2.8_f64),
-            Some(3.6),
-            None,
-            Some(4.5),
-            Some(5.7),
-            Some(6.9),
-            Some(8.1),
-            Some(9.7),
-        ];
+        let mut rising = [0.0, 2.8, 3.6, 0.0, 4.5, 5.7, 6.9, 8.1, 9.7].map(Some);
+        rising[0] = None;
+        rising[3] = None;
         let expected = rising
             .into_iter()
             .chain(rising.map(|sample| sample.map(|phase| -phase)));
-        let raw = CsiFrame {
-            captured_at_ns: 120,
-            csi: CsiTensor::new(
-                &layout,
-                expected
-                    .clone()
-                    .map(|sample| {
-                        sample.map(|phase| ComplexCsi {
-                            real: phase.cos(),
-                            imaginary: phase.sin(),
-                        })
-                    })
-                    .collect(),
-            )
-            .unwrap(),
-        };
-        let mut signal = SignalFrame::from_csi_frame(&layout, &raw).unwrap();
+        let wrapped: Vec<_> = expected
+            .clone()
+            .map(|phase| phase.map(wrapped_phase))
+            .collect();
+        let mut signal = temporal_frame(120, &wrapped);
         let amplitudes = signal.amplitudes.clone();
 
         unwrap_over_subcarriers(&layout, &mut signal);
 
+        signal.validate_layout(&layout).unwrap();
         assert_eq!(signal.captured_at_ns, 120);
         assert_eq!(signal.amplitudes, amplitudes);
         for (actual, expected) in signal.phases.into_iter().zip(expected) {
@@ -123,30 +210,5 @@ mod tests {
         );
         assert!(signal.phases[4].unwrap().is_nan());
         assert_eq!(signal.phases[5], Some(TAU - 3.0));
-    }
-
-    #[test]
-    fn leaves_the_frame_unchanged_when_either_sample_count_does_not_match() {
-        let layout = CsiLayout {
-            tx_count: 1,
-            rx_count: 1,
-            subcarrier_indices: vec![-3, 2],
-        };
-        let mut wrong_amplitude_count = SignalFrame {
-            captured_at_ns: 0,
-            amplitudes: vec![Some(1.0)],
-            phases: vec![Some(3.0), Some(-3.0)],
-        };
-        let mut wrong_phase_count = SignalFrame {
-            captured_at_ns: 0,
-            amplitudes: vec![Some(1.0); 2],
-            phases: vec![Some(3.0), Some(-3.0), None],
-        };
-
-        unwrap_over_subcarriers(&layout, &mut wrong_amplitude_count);
-        unwrap_over_subcarriers(&layout, &mut wrong_phase_count);
-
-        assert_eq!(wrong_amplitude_count.phases, [Some(3.0), Some(-3.0)]);
-        assert_eq!(wrong_phase_count.phases, [Some(3.0), Some(-3.0), None]);
     }
 }

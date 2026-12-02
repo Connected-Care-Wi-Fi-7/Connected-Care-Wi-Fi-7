@@ -1,11 +1,9 @@
 use cc_core::{CsiFrame, CsiLayout};
 use thiserror::Error;
 
-/// Amplitude and wrapped phase for one CSI capture.
-///
+/// Amplitude and phase for one CSI capture.
 /// Both vectors use the session's flattened [tx, rx, subcarrier] order,
-/// with subcarrier varying fastest. Missing coefficients remain missing in both.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SignalFrame {
     pub captured_at_ns: u64,
     pub amplitudes: Vec<Option<f64>>,
@@ -19,9 +17,6 @@ pub struct SignalFrameError(&'static str);
 
 impl SignalFrame {
     /// Checks that the amplitude and phase counts match the session layout.
-    ///
-    /// Returns an error if the layout dimensions overflow or either vector
-    /// has a different length from the number of positions in the layout.
     pub fn validate_layout(&self, layout: &CsiLayout) -> Result<(), SignalFrameError> {
         let sample_count = layout
             .tx_count
@@ -31,12 +26,10 @@ impl SignalFrame {
         if self.amplitudes.len() != sample_count || self.phases.len() != sample_count {
             return Err(SignalFrameError("signal frame lengths do not match layout"));
         }
-        Ok(())
+        return Ok(());
     }
 
     /// Converts complex CSI to linear amplitude and wrapped phase.
-    ///
-    /// Returns an error if the frame's tensor does not match the session layout.
     pub fn from_csi_frame(layout: &CsiLayout, frame: &CsiFrame) -> Result<Self, SignalFrameError> {
         frame.csi.validate_for(layout).map_err(SignalFrameError)?;
 
@@ -56,7 +49,6 @@ impl SignalFrame {
         for tx in 0..layout.tx_count {
             for rx in 0..layout.rx_count {
                 for tone in 0..tone_count {
-                    // The validated layout and loop bounds guarantee a tensor slot.
                     let sample = frame.csi.get(layout, tx, rx, tone).and_then(Option::as_ref);
                     signal
                         .amplitudes
@@ -67,7 +59,7 @@ impl SignalFrame {
                 }
             }
         }
-        Ok(signal)
+        return Ok(signal);
     }
 }
 
