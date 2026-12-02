@@ -8,4 +8,5 @@
 #![forbid(unsafe_code)]
 
 pub mod entry;
+pub mod hook;
 pub mod time;
