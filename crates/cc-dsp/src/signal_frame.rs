@@ -12,12 +12,28 @@ pub struct SignalFrame {
     pub phases: Vec<Option<f64>>,
 }
 
-/// An error validating a CSI tensor against its session layout.
+/// An error validating a CSI tensor or signal frame against its session layout.
 #[derive(Debug, Error)]
 #[error("{0}")]
 pub struct SignalFrameError(&'static str);
 
 impl SignalFrame {
+    /// Checks that the amplitude and phase counts match the session layout.
+    ///
+    /// Returns an error if the layout dimensions overflow or either vector
+    /// has a different length from the number of positions in the layout.
+    pub fn validate_layout(&self, layout: &CsiLayout) -> Result<(), SignalFrameError> {
+        let sample_count = layout
+            .tx_count
+            .checked_mul(layout.rx_count)
+            .and_then(|links| links.checked_mul(layout.subcarrier_indices.len()))
+            .ok_or(SignalFrameError("CSI layout dimensions overflow"))?;
+        if self.amplitudes.len() != sample_count || self.phases.len() != sample_count {
+            return Err(SignalFrameError("signal frame lengths do not match layout"));
+        }
+        Ok(())
+    }
+
     /// Converts complex CSI to linear amplitude and wrapped phase.
     ///
     /// Returns an error if the frame's tensor does not match the session layout.
@@ -70,13 +86,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_overflowing_layout_dimensions() {
+        let mut layout = layout();
+        layout.tx_count = usize::MAX;
+        let signal = SignalFrame {
+            captured_at_ns: 0,
+            amplitudes: Vec::new(),
+            phases: Vec::new(),
+        };
+
+        let error = signal.validate_layout(&layout).unwrap_err();
+
+        assert_eq!(error.to_string(), "CSI layout dimensions overflow");
+    }
+
+    #[test]
     fn converts_complex_values_to_linear_amplitude_and_wrapped_phase() {
         let layout = CsiLayout {
             tx_count: 1,
             rx_count: 1,
             subcarrier_indices: vec![-2, -1, 1, 2],
         };
-        
+
         let frame = CsiFrame {
             captured_at_ns: 120,
             csi: CsiTensor::new(
