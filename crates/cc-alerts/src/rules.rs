@@ -1,13 +1,25 @@
 //! Rules that turn tracks and fall events into alerts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cc_core::{Alert, AlertKind, FallEvent, Track};
+use thiserror::Error;
 
 use crate::Zone;
 
 /// How long a track can go unseen before it is forgotten, in nanoseconds.
 pub const DEFAULT_STALE_AFTER_NS: u64 = 2_000_000_000;
+
+/// Why a set of alert rules could not be created.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum AlertRulesError {
+    /// Two zones share an ID, so their alerts could not be told apart.
+    #[error("more than one zone has ID {id}")]
+    DuplicateZoneId {
+        /// The repeated zone ID.
+        id: u64,
+    },
+}
 
 /// Raises an alert when a track enters a zone, and for every fall event.
 ///
@@ -28,13 +40,23 @@ pub struct AlertRules {
 
 impl AlertRules {
     /// Creates rules for these zones with [`DEFAULT_STALE_AFTER_NS`].
-    pub fn new(zones: Vec<Zone>) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AlertRulesError::DuplicateZoneId`] if two zones share an ID.
+    /// Each zone's ID must be unique: alerts name their zone by ID, and the
+    /// rules track who is inside each zone by it.
+    pub fn new(zones: Vec<Zone>) -> Result<Self, AlertRulesError> {
+        let mut seen = HashSet::new();
+        if let Some(zone) = zones.iter().find(|zone| !seen.insert(zone.id())) {
+            return Err(AlertRulesError::DuplicateZoneId { id: zone.id() });
+        }
+        Ok(Self {
             zones,
             stale_after_ns: DEFAULT_STALE_AFTER_NS,
             inside: HashMap::new(),
             next_id: 1,
-        }
+        })
     }
 
     /// Sets how long a track can go unseen before it is forgotten.
@@ -103,7 +125,7 @@ mod tests {
 
     fn rules() -> AlertRules {
         let bed = Zone::new(7, "Bed", [1.0, 1.0], [3.0, 2.0]).unwrap();
-        AlertRules::new(vec![bed])
+        AlertRules::new(vec![bed]).unwrap()
     }
 
     fn track(id: u64, x: f64, timestamp: u64) -> Track {
@@ -190,5 +212,33 @@ mod tests {
             track_id: None,
         });
         assert_ne!(entry.id, fall.id);
+    }
+
+    #[test]
+    fn zones_with_the_same_id_are_rejected() {
+        let bed = Zone::new(7, "Bed", [1.0, 1.0], [3.0, 2.0]).unwrap();
+        let chair = Zone::new(3, "Chair", [4.0, 0.0], [5.0, 1.0]).unwrap();
+        let door = Zone::new(7, "Door", [0.0, 3.0], [1.0, 4.0]).unwrap();
+        assert_eq!(
+            AlertRules::new(vec![bed, chair, door]).unwrap_err(),
+            AlertRulesError::DuplicateZoneId { id: 7 }
+        );
+    }
+
+    #[test]
+    fn zones_with_different_ids_alert_separately() {
+        // Overlapping zones with their own IDs each raise one alert on entry.
+        let bed = Zone::new(1, "Bed", [1.0, 1.0], [3.0, 2.0]).unwrap();
+        let room = Zone::new(2, "Room", [0.0, 0.0], [5.0, 5.0]).unwrap();
+        let mut rules = AlertRules::new(vec![bed, room]).unwrap();
+
+        let mut zone_ids: Vec<_> = rules
+            .on_tracks(&[track(1, INSIDE, 0)])
+            .iter()
+            .map(|a| a.zone_id)
+            .collect();
+        zone_ids.sort_unstable();
+        assert_eq!(zone_ids, [Some(1), Some(2)]);
+        assert!(rules.on_tracks(&[track(1, INSIDE, SECOND)]).is_empty());
     }
 }

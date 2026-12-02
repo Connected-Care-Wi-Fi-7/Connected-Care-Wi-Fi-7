@@ -12,5 +12,5 @@ mod zone;
 
 pub use engine::{AlertEngine, DeliveryFailure};
 pub use log_sink::FileLogSink;
-pub use rules::{AlertRules, DEFAULT_STALE_AFTER_NS};
+pub use rules::{AlertRules, AlertRulesError, DEFAULT_STALE_AFTER_NS};
 pub use zone::{Zone, ZoneError};

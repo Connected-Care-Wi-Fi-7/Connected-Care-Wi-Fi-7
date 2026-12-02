@@ -89,7 +89,7 @@ mod tests {
 
     fn engine(sink: TestSink) -> AlertEngine<TestSink> {
         let zone = Zone::new(1, "Door", [0.0, 0.0], [1.0, 1.0]).unwrap();
-        AlertEngine::new(AlertRules::new(vec![zone]), sink)
+        AlertEngine::new(AlertRules::new(vec![zone]).unwrap(), sink)
     }
 
     fn in_zone(timestamp: u64) -> Track {

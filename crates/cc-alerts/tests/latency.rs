@@ -56,7 +56,7 @@ fn alerts_reach_the_sink_within_the_latency_target() {
         Zone::new(1, "Door", [1.0, 1.0], [1.5, 2.0]).unwrap(),
         Zone::new(2, "Bed", [3.0, 1.0], [4.0, 2.0]).unwrap(),
     ];
-    let mut engine = AlertEngine::new(AlertRules::new(zones), sink);
+    let mut engine = AlertEngine::new(AlertRules::new(zones).unwrap(), sink);
 
     let mut latencies = Vec::new();
     let mut measure = |engine: &mut AlertEngine<Timed<FileLogSink>>, handed_at: Instant| {
