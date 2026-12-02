@@ -141,6 +141,9 @@ pub(crate) fn run_alerts(
                 }
             }
         }
+        // Stop the clock at the publish, before the aux poll and the output
+        // sends, so neither a slow sensor nor a slow viewer can inflate it.
+        let elapsed = ingested_at.elapsed();
         // Polled after publishing, and a failure is only counted, so a faulty
         // sensor can neither delay nor stop fall alerts.
         match aux.poll_reading() {
@@ -152,8 +155,6 @@ pub(crate) fn run_alerts(
             }
         }
         outcome.latency.record(started.elapsed());
-        // Stop the clock before the output sends, so a slow viewer cannot inflate it.
-        let elapsed = ingested_at.elapsed();
         let raised = alerts.len() as u64;
         // A send fails only once the receiver is dropped; outputs are then discarded.
         let frame = PipelineOutput::Frame {
@@ -298,6 +299,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reader.join().unwrap(), 1);
+        let max = outcome.end_to_end.summary().max.unwrap();
+        assert!(max < Duration::from_millis(500), "{max:?}");
+    }
+
+    /// An aux sensor that takes a long time to answer each poll.
+    struct SlowAuxSensor;
+
+    impl AuxSensor for SlowAuxSensor {
+        fn poll_reading(&mut self) -> Result<Option<cc_core::AuxReading>, cc_core::AuxSensorError> {
+            thread::sleep(Duration::from_millis(1_000));
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn end_to_end_excludes_a_slow_aux_sensor() {
+        let mut source = FakeCsiSource::new(&FakeOptions::default()).unwrap();
+        let Ok(cc_core::CsiPoll::Frame(raw)) = source.poll_frame() else {
+            panic!("expected a frame");
+        };
+        let frame = crate::fake_dsp(source.session(), raw).unwrap();
+        let mapped = fake_mapping(&frame).unwrap();
+        let (tx, rx) = sync_channel(1);
+        tx.send(timed(0, (mapped, Vec::new()))).unwrap();
+        drop(tx);
+        let (out_tx, out_rx) = sync_channel(4);
+        let mut rules = FakeAlertRules::new();
+        let outcome = run_alerts(
+            rx,
+            out_tx,
+            Box::new(move |_, events| rules.apply(events)),
+            Box::new(SlowAuxSensor),
+            Box::new(FakeAlertSink::new()),
+        )
+        .unwrap();
+        assert_eq!(out_rx.iter().count(), 1);
+        // The sensor's delay is far above the bound so a busy CI host cannot flake.
         let max = outcome.end_to_end.summary().max.unwrap();
         assert!(max < Duration::from_millis(500), "{max:?}");
     }
