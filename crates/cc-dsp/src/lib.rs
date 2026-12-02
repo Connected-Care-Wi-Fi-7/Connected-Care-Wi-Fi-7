@@ -2,7 +2,11 @@
 #![forbid(unsafe_code)]
 
 mod phase_unwrapper;
+mod pipeline;
 mod signal_frame;
+mod signal_history;
 
-pub use phase_unwrapper::unwrap_over_subcarriers;
+pub use phase_unwrapper::{unwrap_over_frames, unwrap_over_subcarriers};
+pub use pipeline::process_frame;
 pub use signal_frame::{SignalFrame, SignalFrameError};
+pub use signal_history::{SignalHistory, SignalStage};
