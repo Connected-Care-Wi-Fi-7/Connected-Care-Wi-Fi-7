@@ -42,6 +42,10 @@ impl Agent {
     }
 }
 
+/// Claude Code also runs its prompt hook for events it injects as user
+/// turns, such as background task results. Those are not member prompts.
+const CLAUDE_SYSTEM_TAGS: [&str; 1] = ["<task-notification>"];
+
 /// The parts of a hook payload that go into the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptEvent {
@@ -85,9 +89,16 @@ pub fn parse(agent: Agent, payload: &Value) -> Option<PromptEvent> {
                     cwd,
                 });
             }
+            let prompt = text(payload, "prompt")?;
+            if CLAUDE_SYSTEM_TAGS
+                .iter()
+                .any(|t| prompt.trim_start().starts_with(t))
+            {
+                return None;
+            }
             Some(PromptEvent {
                 kind: Kind::Prompt,
-                prompt: text(payload, "prompt")?,
+                prompt,
                 session,
                 model: None,
                 cwd,
@@ -156,6 +167,13 @@ mod tests {
             (e.session.as_deref(), e.cwd.as_deref()),
             (Some("k"), Some("/w"))
         );
+    }
+
+    #[test]
+    fn skips_claude_task_notifications() {
+        let p = json!({ "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification>\n<status>completed</status>\n</task-notification>" });
+        assert_eq!(parse(Agent::Claude, &p), None);
     }
 
     #[test]
