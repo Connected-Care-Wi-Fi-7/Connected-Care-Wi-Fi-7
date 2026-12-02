@@ -112,16 +112,17 @@ mod tests {
         for (captured_at_ns, phase) in (0..).zip([2.8_f64, 3.5, 5.9, 8.2, 10.4]) {
             let expected = [phase, phase + 0.2, -phase, -phase - 0.2];
             let wrapped = expected.map(|phase| Some(wrapped_phase(phase)));
-            let frame = process_frame(
+            process_frame(
                 &layout,
                 temporal_frame(captured_at_ns, &wrapped),
                 &mut history,
             );
+            let frame = history.frames(SignalStage::UnwrapFrames).back().unwrap();
 
             frame.validate_layout(&layout).unwrap();
             assert_eq!(frame.captured_at_ns, captured_at_ns);
             assert_eq!(frame.amplitudes, [Some(1.0); 4]);
-            for (actual, expected) in frame.phases.into_iter().zip(expected) {
+            for (actual, expected) in frame.phases.iter().zip(expected) {
                 assert!((actual.unwrap() - expected).abs() < 1e-12);
             }
         }
@@ -140,12 +141,15 @@ mod tests {
         let third = temporal_frame(2, &[None, Some(3.0), None, Some(-2.8)]);
 
         process_frame(&layout, first, &mut history);
-        let second = process_frame(&layout, second, &mut history);
-        let third = process_frame(&layout, third, &mut history);
+        process_frame(&layout, second, &mut history);
+        let second = history.frames(SignalStage::UnwrapFrames).back().unwrap();
 
         assert_eq!(second.phases[..2], [None, Some(-3.0)]);
         assert!(second.phases[2].unwrap().is_nan());
         assert_eq!(second.phases[3], Some(TAU - 3.0));
+
+        process_frame(&layout, third, &mut history);
+        let third = history.frames(SignalStage::UnwrapFrames).back().unwrap();
         assert_eq!(third.phases, [None, Some(3.0 - TAU), None, Some(TAU - 2.8)]);
     }
 

@@ -1,6 +1,9 @@
 use cc_core::CsiLayout;
 
-use crate::{SignalFrame, SignalHistory, SignalStage, unwrap_over_frames, unwrap_over_subcarriers};
+use crate::{
+    SignalFrame, SignalHistory, SignalStage, remove_linear_offset, unwrap_over_frames,
+    unwrap_over_subcarriers,
+};
 
 /// Runs the DSP stages and saves their snapshots in the session history.
 ///
@@ -18,6 +21,9 @@ pub fn process_frame(
     unwrap_over_frames(layout, &mut frame, history);
     history.push_snapshot(SignalStage::UnwrapSubcarriers, subcarriers);
     history.push_back(SignalStage::UnwrapFrames, &frame);
+
+    remove_linear_offset(layout, &mut frame);
+    history.push_back(SignalStage::PhaseResiduals, &frame);
 
     return frame;
 }

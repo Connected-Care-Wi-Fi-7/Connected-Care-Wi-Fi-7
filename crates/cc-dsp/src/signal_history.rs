@@ -8,13 +8,15 @@ pub enum SignalStage {
     Input,
     UnwrapSubcarriers,
     UnwrapFrames,
+    /// After removing linear phase offsets.
+    PhaseResiduals,
 }
 
 /// Rolling window history of frames at each stage of the pipeline.
 #[derive(Debug)]
 pub struct SignalHistory {
     capacity: NonZeroUsize,
-    frames: [VecDeque<SignalFrame>; 3],
+    frames: [VecDeque<SignalFrame>; 4],
 }
 
 impl SignalHistory {
@@ -72,7 +74,10 @@ mod tests {
             .map(|frame| frame.captured_at_ns)
             .collect();
         assert_eq!(timestamps, [1, 2]);
-        assert_eq!(history.frames(SignalStage::UnwrapFrames)[0].captured_at_ns, 0);
+        assert_eq!(
+            history.frames(SignalStage::UnwrapFrames)[0].captured_at_ns,
+            0
+        );
         assert!(history.frames(SignalStage::UnwrapSubcarriers).is_empty());
     }
 
