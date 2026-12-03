@@ -1,0 +1,10 @@
+[package]
+name = "cc-fall"
+description = "Temporary stub threshold fall classifier for Connected Care, to be replaced by the collaborator's model."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cc-core.workspace = true
