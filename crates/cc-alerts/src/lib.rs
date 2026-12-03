@@ -5,11 +5,13 @@
 //! `AlertSink` from `cc-core`, never over the network.
 #![forbid(unsafe_code)]
 
+mod config;
 mod engine;
 mod log_sink;
 mod rules;
 mod zone;
 
+pub use config::{AlertsConfig, AlertsConfigError, RetryPolicy, RetryPolicyError};
 pub use engine::{AlertEngine, DeliveryFailure};
 pub use log_sink::FileLogSink;
 pub use rules::{AlertRules, AlertRulesError, DEFAULT_STALE_AFTER_NS};

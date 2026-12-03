@@ -1,0 +1,8 @@
+# Settings for cc-alerts. Every key is optional; these are the defaults.
+
+[retry]
+# Total tries per alert, the first one included. Must be at least 1.
+max_attempts = 3
+# Wait between tries, in milliseconds. The worst-case added wait is
+# (max_attempts - 1) * delay_ms; keep it well under the 250 ms alert target.
+delay_ms = 50
