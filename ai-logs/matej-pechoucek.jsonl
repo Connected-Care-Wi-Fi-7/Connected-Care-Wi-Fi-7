@@ -1,0 +1,1 @@
+{"ts":"2026-12-03T09:12:50Z","agent":"claude","kind":"prompt","session":"6dc1639d-515f-4116-a179-5c7f79e944ed","branch":"chore/prompt-logging","last_commit":"fix(cc-prompt-log): skip Claude Code task notifications (#72)","dirty_files":2,"prompt":"open a draft pr for it"}
