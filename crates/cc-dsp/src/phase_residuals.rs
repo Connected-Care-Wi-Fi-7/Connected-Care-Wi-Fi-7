@@ -119,7 +119,7 @@ mod tests {
         }
         assert_eq!(frame.captured_at_ns, 120);
         assert_eq!(frame.amplitudes, [Some(1.0); 8]);
-        frame.validate_layout(&layout).unwrap();
+        frame.validate_for(&layout).unwrap();
     }
 
     #[test]
