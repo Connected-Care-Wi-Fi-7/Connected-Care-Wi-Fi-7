@@ -7,7 +7,7 @@ pub mod metrics;
 pub mod pipeline;
 mod stages;
 
-pub use factory::build_stages;
+pub use factory::{BuildStagesError, build_stages};
 pub use fakes::{
     FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeFallClassifier, FakeOptions,
     FakeOptionsError, SharedAlerts, fake_dsp, fake_mapping,

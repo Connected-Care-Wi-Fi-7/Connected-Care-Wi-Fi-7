@@ -9,4 +9,5 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 cc-core.workspace = true
+cc-fall.workspace = true
 thiserror.workspace = true

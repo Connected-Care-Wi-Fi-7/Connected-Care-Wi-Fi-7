@@ -2,8 +2,10 @@
 
 use cc_core::{
     AlertSink, AlertSinkSelection, AuxSensor, AuxSensorSelection, CsiSource, CsiSourceSelection,
-    FallClassifier, FallClassifierSelection, PluginConfig,
+    FallClassifier, FallClassifierSelection, PluginConfig, ThresholdFallSettingsError,
 };
+use cc_fall::ThresholdFallClassifier;
+use thiserror::Error;
 
 use crate::{
     fakes::{
@@ -13,17 +15,28 @@ use crate::{
     pipeline::Stages,
 };
 
+/// An error building the stages named by a plug-in config.
+#[derive(Debug, Error)]
+pub enum BuildStagesError {
+    /// The fake source or classifier settings are invalid.
+    #[error(transparent)]
+    Fakes(#[from] FakeOptionsError),
+    /// The threshold fall classifier settings are invalid.
+    #[error(transparent)]
+    ThresholdFall(#[from] ThresholdFallSettingsError),
+}
+
 /// Builds every stage from the selections in `config`.
 ///
 /// DSP, mapping and alert rules are always the fakes until their crates exist.
 ///
 /// # Errors
 ///
-/// Returns an error if `fakes` is invalid.
+/// Returns an error if `fakes` or the selected classifier's settings are invalid.
 pub fn build_stages(
     config: &PluginConfig,
     fakes: &FakeOptions,
-) -> Result<Stages, FakeOptionsError> {
+) -> Result<Stages, BuildStagesError> {
     fakes.validate()?;
     // Each match is exhaustive, so a new selection in cc-core breaks the build here.
     let source: Box<dyn CsiSource> = match config.csi_source {
@@ -31,6 +44,10 @@ pub fn build_stages(
     };
     let classifier: Box<dyn FallClassifier> = match config.fall_classifier {
         FallClassifierSelection::Fake => Box::new(FakeFallClassifier::new(fakes.fall_every)),
+        // TEMPORARY stub until Mariha's fall-classification model is integrated.
+        FallClassifierSelection::Threshold(settings) => {
+            Box::new(ThresholdFallClassifier::new(settings)?)
+        }
     };
     let aux: Box<dyn AuxSensor> = match config.aux_sensor {
         AuxSensorSelection::Fake => Box::new(FakeAuxSensor),

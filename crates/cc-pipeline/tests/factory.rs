@@ -31,3 +31,23 @@ fn invalid_fake_options_are_rejected() {
     };
     assert!(build_stages(&config, &fakes).is_err());
 }
+
+#[test]
+fn threshold_selection_builds_a_runnable_pipeline() {
+    let contents = std::fs::read_to_string(EXAMPLE).unwrap().replace(
+        "fall_classifier = \"fake\"",
+        "fall_classifier = \"threshold\"",
+    );
+    let config = PluginConfig::from_toml(&contents).unwrap();
+    let fakes = FakeOptions {
+        frame_count: 30,
+        real_time: false,
+        ..FakeOptions::default()
+    };
+    let stages = build_stages(&config, &fakes).unwrap();
+    let (pipeline, outputs) = spawn(stages, PipelineOptions::default()).unwrap();
+    drop(outputs);
+    // The fake mapping reports no heights, so the stub raises no falls here.
+    let report = pipeline.join().unwrap();
+    assert_eq!(report.frames, 30);
+}
