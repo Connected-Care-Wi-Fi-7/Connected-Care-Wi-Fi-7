@@ -9,10 +9,12 @@ rust-version = "1.97"
 publish = false
 
 [workspace.dependencies]
+anyhow = "1"
 bevy = "0.20.1"
 # Clipboard and open-URL features are off: the viewer needs neither (zero-cloud).
 bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "default_fonts", "picking"] }
 cc-core = { path = "crates/cc-core" }
+cc-mapping = { path = "crates/cc-mapping" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 toml = "1.1"

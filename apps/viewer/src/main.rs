@@ -8,24 +8,22 @@ mod fake_source;
 mod scene;
 mod ui;
 
-use std::{env, io, path::PathBuf};
+use std::{env, path::PathBuf};
 
-use bevy::prelude::*;
+use anyhow::{Context, Result};
+
+use bevy::prelude::{App, DefaultPlugins, PluginGroup, Window, WindowPlugin};
 use cc_mapping::SpaceConfig;
 
-fn main() -> io::Result<()> {
+fn main() -> Result<()> {
     let path = env::args_os()
         .nth(1)
         .map_or_else(|| PathBuf::from("config/space.example.toml"), PathBuf::from);
-    let space = SpaceConfig::load(&path).map_err(|error| {
-        io::Error::other(format!(
-            "could not load space config {}: {error}",
-            path.display()
-        ))
-    })?;
+    let space = SpaceConfig::load(&path)
+        .with_context(|| format!("could not load space config {}", path.display()))?;
 
-    let fake_source = fake_source::FakeSourcePlugin::new(&space)
-        .map_err(|error| io::Error::other(format!("could not build demo grid: {error}")))?;
+    let fake_source =
+        fake_source::FakeSourcePlugin::new(&space).context("could not build demo grid")?;
 
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -33,9 +31,9 @@ fn main() -> io::Result<()> {
                 title: "Connected Care".into(),
                 name: Some("Connected Care".into()),
                 resolution: (1120, 740).into(),
-                ..default()
+                ..Default::default()
             }),
-            ..default()
+            ..Default::default()
         }))
         .add_plugins((
             bridge::BridgePlugin,
