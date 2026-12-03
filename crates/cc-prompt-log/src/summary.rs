@@ -38,7 +38,7 @@ pub fn render(entries: &[LogEntry]) -> String {
     for e in &typed {
         *per_agent.entry(e.agent.as_str()).or_default() += 1;
     }
-    let mut title = format!("🤖 AI prompts in this PR: {}", typed.len());
+    let mut title = format!("AI prompts in this PR: {}", typed.len());
     if !per_agent.is_empty() {
         let parts: Vec<String> = per_agent.iter().map(|(a, n)| format!("{a} {n}")).collect();
         title.push_str(&format!(" ({})", parts.join(", ")));
