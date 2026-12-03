@@ -1,37 +1,35 @@
 use cc_core::{CsiFrame, CsiLayout};
-use thiserror::Error;
 
-/// Amplitude and phase for one CSI capture.
-/// Both vectors use the session's flattened [tx, rx, subcarrier] order,
-#[derive(Clone, Debug)]
+/// Amplitudes and phases for one CSI capture in [TX, RX, subcarrier] order.
+#[derive(Default, Clone, Debug)]
 pub struct SignalFrame {
+    /// Capture time in nanoseconds since the session began.
     pub captured_at_ns: u64,
+    /// Linear amplitudes, with `None` for missing measurements.
     pub amplitudes: Vec<Option<f64>>,
+    /// Phases in radians, with `None` for missing measurements.
     pub phases: Vec<Option<f64>>,
 }
 
-/// An error validating a CSI tensor or signal frame against its session layout.
-#[derive(Debug, Error)]
-#[error("{0}")]
-pub struct SignalFrameError(&'static str);
-
 impl SignalFrame {
-    /// Checks that the amplitude and phase counts match the session layout.
-    pub fn validate_layout(&self, layout: &CsiLayout) -> Result<(), SignalFrameError> {
+    /// Checks that both vectors match the number of samples in the layout.
+    pub fn validate_for(&self, layout: &CsiLayout) -> Result<(), &'static str> {
+        let tone_count = layout.subcarrier_indices.len();
         let sample_count = layout
             .tx_count
             .checked_mul(layout.rx_count)
-            .and_then(|links| links.checked_mul(layout.subcarrier_indices.len()))
-            .ok_or(SignalFrameError("CSI layout dimensions overflow"))?;
+            .and_then(|links| links.checked_mul(tone_count))
+            .ok_or("Number of samples exceeds usize integer limit.")?;
+
         if self.amplitudes.len() != sample_count || self.phases.len() != sample_count {
-            return Err(SignalFrameError("signal frame lengths do not match layout"));
+            return Err("Signal frame lengths do not match layout.");
         }
-        return Ok(());
+        Ok(())
     }
 
-    /// Converts complex CSI to linear amplitude and wrapped phase.
-    pub fn from_csi_frame(layout: &CsiLayout, frame: &CsiFrame) -> Result<Self, SignalFrameError> {
-        frame.csi.validate_for(layout).map_err(SignalFrameError)?;
+    /// Converts complex CSI coefficients to linear amplitudes and wrapped phases.
+    pub fn from_csi_frame(layout: &CsiLayout, frame: &CsiFrame) -> Result<Self, &'static str> {
+        frame.csi.validate_for(layout)?;
 
         let tone_count = layout.subcarrier_indices.len();
         let sample_count = layout.tx_count * layout.rx_count * tone_count;
@@ -59,7 +57,8 @@ impl SignalFrame {
                 }
             }
         }
-        return Ok(signal);
+
+        Ok(signal)
     }
 }
 
@@ -71,52 +70,48 @@ mod tests {
 
     fn layout() -> CsiLayout {
         CsiLayout {
-            tx_count: 2,
-            rx_count: 2,
-            subcarrier_indices: vec![-3, 2],
+            tx_count: 1,
+            rx_count: 1,
+            subcarrier_indices: vec![-2, -1, 1, 2],
+        }
+    }
+
+    fn frame(layout: &CsiLayout) -> CsiFrame {
+        let complex_values = [(3.0, 4.0), (-1.0, 1.0), (0.0, -2.0), (0.0, 0.0)];
+        CsiFrame {
+            captured_at_ns: 120,
+            csi: CsiTensor::new(
+                layout,
+                complex_values
+                    .into_iter()
+                    .map(|(real, imaginary)| Some(ComplexCsi { real, imaginary }))
+                    .collect(),
+            )
+            .unwrap(),
         }
     }
 
     #[test]
     fn rejects_overflowing_layout_dimensions() {
         let mut layout = layout();
+        let signal = SignalFrame::default();
         layout.tx_count = usize::MAX;
-        let signal = SignalFrame {
-            captured_at_ns: 0,
-            amplitudes: Vec::new(),
-            phases: Vec::new(),
-        };
-
-        let error = signal.validate_layout(&layout).unwrap_err();
-
-        assert_eq!(error.to_string(), "CSI layout dimensions overflow");
+        for rx_count in [1, 2] {
+            layout.rx_count = rx_count;
+            let error = signal.validate_for(&layout).unwrap_err();
+            assert_eq!(error, "Number of samples exceeds usize integer limit.");
+        }
     }
 
     #[test]
     fn converts_complex_values_to_linear_amplitude_and_wrapped_phase() {
-        let layout = CsiLayout {
-            tx_count: 1,
-            rx_count: 1,
-            subcarrier_indices: vec![-2, -1, 1, 2],
-        };
-
-        let frame = CsiFrame {
-            captured_at_ns: 120,
-            csi: CsiTensor::new(
-                &layout,
-                [(3.0, 4.0), (-1.0, 1.0), (0.0, -2.0), (0.0, 0.0)]
-                    .into_iter()
-                    .map(|(real, imaginary)| Some(ComplexCsi { real, imaginary }))
-                    .collect(),
-            )
-            .unwrap(),
-        };
-
+        let layout = layout();
+        let frame = frame(&layout);
         let signal = SignalFrame::from_csi_frame(&layout, &frame).unwrap();
-
-        assert_eq!(signal.captured_at_ns, 120);
         let expected_amplitudes = [5.0, 2.0_f64.sqrt(), 2.0, 0.0];
         let expected_phases = [0.9272952180016122, PI - FRAC_PI_4, -FRAC_PI_2, 0.0];
+
+        assert_eq!(signal.captured_at_ns, 120);
         assert_eq!(signal.amplitudes.len(), expected_amplitudes.len());
         assert_eq!(signal.phases.len(), expected_phases.len());
         for (actual, expected) in signal.amplitudes.iter().zip(expected_amplitudes) {
@@ -128,55 +123,69 @@ mod tests {
     }
 
     #[test]
-    fn preserves_flattened_link_order_and_missing_samples() {
+    fn rejects_a_tensor_from_a_differently_sized_layout() {
+        let mut layout = layout();
+        let frame = frame(&layout);
+        layout.rx_count = 2;
+
+        let error = SignalFrame::from_csi_frame(&layout, &frame).unwrap_err();
+
+        assert_eq!(error, "CSI tensor length does not match layout");
+    }
+
+    #[test]
+    fn rejects_a_wrong_length_in_either_signal_vector() {
         let layout = layout();
-        let expected = [
+        let mut wrong_amplitudes = SignalFrame::from_csi_frame(&layout, &frame(&layout)).unwrap();
+        let mut wrong_phases = wrong_amplitudes.clone();
+        wrong_amplitudes.amplitudes.pop();
+        wrong_phases.phases.pop();
+
+        for signal in [wrong_amplitudes, wrong_phases] {
+            assert_eq!(
+                signal.validate_for(&layout),
+                Err("Signal frame lengths do not match layout.")
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_flattened_link_order_and_missing_samples() {
+        let layout = CsiLayout {
+            tx_count: 2,
+            rx_count: 2,
+            subcarrier_indices: vec![-3, 2],
+        };
+        let amplitudes = [
             Some(1.0),
             None,
             Some(3.0),
             Some(4.0),
-            Some(5.0),
-            Some(6.0),
             None,
+            Some(6.0),
+            Some(7.0),
             Some(8.0),
         ];
+        let coefficients = amplitudes
+            .iter()
+            .map(|amplitude| {
+                amplitude.map(|real| ComplexCsi {
+                    real,
+                    imaginary: 0.0,
+                })
+            })
+            .collect();
         let frame = CsiFrame {
             captured_at_ns: 0,
-            csi: CsiTensor::new(
-                &layout,
-                expected
-                    .iter()
-                    .map(|amplitude| {
-                        amplitude.map(|real| ComplexCsi {
-                            real,
-                            imaginary: 0.0,
-                        })
-                    })
-                    .collect(),
-            )
-            .unwrap(),
+            csi: CsiTensor::new(&layout, coefficients).unwrap(),
         };
 
         let signal = SignalFrame::from_csi_frame(&layout, &frame).unwrap();
 
-        assert_eq!(signal.amplitudes, expected);
+        assert_eq!(signal.amplitudes, amplitudes);
         assert_eq!(
             signal.phases,
-            expected.map(|amplitude| amplitude.map(|_| 0.0))
+            amplitudes.map(|amplitude| amplitude.map(|_| 0.0))
         );
-    }
-
-    #[test]
-    fn rejects_a_tensor_from_a_differently_sized_layout() {
-        let mut layout = layout();
-        let frame = CsiFrame {
-            captured_at_ns: 0,
-            csi: CsiTensor::new(&layout, vec![None; 8]).unwrap(),
-        };
-        layout.rx_count = 1;
-
-        let error = SignalFrame::from_csi_frame(&layout, &frame).unwrap_err();
-
-        assert_eq!(error.to_string(), "CSI tensor length does not match layout");
     }
 }

@@ -1,50 +1,80 @@
-use std::{collections::VecDeque, num::NonZeroUsize};
+use std::collections::VecDeque;
 
 use crate::SignalFrame;
 
-/// Stages of the DSP pipeline.
-#[derive(Clone, Copy, Debug)]
-pub enum SignalStage {
-    Input,
-    UnwrapSubcarriers,
-    UnwrapFrames,
-    /// After removing linear phase offsets.
-    PhaseResiduals,
+/// A bounded queue of frame snapshots, ordered from oldest to newest.
+#[derive(Debug, Default)]
+pub struct FrameBuffer {
+    length: usize,
+    frames: VecDeque<SignalFrame>,
 }
 
-/// Rolling window history of frames at each stage of the pipeline.
-#[derive(Debug)]
+impl FrameBuffer {
+    /// Creates an empty buffer. A length of zero disables storage.
+    pub fn new(length: usize) -> Self {
+        Self {
+            length,
+            ..Default::default()
+        }
+    }
+
+    /// Returns the stored snapshots in capture order.
+    pub fn read_frames(&self) -> &VecDeque<SignalFrame> {
+        &self.frames
+    }
+
+    /// Returns the newest snapshot, if one is stored.
+    pub fn read_back(&self) -> Option<&SignalFrame> {
+        self.frames.back()
+    }
+
+    /// Saves a copy of the frame, evicting the oldest snapshot if full.
+    pub fn push_copy(&mut self, frame: &SignalFrame) {
+        if self.length != 0 {
+            self.push_snapshot(frame.clone());
+        }
+    }
+
+    /// Saves an owned snapshot, evicting the oldest snapshot if full.
+    pub(crate) fn push_snapshot(&mut self, frame: SignalFrame) {
+        if self.length == 0 {
+            return;
+        }
+        if self.frames.len() == self.length {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+    }
+}
+
+/// Independent frame histories for input and each DSP stage.
+#[derive(Debug, Default)]
 pub struct SignalHistory {
-    capacity: NonZeroUsize,
-    frames: [VecDeque<SignalFrame>; 4],
+    /// Frames before processing.
+    pub inputs: FrameBuffer,
+    /// Frames after phase unwrapping across subcarriers.
+    pub unwrapped_subcarriers: FrameBuffer,
+    /// Frames after phase unwrapping across captures.
+    pub unwrapped_frames: FrameBuffer,
+    /// Frames after linear phase offset removal.
+    pub phase_residuals: FrameBuffer,
+    /// Snapshots for the Hampel filter stage.
+    pub hampel_filtered: FrameBuffer,
+    /// Snapshots for the wavelet denoising stage.
+    pub wavelet_denoised: FrameBuffer,
 }
 
 impl SignalHistory {
-    /// Creates empty queues with the same maximum frame count per stage.
-    pub fn new(capacity: NonZeroUsize) -> Self {
+    /// Creates empty histories with the same capacity for each stage.
+    pub fn new(length: usize) -> Self {
         Self {
-            capacity,
-            frames: Default::default(),
+            inputs: FrameBuffer::new(length),
+            unwrapped_subcarriers: FrameBuffer::new(length),
+            unwrapped_frames: FrameBuffer::new(length),
+            phase_residuals: FrameBuffer::new(length),
+            hampel_filtered: FrameBuffer::new(length),
+            wavelet_denoised: FrameBuffer::new(length),
         }
-    }
-
-    /// Returns the saved frames for a stage, oldest first.
-    pub fn frames(&self, stage: SignalStage) -> &VecDeque<SignalFrame> {
-        &self.frames[stage as usize]
-    }
-
-    /// Push a copy of the frame to the end of the history (closest temporally).
-    /// Pops from the front automatically if the history is full.
-    pub fn push_back(&mut self, stage: SignalStage, frame: &SignalFrame) {
-        self.push_snapshot(stage, frame.clone());
-    }
-
-    pub(crate) fn push_snapshot(&mut self, stage: SignalStage, frame: SignalFrame) {
-        let frames = &mut self.frames[stage as usize];
-        if frames.len() == self.capacity.get() {
-            frames.pop_front();
-        }
-        frames.push_back(frame);
     }
 }
 
@@ -62,32 +92,49 @@ mod tests {
 
     #[test]
     fn evicts_the_oldest_frame_in_the_selected_queue() {
-        let mut history = SignalHistory::new(NonZeroUsize::new(2).unwrap());
-        history.push_back(SignalStage::UnwrapFrames, &frame(0));
+        let mut history = SignalHistory::new(2);
+        history.unwrapped_frames.push_copy(&frame(0));
         for timestamp in 0..3 {
-            history.push_back(SignalStage::Input, &frame(timestamp));
+            history.inputs.push_copy(&frame(timestamp));
         }
-
         let timestamps: Vec<_> = history
-            .frames(SignalStage::Input)
+            .inputs
+            .read_frames()
             .iter()
             .map(|frame| frame.captured_at_ns)
             .collect();
+
         assert_eq!(timestamps, [1, 2]);
+        assert_eq!(history.inputs.read_back().unwrap().captured_at_ns, 2);
         assert_eq!(
-            history.frames(SignalStage::UnwrapFrames)[0].captured_at_ns,
+            history.unwrapped_frames.read_back().unwrap().captured_at_ns,
             0
         );
-        assert!(history.frames(SignalStage::UnwrapSubcarriers).is_empty());
+        assert!(history.unwrapped_subcarriers.read_frames().is_empty());
     }
 
     #[test]
     fn saves_a_copy_of_the_frame() {
-        let mut history = SignalHistory::new(NonZeroUsize::MIN);
+        let mut history = SignalHistory::new(1);
         let mut input = frame(0);
-        history.push_back(SignalStage::Input, &input);
-        input.phases[0] = None;
+        history.inputs.push_copy(&input);
+        input.captured_at_ns = 100;
+        input.amplitudes[0] = None;
+        input.phases[0] = Some(2.0);
+        let copy = history.inputs.read_back().unwrap();
+        assert_eq!(copy.captured_at_ns, 0);
+        assert_eq!(copy.amplitudes, [Some(1.0)]);
+        assert_eq!(copy.phases, [Some(0.0)]);
+    }
 
-        assert_eq!(history.frames(SignalStage::Input)[0].phases, [Some(0.0)]);
+    #[test]
+    fn zero_capacity_discards_copied_and_owned_frames() {
+        let mut buffer = FrameBuffer::new(0);
+
+        buffer.push_copy(&frame(0));
+        buffer.push_snapshot(frame(1));
+
+        assert!(buffer.read_frames().is_empty());
+        assert!(buffer.read_back().is_none());
     }
 }
