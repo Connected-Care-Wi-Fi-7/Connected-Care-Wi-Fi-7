@@ -15,6 +15,7 @@ Connected Care Wi-Fi 7 is a UCL COMP0016 team project with Intel. It is a Rust a
 - `crates/cc-mapping`: the room configuration and voxel grid.
 - `crates/cc-pipeline`: the headless stage wiring, latency metrics and runner, with fake stages for now (see `docs/PIPELINE.md`).
 - `crates/cc-sim`: the scripted scene loader and synthetic CSI source (see `docs/SIMULATOR.md`).
+- `crates/cc-fall`: the temporary stub threshold fall classifier, to be replaced by the external collaborator's model (see `docs/FALL_CLASSIFIER.md`).
 
 The target architecture includes two future crates (`cc-dsp` and `cc-alerts`). See `docs/ARCHITECTURE.md` for their planned responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
 
