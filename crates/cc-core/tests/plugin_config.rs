@@ -4,6 +4,7 @@ use cc_core::{
     Alert, AlertKind, AlertSink, AlertSinkSelection, AuxReading, AuxSensor, AuxSensorSelection,
     ComplexCsi, CsiFrame, CsiPoll, CsiSource, CsiSourceSelection, CsiTensor, FallClassifier,
     FallClassifierSelection, FallEvent, PluginConfig, PluginConfigError, ProcessedFrame,
+    ThresholdFallSettings, ThresholdFallSettingsError,
 };
 
 #[path = "plugin_config/alert_sink.rs"]
@@ -62,6 +63,9 @@ fn loads_and_uses_all_four_fake_plugins() {
                 track_id: None,
             }])]),
         }),
+        FallClassifierSelection::Threshold(_) => {
+            panic!("the example config selects the fake classifier")
+        }
     };
     let mut sensor: Box<dyn AuxSensor> = match config.aux_sensor {
         AuxSensorSelection::Fake => Box::new(aux_sensor::FakeAuxSensor {
@@ -141,4 +145,79 @@ fn rejects_malformed_incomplete_and_unexpected_fields() {
             Err(PluginConfigError::Parse(_))
         ));
     }
+}
+
+fn with_threshold(table: &str) -> String {
+    let selected = FAKE_CONFIG.replace(
+        "fall_classifier = \"fake\"",
+        "fall_classifier = \"threshold\"",
+    );
+    format!("{selected}\n[threshold_fall]\n{table}")
+}
+
+#[test]
+fn threshold_selection_reads_its_settings() {
+    let config = PluginConfig::from_toml(&with_threshold(
+        "min_drop_m = 0.5\nwindow_ms = 300\ncooldown_ms = 1000\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        config.fall_classifier,
+        FallClassifierSelection::Threshold(ThresholdFallSettings {
+            min_drop_m: 0.5,
+            window_ms: 300,
+            cooldown_ms: 1000,
+        })
+    );
+}
+
+#[test]
+fn threshold_selection_without_a_table_uses_the_defaults() {
+    let selected = FAKE_CONFIG.replace(
+        "fall_classifier = \"fake\"",
+        "fall_classifier = \"threshold\"",
+    );
+    let config = PluginConfig::from_toml(&selected).unwrap();
+    assert_eq!(
+        config.fall_classifier,
+        FallClassifierSelection::Threshold(ThresholdFallSettings::default())
+    );
+    let partial = PluginConfig::from_toml(&with_threshold("window_ms = 800\n")).unwrap();
+    assert_eq!(
+        partial.fall_classifier,
+        FallClassifierSelection::Threshold(ThresholdFallSettings {
+            window_ms: 800,
+            ..ThresholdFallSettings::default()
+        })
+    );
+}
+
+#[test]
+fn rejects_invalid_or_unknown_threshold_settings() {
+    for (table, expected) in [
+        (
+            "min_drop_m = 0.0\n",
+            ThresholdFallSettingsError::MinDrop(0.0),
+        ),
+        (
+            "min_drop_m = -1.0\n",
+            ThresholdFallSettingsError::MinDrop(-1.0),
+        ),
+        ("window_ms = 0\n", ThresholdFallSettingsError::ZeroWindow),
+    ] {
+        assert!(matches!(
+            PluginConfig::from_toml(&with_threshold(table)),
+            Err(PluginConfigError::ThresholdFall(actual)) if actual == expected
+        ));
+    }
+    assert!(matches!(
+        PluginConfig::from_toml(&with_threshold("min_drop_m = nan\n")),
+        Err(PluginConfigError::ThresholdFall(
+            ThresholdFallSettingsError::MinDrop(_)
+        ))
+    ));
+    assert!(matches!(
+        PluginConfig::from_toml(&with_threshold("height_m = 1.0\n")),
+        Err(PluginConfigError::Parse(_))
+    ));
 }

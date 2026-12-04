@@ -15,7 +15,7 @@ pub use csi_source::{CsiPoll, CsiSource, CsiSourceError};
 pub use fall_classifier::{FallClassifier, FallClassifierError};
 pub use plugin_config::{
     AlertSinkSelection, AuxSensorSelection, CsiSourceSelection, FallClassifierSelection,
-    PluginConfig, PluginConfigError,
+    PluginConfig, PluginConfigError, ThresholdFallSettings, ThresholdFallSettingsError,
 };
 
 /// Fixed CSI configuration for one program run. Sensing supplies this at startup.

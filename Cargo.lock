@@ -2221,6 +2221,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cc-fall"
+version = "0.1.0"
+dependencies = [
+ "cc-core",
+]
+
+[[package]]
 name = "cc-mapping"
 version = "0.1.0"
 dependencies = [
@@ -2236,6 +2243,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cc-core",
+ "cc-fall",
  "thiserror 2.0.21",
 ]
 

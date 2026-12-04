@@ -52,7 +52,7 @@ Four traits in `cc-core` define where the pipeline can swap implementations. See
 | Trait | Responsibility | Planned implementations | Later integrations |
 | --- | --- | --- | --- |
 | `CsiSource` | Supplies a stream of CSI frames to the pipeline | Simulator, file replay | A real driver crate such as `cc-driver-be200` |
-| `FallClassifier` | Decides whether a fall has occurred from tracking and motion data | A stub threshold detector | The model from the external collaborator |
+| `FallClassifier` | Decides whether a fall has occurred from tracking and motion data | A temporary stub threshold detector in `cc-fall` | The model from the external collaborator; see [FALL_CLASSIFIER.md](FALL_CLASSIFIER.md) |
 | `AuxSensor` | Supplies readings from complementary sensors to cross-check Wi-Fi detections (FR-11, sensor fusion hooks) | Simulated PIR and pressure pad | Real sensors |
 | `AlertSink` | Delivers an alert somewhere | Local log and in-app alert panel | MQTT, nurse-call or other integrations |
 
@@ -60,7 +60,7 @@ Implementations are compiled into the caller, with real hardware drivers behind 
 
 ### Local plug-in configuration
 
-[The example TOML](../config/plugins.example.toml) has four required, case-sensitive keys. Each currently accepts `"fake"`, which selects the corresponding in-memory test implementation.
+[The example TOML](../config/plugins.example.toml) has four required, case-sensitive keys. Each accepts `"fake"`, which selects the corresponding in-memory test implementation. `fall_classifier` also accepts `"threshold"`, the temporary stub in `cc-fall`, tuned by an optional `[threshold_fall]` table (see [FALL_CLASSIFIER.md](FALL_CLASSIFIER.md)).
 
 | Key | Trait |
 | --- | --- |
