@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 type Snapshot = (u64, Vec<(u64, u64)>);
 
 fn record(
+    seed: u64,
     count: usize,
     second_x: usize,
     reverse: bool,
@@ -20,7 +21,7 @@ fn record(
     }
     let layout = RadioLayout::from_toml(&text).unwrap();
     let scene = Scene::from_toml(include_str!("../scenes/walk.toml")).unwrap();
-    let streams = SimulatedSource::from_layout(scene, 2, 42, &layout).unwrap();
+    let streams = SimulatedSource::from_layout(scene, 2, seed, &layout).unwrap();
     let mut streams: Vec<_> = streams.into_iter().collect();
     if reverse {
         streams.reverse();
@@ -54,24 +55,33 @@ fn every_receiver_replays_on_the_same_timeline() {
     for count in [1, 3, 5] {
         for noise in [false, true] {
             for attenuation in [false, true] {
-                let first = record(count, 2, false, noise, attenuation);
+                let first = record(42, count, 2, false, noise, attenuation);
                 assert_eq!(first.len(), count);
                 assert!((1..=count).all(|id| first.contains_key(&format!("rx{id}"))));
-                assert_eq!(first, record(count, 2, true, noise, attenuation));
+                assert_eq!(first, record(42, count, 2, true, noise, attenuation));
             }
         }
     }
-    let baseline = record(1, 2, false, false, false);
-    assert_ne!(baseline, record(1, 2, false, true, false));
-    assert_ne!(baseline, record(1, 2, false, false, true));
+    let baseline = record(42, 1, 2, false, false, false);
+    assert_ne!(baseline, record(42, 1, 2, false, true, false));
+    assert_ne!(baseline, record(42, 1, 2, false, false, true));
 }
 
 #[test]
 fn moving_receiver_two_changes_only_its_frames() {
-    let first = record(3, 2, false, true, true);
-    let moved = record(3, 5, false, true, true);
+    let first = record(42, 3, 2, false, true, true);
+    let moved = record(42, 3, 5, false, true, true);
     assert_ne!(first["rx2"], moved["rx2"]);
     for id in ["rx1", "rx3"] {
         assert_eq!(first[id], moved[id]);
+    }
+}
+
+#[test]
+fn configured_noise_controls_seed_dependence_with_either_attenuation_setting() {
+    for attenuation in [false, true] {
+        let frames = |seed, noise| record(seed, 1, 2, false, noise, attenuation);
+        assert_eq!(frames(0, false), frames(42, false));
+        assert_ne!(frames(0, true), frames(42, true));
     }
 }
