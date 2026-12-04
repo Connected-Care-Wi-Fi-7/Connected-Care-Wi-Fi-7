@@ -65,3 +65,13 @@ fn every_receiver_replays_on_the_same_timeline() {
     assert_ne!(baseline, record(1, 2, false, true, false));
     assert_ne!(baseline, record(1, 2, false, false, true));
 }
+
+#[test]
+fn moving_receiver_two_changes_only_its_frames() {
+    let first = record(3, 2, false, true, true);
+    let moved = record(3, 5, false, true, true);
+    assert_ne!(first["rx2"], moved["rx2"]);
+    for id in ["rx1", "rx3"] {
+        assert_eq!(first[id], moved[id]);
+    }
+}
