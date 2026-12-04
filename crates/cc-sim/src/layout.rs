@@ -72,3 +72,42 @@ impl RadioLayout {
         Ok(Self(file))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = "router=[0,0,1]\n[[receivers]]\nid='desk'\nposition=[2,0,1]";
+
+    #[test]
+    fn validates_receiver_identity_and_geometry() {
+        for invalid in [
+            VALID.replace("router", "unknown"),
+            VALID.replace("'desk'", "''"),
+            VALID.replace("[2,0,1]", "[nan,0,1]"),
+            VALID.replace("[2,0,1]", "[2,0]"),
+            format!("{VALID}\n[[receivers]]\nid='desk'\nposition=[1,2,3]"),
+            "router=[0,0,1]\nreceivers=[]".into(),
+        ] {
+            assert!(RadioLayout::from_toml(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn switches_default_on_and_are_independent() {
+        let default = RadioLayout::from_toml(VALID).unwrap().0;
+        assert!(default.noise_enabled && default.distance_attenuation_enabled);
+        for noise in [true, false] {
+            for attenuation in [true, false] {
+                let text = format!(
+                    "noise_enabled={noise}\ndistance_attenuation_enabled={attenuation}\n{VALID}"
+                );
+                let layout = RadioLayout::from_toml(&text).unwrap().0;
+                assert_eq!(
+                    (layout.noise_enabled, layout.distance_attenuation_enabled),
+                    (noise, attenuation)
+                );
+            }
+        }
+    }
+}
