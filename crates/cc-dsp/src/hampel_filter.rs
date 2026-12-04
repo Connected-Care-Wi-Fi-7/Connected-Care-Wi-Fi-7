@@ -129,6 +129,7 @@ mod tests {
     fn filters_final_spikes_and_keeps_the_uncorrected_snapshot() {
         let layout = layout();
         let mut history = SignalHistory::new(4);
+        history.wavelet_config.levels = 0;
         for time in 0..4 {
             process_frame(&layout, frame(time, Some(1.0), Some(-0.25)), &mut history);
         }
@@ -151,6 +152,7 @@ mod tests {
     fn preserves_warmup_and_a_slow_change() {
         let layout = layout();
         let mut history = SignalHistory::new(4);
+        history.wavelet_config.levels = 0;
         for (time, value) in (0..).zip([1.0, 20.0, 1.2, 1.3, 1.4, 1.5, 1.6]) {
             let phase = match time {
                 1 => Some(f64::INFINITY),

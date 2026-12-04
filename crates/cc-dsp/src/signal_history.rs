@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::{HampelConfig, SignalFrame};
+use crate::{HampelConfig, SignalFrame, WaveletConfig};
 
 /// A bounded queue of frame snapshots, ordered from oldest to newest.
 #[derive(Debug, Default)]
@@ -52,6 +52,8 @@ impl FrameBuffer {
 pub struct SignalHistory {
     /// Settings for the Hampel filter.
     pub hampel_config: HampelConfig,
+    /// Settings for the wavelet denoiser.
+    pub wavelet_config: WaveletConfig,
     /// Frames before processing.
     pub inputs: FrameBuffer,
     /// Frames after phase unwrapping across subcarriers.
@@ -71,6 +73,7 @@ impl SignalHistory {
     pub fn new(length: usize) -> Self {
         Self {
             hampel_config: HampelConfig::default(),
+            wavelet_config: WaveletConfig::default(),
             inputs: FrameBuffer::new(length),
             unwrapped_subcarriers: FrameBuffer::new(length),
             unwrapped_frames: FrameBuffer::new(length),
