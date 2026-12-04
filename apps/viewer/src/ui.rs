@@ -18,6 +18,7 @@ use cc_core::AlertKind;
 use crate::{
     alert_log::{AlertEntry, AlertLog},
     bridge::{BridgeStats, LatestOccupancy, LatestTracks},
+    dashboard_sink::AlertConfirmations,
     scene::{AP_RGB, PERSON_RGB, Room},
     telemetry::{InputRate, LATENCY_TARGET, within_target},
 };
@@ -165,13 +166,18 @@ fn map_labels(
 }
 
 /// The live alert feed, newest first, with an acknowledge button per alert.
+///
+/// Once the feed has been drawn, with the window open and not collapsed, the
+/// alerts that arrived since the last frame are confirmed as displayed to the
+/// dashboard sink.
 fn alert_panel(
     mut contexts: EguiContexts,
     mut log: ResMut<AlertLog>,
     mut unacknowledged_only: Local<bool>,
+    confirmations: Option<Res<AlertConfirmations>>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
-    egui::Window::new("Alerts")
+    let drawn = egui::Window::new("Alerts")
         .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
         .default_size([380.0, 420.0])
         .resizable(true)
@@ -213,7 +219,14 @@ fn alert_panel(
             if let Some(id) = acknowledge {
                 log.acknowledge(id);
             }
-        });
+        })
+        .and_then(|response| response.inner)
+        .is_some();
+    if drawn && let Some(confirmations) = confirmations {
+        for id in log.take_unconfirmed() {
+            confirmations.confirm(id);
+        }
+    }
     Ok(())
 }
 

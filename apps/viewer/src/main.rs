@@ -5,6 +5,7 @@
 
 mod alert_log;
 mod bridge;
+mod dashboard_sink;
 mod fake_source;
 mod scene;
 mod telemetry;

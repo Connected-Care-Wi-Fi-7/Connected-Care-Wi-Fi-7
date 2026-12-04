@@ -10,10 +10,13 @@ use std::time::{Duration, Instant};
 use std::{sync::Arc, thread};
 
 use bevy::prelude::*;
-use cc_core::{Alert, AlertKind, OccupancyFrame, OccupancyGrid, OccupancyState, Position, Track};
+use cc_core::{
+    Alert, AlertKind, AlertSink, OccupancyFrame, OccupancyGrid, OccupancyState, Position, Track,
+};
 use cc_mapping::{SpaceConfig, VoxelGrid, VoxelGridError};
 
 use crate::bridge::{self, PipelineOutput, PipelineSender, SendError};
+use crate::dashboard_sink::{DEFAULT_DISPLAY_TIMEOUT, DashboardSink};
 
 /// Output rate of the fake source in frames per second.
 pub const FRAME_RATE_HZ: u64 = 10;
@@ -48,13 +51,14 @@ impl FakeSourcePlugin {
 impl Plugin for FakeSourcePlugin {
     fn build(&self, app: &mut App) {
         let (tx, rx) = bridge::channel();
+        let (sink, confirmations) = DashboardSink::new(tx.clone(), DEFAULT_DISPLAY_TIMEOUT);
         let room = Arc::clone(&self.room);
         let spawned = thread::Builder::new()
             .name("fake-pipeline".into())
-            .spawn(move || run(&tx, &room));
+            .spawn(move || run(&tx, sink, &room));
         match spawned {
             Ok(_) => {
-                app.insert_resource(rx);
+                app.insert_resource(rx).insert_resource(confirmations);
             }
             // Without the receiver the bridge shows "disconnected" instead of crashing.
             Err(err) => error!("could not start fake pipeline thread: {err}"),
@@ -66,13 +70,22 @@ impl Plugin for FakeSourcePlugin {
 ///
 /// Each tick is sent at its scheduled time, `start + tick * period`, so session
 /// time and wall-clock time stay in step and the measured latency does not
-/// drift upwards as sleeps overrun.
-fn run(tx: &PipelineSender, room: &VoxelGrid) {
+/// drift upwards as sleeps overrun. Alerts go through the dashboard sink, as
+/// they will from `cc-pipeline`, so each one waits until the panel shows it.
+fn run(tx: &PipelineSender, mut sink: DashboardSink, room: &VoxelGrid) {
     let period_ns = 1_000_000_000 / FRAME_RATE_HZ;
     let start = Instant::now();
     tx.start_session(start);
     for tick in 0_u64.. {
         for output in frame_outputs(room, tick) {
+            if let PipelineOutput::Alert(alert) = &output {
+                // No retry here yet: `cc-pipeline` wraps the sink in
+                // `cc_alerts::RetryingSink` (#42).
+                if let Err(err) = sink.publish(alert) {
+                    warn!("alert {} not confirmed by the panel: {err}", alert.id);
+                }
+                continue;
+            }
             match tx.send(output) {
                 Ok(()) => {}
                 Err(SendError::Disconnected) => return,
