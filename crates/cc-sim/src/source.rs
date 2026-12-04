@@ -57,7 +57,7 @@ impl SimulatedSource {
             .receivers
             .iter()
             .map(|receiver| {
-                let signal = SyntheticSignal::new(seed)
+                let signal = SyntheticSignal::new(receiver_seed(seed, &receiver.id))
                     .with_link(
                         config.router,
                         receiver.position,
@@ -105,4 +105,12 @@ impl CsiSource for SimulatedSource {
             csi,
         }))
     }
+}
+
+// FNV-1a over UTF-8 gives a stable ID salt across runs and layout orderings.
+fn receiver_seed(run_seed: u64, id: &str) -> u64 {
+    let salt = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    run_seed ^ salt
 }

@@ -78,8 +78,8 @@ position = [3.0, 0.0, 1.0]
 
 Coordinates are finite metres from the designated floor corner, with x and y along the floor edges and z upwards. Add one receiver table per link, with a unique non-empty string ID. Both switches default to true. The single-source constructor uses the example geometry. Existing scenes use the v2 model when replayed.
 
-Each ID maps to an independently polled source sharing the scene and frame schedule. Enabled noise uses the v1 SplitMix64 sequence seeded by the run seed XOR the frame timestamp, adding samples in [-0.01, 0.01) to the real and imaginary components. Links share this noise sequence at matching timestamps. Disable noise for seed-independent geometric comparisons. Replay is bitwise reproducible within the same build.
+Each ID maps to an independently polled source sharing the scene and frame schedule. Enabled noise uses the v1 SplitMix64 sequence seeded by the run seed XOR the frame timestamp, adding samples in [-0.01, 0.01) to the real and imaginary components. Configured links first mix the run seed with a stable FNV-1a hash of the receiver ID. Each radio therefore has a repeatable receiver-specific noise sequence. Moving a radio or reordering the layout preserves its noise sequence. Renaming a receiver changes its noise seed. Disable noise for seed-independent geometric comparisons. Replay is bitwise reproducible within the same build.
 
 ## Model limits
 
-The attenuation and reflection weights are synthetic. Walls, furniture, antenna patterns, independent receiver noise, hardware calibration and physical clock synchronisation are outside the model. Equal path lengths can produce identical phases. Report results as simulator-verified.
+The attenuation and reflection weights are synthetic. Walls, furniture, antenna patterns, shared interference, hardware calibration and physical clock synchronisation are outside the model. Equal path lengths can produce identical phases. Report results as simulator-verified.
