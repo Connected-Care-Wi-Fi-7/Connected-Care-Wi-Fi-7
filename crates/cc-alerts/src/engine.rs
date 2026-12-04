@@ -17,8 +17,8 @@ pub struct DeliveryFailure {
 /// alert they raise to one [`AlertSink`].
 ///
 /// A sink error never stops the engine or loses the alert silently: each
-/// failure is returned to the caller with its alert. Retrying is left to the
-/// caller (#42).
+/// failure is returned to the caller with its alert. To retry failed
+/// deliveries, give the engine a [`crate::RetryingSink`] around the sink.
 #[derive(Debug)]
 pub struct AlertEngine<S> {
     rules: AlertRules,
