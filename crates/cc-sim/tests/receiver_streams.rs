@@ -85,3 +85,29 @@ fn configured_noise_controls_seed_dependence_with_either_attenuation_setting() {
         assert_ne!(frames(0, true), frames(42, true));
     }
 }
+
+#[test]
+fn receiver_id_changes_only_the_noise_for_fixed_geometry() {
+    let capture = |id: &str, noise: bool| {
+        let text = format!(
+            "router=[0,0,1]\nnoise_enabled={noise}\n[[receivers]]\nid='{id}'\nposition=[3,4,1]"
+        );
+        let layout = RadioLayout::from_toml(&text).unwrap();
+        let scene = Scene::from_toml("duration_ms=1\noccupants=[]").unwrap();
+        let mut sources = SimulatedSource::from_layout(scene, 1, 42, &layout).unwrap();
+        let source = sources.get_mut(id).unwrap();
+        let CsiPoll::Frame(frame) = source.poll_frame().unwrap() else {
+            panic!("missing first frame")
+        };
+        let layout = &source.session().layout;
+        (0..layout.subcarrier_indices.len())
+            .map(|i| {
+                let sample = frame.csi.get(layout, 0, 0, i).unwrap().as_ref().unwrap();
+                (sample.real.to_bits(), sample.imaginary.to_bits())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(capture("desk", false), capture("door", false));
+    assert_ne!(capture("desk", true), capture("door", true));
+    assert_eq!(capture("desk", true), capture("desk", true));
+}
