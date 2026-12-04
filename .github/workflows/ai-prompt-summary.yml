@@ -1,0 +1,47 @@
+name: AI prompt summary
+
+# Writes a collapsible list of the AI prompts a PR added to ai-logs/ into the
+# PR body, between the ai-prompts markers. See docs/PROMPT_LOGGING.md.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ai-prompt-summary-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  summary:
+    # A fork's token is read-only, so it could not edit the body.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Build cc-prompt-log
+        run: cargo build --locked -p cc-prompt-log
+
+      - name: Update the PR body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh pr view "$PR" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          target/debug/cc-prompt-log pr-summary "$BASE" "$HEAD" "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/new.md"
+          if cmp -s "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/new.md"; then
+            echo "Summary unchanged."
+          else
+            gh pr edit "$PR" --body-file "$RUNNER_TEMP/new.md"
+          fi

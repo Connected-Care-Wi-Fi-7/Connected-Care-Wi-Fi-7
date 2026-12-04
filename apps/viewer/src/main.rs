@@ -8,23 +8,39 @@ mod fake_source;
 mod scene;
 mod ui;
 
-use bevy::prelude::*;
+use std::{env, path::PathBuf};
 
-fn main() {
+use anyhow::{Context, Result};
+
+use bevy::prelude::{App, DefaultPlugins, PluginGroup, Window, WindowPlugin};
+use cc_mapping::SpaceConfig;
+
+fn main() -> Result<()> {
+    let path = env::args_os()
+        .nth(1)
+        .map_or_else(|| PathBuf::from("config/space.example.toml"), PathBuf::from);
+    let space = SpaceConfig::load(&path)
+        .with_context(|| format!("could not load space config {}", path.display()))?;
+
+    let fake_source =
+        fake_source::FakeSourcePlugin::new(&space).context("could not build demo grid")?;
+
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Connected Care".into(),
                 name: Some("Connected Care".into()),
-                ..default()
+                resolution: (1120, 740).into(),
+                ..Default::default()
             }),
-            ..default()
+            ..Default::default()
         }))
         .add_plugins((
             bridge::BridgePlugin,
-            fake_source::FakeSourcePlugin,
-            scene::ScenePlugin,
+            fake_source,
+            scene::ScenePlugin::new(space),
             ui::UiPlugin,
         ))
         .run();
+    Ok(())
 }

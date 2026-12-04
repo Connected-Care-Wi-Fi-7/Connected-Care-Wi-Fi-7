@@ -2246,6 +2246,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cc-prompt-log"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cc-sim"
 version = "0.1.0"
 dependencies = [
@@ -2259,9 +2269,11 @@ dependencies = [
 name = "cc-viewer"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bevy",
  "bevy_egui",
  "cc-core",
+ "cc-mapping",
 ]
 
 [[package]]

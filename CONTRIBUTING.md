@@ -147,6 +147,10 @@ AI tools may be used. The person who submits the work is its author and is respo
 - Every issue and pull request that an AI tool drafted, in whole or in part, must end with a short, plain one-line disclosure, for example "This was drafted by Claude and reviewed by me before being submitted."
 - This does not replace any declaration the module requires for assessed work. Follow the module's own rules on declaring AI use.
 
+### Prompt logging
+
+Every member logs their AI prompts to their own file in `ai-logs/`, and each pull request lists the prompts it added. Set it up once per clone with `cargo install --locked --path crates/cc-prompt-log` and `cc-prompt-log install`. Commit your log in its own `chore(ai-logs): update prompt log (#<issue>)` commit, after checking it for personal data. See `docs/PROMPT_LOGGING.md`.
+
 ## Labels
 
 Every issue carries one label from each of these groups. A workflow (`.github/workflows/issue-triage.yml`) applies them from the issue form answers when the issue is opened. Labels you set by hand are never overwritten.

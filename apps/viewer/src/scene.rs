@@ -1,24 +1,319 @@
-//! 3D scene: camera and lighting. The room view (#27) builds on this plugin.
+//! Top-down floor plan with access points and a person marker.
 
-use bevy::prelude::*;
+use bevy::{camera::ScalingMode, core_pipeline::tonemapping::Tonemapping, prelude::*};
+use cc_mapping::SpaceConfig;
 
-/// Spawns the camera and light that every 3D view shares.
-pub struct ScenePlugin;
+use crate::bridge::{BridgeStats, LatestOccupancy};
 
-impl Plugin for ScenePlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup);
+pub(crate) const AP_RGB: [u8; 3] = [161, 203, 180];
+pub(crate) const PERSON_RGB: [u8; 3] = [255, 157, 125];
+const ROOM_RGB: [u8; 3] = [41, 45, 40];
+
+/// Draws the configured space and its latest person position.
+pub struct ScenePlugin {
+    room: Room,
+}
+
+/// The configured room footprint in viewer coordinates.
+#[derive(Clone, Resource)]
+pub(crate) struct Room {
+    origin: [f64; 3],
+    footprint: Vec2,
+    voxel_size: f64,
+    access_points: Vec<Vec3>,
+}
+
+#[derive(Component)]
+struct PersonMarker;
+
+impl ScenePlugin {
+    /// Prepares the room geometry in Bevy coordinates.
+    pub fn new(space: SpaceConfig) -> Self {
+        Self {
+            room: Room {
+                origin: space.origin,
+                footprint: Vec2::new(space.width as f32, space.depth as f32),
+                voxel_size: space.voxel_size,
+                access_points: space
+                    .access_points
+                    .iter()
+                    .map(|&[x, y, _]| floor_position(x, y, space.origin))
+                    .collect(),
+            },
+        }
     }
 }
 
-fn setup(mut commands: Commands) {
-    // Looks down at the centre of a 4 m x 3 m room from one corner.
+impl Plugin for ScenePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(ClearColor(Color::srgb_u8(27, 30, 27)))
+            .insert_resource(self.room.clone())
+            .add_systems(Startup, setup)
+            .add_systems(Update, (draw_room, update_person_marker));
+    }
+}
+
+impl Room {
+    /// Room width and depth in metres.
+    pub(crate) fn footprint(&self) -> Vec2 {
+        self.footprint
+    }
+
+    /// Access points projected onto the floor plane, in configuration order.
+    pub(crate) fn access_points(&self) -> &[Vec3] {
+        &self.access_points
+    }
+
+    /// Maps a project position in metres to the floor plane.
+    pub(crate) fn floor_position(&self, x: f64, y: f64) -> Vec3 {
+        floor_position(x, y, self.origin)
+    }
+
+    fn person_marker_radius(&self) -> f32 {
+        self.footprint.max_element() * 0.023
+    }
+
+    fn centre(&self) -> Vec3 {
+        Vec3::new(self.footprint.x * 0.5, 0.0, -self.footprint.y * 0.5)
+    }
+}
+
+// Project +x is screen right and project +y is screen up.
+fn floor_position(x: f64, y: f64, [ox, oy, _]: [f64; 3]) -> Vec3 {
+    Vec3::new((x - ox) as f32, 0.0, (oy - y) as f32)
+}
+
+fn setup(
+    mut commands: Commands,
+    room: Res<Room>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let centre = room.centre();
+    let [width, depth] = room.footprint.to_array();
+    let size = room.footprint.max_element();
     commands.spawn((
         Camera3d::default(),
-        Transform::from_xyz(-3.0, 6.0, 7.0).looking_at(Vec3::new(2.0, 0.0, 1.5), Vec3::Y),
+        Tonemapping::Linear,
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::AutoMin {
+                min_width: width + size * 0.42,
+                min_height: depth + size * 0.50,
+            },
+            far: size * 4.0,
+            ..OrthographicProjection::default_3d()
+        }),
+        Transform::from_translation(centre.with_y(size * 2.0)).looking_at(centre, Vec3::NEG_Z),
     ));
+
+    let thickness = size * 0.018;
     commands.spawn((
-        DirectionalLight::default(),
-        Transform::from_xyz(4.0, 8.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Mesh3d(meshes.add(Cuboid::new(width, thickness, depth))),
+        MeshMaterial3d(materials.add(flat_material(Color::srgb_u8(
+            ROOM_RGB[0],
+            ROOM_RGB[1],
+            ROOM_RGB[2],
+        )))),
+        Transform::from_translation(centre.with_y(-thickness * 0.5)),
     ));
+
+    let radius = room.person_marker_radius();
+    let [red, green, blue] = PERSON_RGB;
+    let person = materials.add(flat_material(Color::srgb_u8(red, green, blue)));
+    commands.spawn((
+        PersonMarker,
+        Mesh3d(meshes.add(Cylinder::new(radius, radius * 0.2))),
+        MeshMaterial3d(person),
+        Transform::default(),
+        Visibility::Hidden,
+    ));
+
+    if !room.access_points.is_empty() {
+        let marker = meshes.add(Cuboid::from_size(Vec3::new(1.0, 0.16, 1.0) * size * 0.028));
+        let [red, green, blue] = AP_RGB;
+        let material = materials.add(flat_material(Color::srgb_u8(red, green, blue)));
+        for &position in &room.access_points {
+            commands.spawn((
+                Mesh3d(marker.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(position.with_y(size * 0.006))
+                    .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4)),
+            ));
+        }
+    }
+}
+
+fn flat_material(color: Color) -> StandardMaterial {
+    StandardMaterial {
+        base_color: color,
+        unlit: true,
+        ..default()
+    }
+}
+
+fn draw_room(room: Res<Room>, mut gizmos: Gizmos) {
+    let [width, depth] = room.footprint.to_array();
+    let size = width.max(depth);
+    let floor = size * 0.00015;
+    let edge = Color::srgb_u8(148, 165, 149);
+    let corners = [
+        Vec3::new(0.0, floor, 0.0),
+        Vec3::new(width, floor, 0.0),
+        Vec3::new(width, floor, -depth),
+        Vec3::new(0.0, floor, -depth),
+    ];
+    gizmos.linestrip(corners.into_iter().chain([corners[0]]), edge);
+
+    let grid = Color::srgba(0.65, 0.72, 0.65, 0.24);
+    for x in grid_lines(width, room.voxel_size) {
+        gizmos.line(Vec3::new(x, floor, 0.0), Vec3::new(x, floor, -depth), grid);
+    }
+    for y in grid_lines(depth, room.voxel_size) {
+        gizmos.line(Vec3::new(0.0, floor, -y), Vec3::new(width, floor, -y), grid);
+    }
+}
+
+fn grid_lines(extent: f32, voxel_size: f64) -> impl Iterator<Item = f32> {
+    let cells = (f64::from(extent) / voxel_size).ceil() as usize;
+    // Thin dense grids without moving any line off a voxel boundary.
+    let stride = cells.div_ceil(80).max(1);
+    (stride..cells)
+        .step_by(stride)
+        .map(move |index| (index as f64 * voxel_size) as f32)
+        .filter(move |&position| position < extent)
+}
+
+fn update_person_marker(
+    room: Res<Room>,
+    occupancy: Res<LatestOccupancy>,
+    stats: Res<BridgeStats>,
+    marker: Single<(&mut Transform, &mut Visibility), With<PersonMarker>>,
+) {
+    let (mut transform, mut visibility) = marker.into_inner();
+    if !stats.connected {
+        *visibility = Visibility::Hidden;
+        return;
+    }
+
+    let Some(person) = occupancy
+        .0
+        .as_ref()
+        .and_then(|frame| frame.centroids.first())
+        .filter(|person| person.x.is_finite() && person.y.is_finite())
+    else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+
+    transform.translation = room
+        .floor_position(person.x, person.y)
+        .with_y(room.person_marker_radius());
+    *visibility = Visibility::Visible;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floor_plan_projects_a_ceiling_ap_to_its_horizontal_position() {
+        let space = SpaceConfig::from_toml(
+            r#"
+origin = [10.0, -3.0, 4.0]
+width = 5.0
+depth = 4.0
+height = 2.5
+voxel_size = 0.5
+access_points = [[11.0, 1.0, 6.5]]
+"#,
+        )
+        .unwrap();
+        let room = ScenePlugin::new(space).room;
+
+        assert_eq!(room.footprint, Vec2::new(5.0, 4.0));
+        assert_eq!(room.centre(), Vec3::new(2.5, 0.0, -2.0));
+        assert_eq!(room.access_points, [Vec3::new(1.0, 0.0, -4.0)]);
+    }
+
+    #[test]
+    fn grid_lines_follow_voxel_boundaries_inside_the_room() {
+        assert_eq!(grid_lines(1.25, 0.5).collect::<Vec<_>>(), [0.5, 1.0]);
+        assert_eq!(grid_lines(1.0, 0.5).collect::<Vec<_>>(), [0.5]);
+        assert_eq!(grid_lines(100.0, 0.5).next(), Some(1.5));
+        assert!(grid_lines(100.0, 0.5).count() <= 80);
+    }
+
+    #[test]
+    fn person_marker_follows_centroids_and_hides_for_empty_frames() {
+        use crate::{bridge::PipelineOutput, fake_source::frame_outputs};
+        use cc_mapping::VoxelGrid;
+
+        let space =
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+        let demo_grid = VoxelGrid::new(&space).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Room {
+            origin: [1.0, 0.0, 4.0],
+            footprint: Vec2::new(5.0, 4.0),
+            voxel_size: 0.5,
+            access_points: Vec::new(),
+        })
+        .init_resource::<LatestOccupancy>()
+        .insert_resource(BridgeStats {
+            connected: true,
+            ..default()
+        })
+        .add_systems(Update, update_person_marker);
+
+        let marker = app
+            .world_mut()
+            .spawn((PersonMarker, Transform::default(), Visibility::Hidden))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(marker),
+            Some(&Visibility::Hidden)
+        );
+
+        for tick in [0, 10] {
+            let Some(PipelineOutput::Occupancy(frame)) =
+                frame_outputs(&demo_grid, tick).into_iter().next()
+            else {
+                panic!("expected an occupancy frame");
+            };
+            let person = &frame.centroids[0];
+            let expected = Vec3::new((person.x - 1.0) as f32, 5.0 * 0.023, -person.y as f32);
+            app.world_mut().resource_mut::<LatestOccupancy>().0 = Some(frame);
+            app.update();
+            assert_eq!(
+                app.world().get::<Visibility>(marker),
+                Some(&Visibility::Visible)
+            );
+            assert_eq!(
+                app.world().get::<Transform>(marker).unwrap().translation,
+                expected
+            );
+        }
+
+        app.world_mut().resource_mut::<BridgeStats>().connected = false;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(marker),
+            Some(&Visibility::Hidden)
+        );
+
+        app.world_mut().resource_mut::<BridgeStats>().connected = true;
+        app.world_mut()
+            .resource_mut::<LatestOccupancy>()
+            .0
+            .as_mut()
+            .unwrap()
+            .centroids
+            .clear();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(marker),
+            Some(&Visibility::Hidden)
+        );
+    }
 }
