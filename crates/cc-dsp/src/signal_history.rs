@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::SignalFrame;
+use crate::{HampelConfig, SignalFrame};
 
 /// A bounded queue of frame snapshots, ordered from oldest to newest.
 #[derive(Debug, Default)]
@@ -50,6 +50,8 @@ impl FrameBuffer {
 /// Independent frame histories for input and each DSP stage.
 #[derive(Debug, Default)]
 pub struct SignalHistory {
+    /// Settings for the Hampel filter.
+    pub hampel_config: HampelConfig,
     /// Frames before processing.
     pub inputs: FrameBuffer,
     /// Frames after phase unwrapping across subcarriers.
@@ -68,6 +70,7 @@ impl SignalHistory {
     /// Creates empty histories with the same capacity for each stage.
     pub fn new(length: usize) -> Self {
         Self {
+            hampel_config: HampelConfig::default(),
             inputs: FrameBuffer::new(length),
             unwrapped_subcarriers: FrameBuffer::new(length),
             unwrapped_frames: FrameBuffer::new(length),
