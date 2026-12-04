@@ -32,11 +32,25 @@ pub struct AlertLog {
     entries: VecDeque<AlertEntry>,
     unacknowledged: usize,
     worst_latency: Option<Duration>,
+    /// IDs that arrived since the alert panel last confirmed what it drew.
+    unconfirmed: Vec<u64>,
 }
 
 impl AlertLog {
     /// Adds a new, unacknowledged alert at the front of the log.
+    ///
+    /// An alert whose ID is already in the log is not added again: a sink
+    /// that retries after a missed confirmation resends the same alert. Either
+    /// way the ID waits for the panel to confirm it.
     pub fn push(&mut self, alert: Alert, latency: Option<Duration>) {
+        self.unconfirmed.push(alert.id);
+        // A collapsed panel confirms nothing; keep this as bounded as the log.
+        if self.unconfirmed.len() > MAX_ALERTS {
+            self.unconfirmed.remove(0);
+        }
+        if self.entries.iter().any(|e| e.alert.id == alert.id) {
+            return;
+        }
         self.worst_latency = self.worst_latency.max(latency);
         self.entries.push_front(AlertEntry {
             alert,
@@ -77,6 +91,12 @@ impl AlertLog {
     /// Number of alerts not yet acknowledged.
     pub fn unacknowledged(&self) -> usize {
         self.unacknowledged
+    }
+
+    /// Takes the IDs that arrived since the last call, so the alert panel can
+    /// confirm them once it has drawn them.
+    pub fn take_unconfirmed(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.unconfirmed)
     }
 
     /// The highest alert latency seen this session, if any was measured.
@@ -180,5 +200,17 @@ mod tests {
         log.push(alert(2), None);
         log.push(alert(3), Some(Duration::from_millis(12)));
         assert_eq!(log.worst_latency(), Some(Duration::from_millis(40)));
+    }
+
+    #[test]
+    fn a_resent_alert_is_not_added_twice_but_is_confirmed_again() {
+        let mut log = AlertLog::default();
+        log.push(alert(1), None);
+        assert_eq!(log.take_unconfirmed(), vec![1]);
+        log.push(alert(1), None);
+        assert_eq!(ids(&log), vec![1]);
+        assert_eq!(log.unacknowledged(), 1);
+        assert_eq!(log.take_unconfirmed(), vec![1]);
+        assert!(log.take_unconfirmed().is_empty());
     }
 }
