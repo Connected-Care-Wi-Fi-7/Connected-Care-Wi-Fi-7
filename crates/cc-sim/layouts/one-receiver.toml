@@ -1,0 +1,7 @@
+router = [0.0, 0.0, 1.0]
+noise_enabled = true
+distance_attenuation_enabled = true
+
+[[receivers]]
+id = "rx1"
+position = [3.0, 0.0, 1.0]
