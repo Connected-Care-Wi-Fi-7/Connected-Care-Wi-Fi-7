@@ -91,7 +91,7 @@ impl SyntheticSignal {
     /// For a fixed scene and seed, each sample depends only on its timestamp.
     ///
     /// # Errors
-    /// Returns an error if the timestamp exceeds the scene duration or if the
+    /// Returns an error if the timestamp exceeds the scene duration, a path length overflows, or the
     /// generated tensor does not match the session layout.
     pub fn coefficients_at(
         &self,
@@ -222,5 +222,16 @@ mod path_tests {
                 assert!((c.imaginary - d.imaginary - reflected_weight * rs).abs() < 1e-12);
             }
         }
+    }
+
+    #[test]
+    fn unrepresentable_radio_separation_returns_path_overflow() {
+        let scene = Scene::from_toml("duration_ms=1\noccupants=[]").unwrap();
+        let model =
+            SyntheticSignal::new(0).with_link([-f64::MAX, 0., 1.], [f64::MAX, 0., 1.], true);
+        assert!(matches!(
+            model.coefficients_at(&scene, 0),
+            Err(SignalError::PathOverflow)
+        ));
     }
 }
