@@ -1,12 +1,11 @@
-use cc_core::CsiLayout;
-
-use crate::SignalFrame;
+use crate::{SignalFrame, SignalSession};
 
 /// Subtracts a least-squares line from the unwrapped phase of each TX/RX link.
 ///
 /// Uses actual subcarrier indices and finite phases. Links with fewer than two
 /// usable tones keep their original phases.
-pub fn remove_linear_offset(layout: &CsiLayout, frame: &mut SignalFrame) {
+pub fn remove_linear_offset(frame: &mut SignalFrame, session: &SignalSession) {
+    let layout = &session.layout;
     let tones = &layout.subcarrier_indices;
     if tones.len() < 2 {
         return;
@@ -78,6 +77,7 @@ fn subtract_fitted_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cc_core::CsiLayout;
 
     fn layout(rx_count: usize, subcarrier_indices: Vec<i32>) -> CsiLayout {
         CsiLayout {
@@ -109,7 +109,8 @@ mod tests {
             Some(-13.0),
         ]);
 
-        remove_linear_offset(&layout, &mut frame);
+        let session = SignalSession::new(&layout, 0);
+        remove_linear_offset(&mut frame, &session);
 
         assert_eq!(frame.phases[2], None);
         let expected = [2.0, -3.0, 1.0, 0.0, 0.0, 0.0, 0.0];
@@ -134,7 +135,8 @@ mod tests {
             Some(f64::INFINITY),
         ]);
 
-        remove_linear_offset(&layout, &mut frame);
+        let session = SignalSession::new(&layout, 0);
+        remove_linear_offset(&mut frame, &session);
 
         assert_eq!(frame.phases[0], Some(0.0));
         assert!(frame.phases[1].unwrap().is_nan());

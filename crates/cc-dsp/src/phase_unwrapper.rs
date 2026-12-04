@@ -1,8 +1,6 @@
 use std::f64::consts::{PI, TAU};
 
-use cc_core::CsiLayout;
-
-use crate::{SignalFrame, SignalHistory};
+use crate::{SignalFrame, SignalSession};
 
 /// Unwraps the frame's phases in place, independently for each TX/RX link.
 ///
@@ -10,7 +8,8 @@ use crate::{SignalFrame, SignalHistory};
 /// change between consecutive finite measurements must be less than π radians,
 /// including across missing tones or gaps in tone indices. Missing and
 /// non-finite values are skipped. Jumps of exactly ±π receive no correction.
-pub fn unwrap_over_subcarriers(layout: &CsiLayout, frame: &mut SignalFrame) {
+pub fn unwrap_over_subcarriers(frame: &mut SignalFrame, session: &SignalSession) {
+    let layout = &session.layout;
     let tone_count = layout.subcarrier_indices.len();
     if tone_count == 0 {
         return;
@@ -41,11 +40,12 @@ pub fn unwrap_over_subcarriers(layout: &CsiLayout, frame: &mut SignalFrame) {
 /// first shared finite tone. Its true change must be less than π radians.
 /// The latest temporal snapshot supplies the turns accumulated so far.
 /// Links with no shared tone keep their current phases.
-pub fn unwrap_over_frames(layout: &CsiLayout, frame: &mut SignalFrame, history: &SignalHistory) {
-    let Some(previous_subcarriers) = history.unwrapped_subcarriers.read_back() else {
+pub fn unwrap_over_frames(frame: &mut SignalFrame, session: &SignalSession) {
+    let layout = &session.layout;
+    let Some(previous_subcarriers) = session.unwrapped_subcarriers.read_back() else {
         return;
     };
-    let Some(previous_temporal) = history.unwrapped_frames.read_back() else {
+    let Some(previous_temporal) = session.unwrapped_frames.read_back() else {
         return;
     };
 
@@ -98,7 +98,7 @@ pub fn unwrap_over_frames(layout: &CsiLayout, frame: &mut SignalFrame, history: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process_frame;
+    use cc_core::CsiLayout;
 
     fn temporal_frame(captured_at_ns: u64, phases: &[Option<f64>]) -> SignalFrame {
         SignalFrame {
@@ -112,6 +112,14 @@ mod tests {
         phase.sin().atan2(phase.cos())
     }
 
+    fn advance_temporal_stage(input: SignalFrame, session: &mut SignalSession) -> SignalFrame {
+        let mut output = input.clone();
+        unwrap_over_frames(&mut output, session);
+        session.unwrapped_subcarriers.push_snapshot(input);
+        session.unwrapped_frames.push_copy(&output);
+        output
+    }
+
     #[test]
     fn aligns_links_across_frames_through_multiple_turns_in_both_directions() {
         let layout = CsiLayout {
@@ -119,16 +127,13 @@ mod tests {
             rx_count: 2,
             subcarrier_indices: vec![-3, 2],
         };
-        let mut history = SignalHistory::new(&layout, 1);
+        let mut session = SignalSession::new(&layout, 1);
         for (captured_at_ns, phase) in (0..).zip([2.8_f64, 3.5, 5.9, 8.2, 10.4]) {
             let expected = [phase, phase + 0.2, -phase, -phase - 0.2];
-            let wrapped = expected.map(|phase| Some(wrapped_phase(phase)));
-            process_frame(
-                &layout,
-                temporal_frame(captured_at_ns, &wrapped),
-                &mut history,
-            );
-            let frame = history.unwrapped_frames.read_back().unwrap();
+            let lead = wrapped_phase(phase);
+            let input = [lead, lead + 0.2, -lead, -lead - 0.2].map(Some);
+            let frame =
+                advance_temporal_stage(temporal_frame(captured_at_ns, &input), &mut session);
 
             frame.validate_for(&layout).unwrap();
             assert_eq!(frame.captured_at_ns, captured_at_ns);
@@ -146,21 +151,19 @@ mod tests {
             rx_count: 2,
             subcarrier_indices: vec![-3, 2],
         };
-        let mut history = SignalHistory::new(&layout, 1);
+        let mut session = SignalSession::new(&layout, 1);
         let first = temporal_frame(0, &[Some(3.0), None, None, Some(3.0)]);
         let second = temporal_frame(1, &[None, Some(-3.0), Some(f64::NAN), Some(-3.0)]);
         let third = temporal_frame(2, &[None, Some(3.0), None, Some(-2.8)]);
 
-        process_frame(&layout, first, &mut history);
-        process_frame(&layout, second, &mut history);
-        let second = history.unwrapped_frames.read_back().unwrap();
+        advance_temporal_stage(first, &mut session);
+        let second = advance_temporal_stage(second, &mut session);
 
         assert_eq!(second.phases[..2], [None, Some(-3.0)]);
         assert!(second.phases[2].unwrap().is_nan());
         assert_eq!(second.phases[3], Some(TAU - 3.0));
 
-        process_frame(&layout, third, &mut history);
-        let third = history.unwrapped_frames.read_back().unwrap();
+        let third = advance_temporal_stage(third, &mut session);
         assert_eq!(third.phases, [None, Some(3.0 - TAU), None, Some(TAU - 2.8)]);
     }
 
@@ -171,18 +174,18 @@ mod tests {
             rx_count: 1,
             subcarrier_indices: vec![-3, -2, 2],
         };
-        let mut history = SignalHistory::new(&layout, 1);
-        history
+        let mut session = SignalSession::new(&layout, 1);
+        session
             .unwrapped_subcarriers
             .push_copy(&temporal_frame(0, &[Some(3.0), Some(PI), Some(3.0)]));
-        history.unwrapped_frames.push_copy(&temporal_frame(
+        session.unwrapped_frames.push_copy(&temporal_frame(
             0,
             &[Some(f64::INFINITY), Some(PI), Some(3.0)],
         ));
         let phases = [Some(-3.0), Some(0.0), Some(-3.0)];
         let mut current = temporal_frame(1, &phases);
 
-        unwrap_over_frames(&layout, &mut current, &history);
+        unwrap_over_frames(&mut current, &session);
 
         assert_eq!(current.phases, phases);
     }
@@ -207,7 +210,8 @@ mod tests {
         let mut signal = temporal_frame(120, &wrapped);
         let amplitudes = signal.amplitudes.clone();
 
-        unwrap_over_subcarriers(&layout, &mut signal);
+        let session = SignalSession::new(&layout, 0);
+        unwrap_over_subcarriers(&mut signal, &session);
 
         signal.validate_for(&layout).unwrap();
         assert_eq!(signal.captured_at_ns, 120);
@@ -240,7 +244,8 @@ mod tests {
             ],
         };
 
-        unwrap_over_subcarriers(&layout, &mut signal);
+        let session = SignalSession::new(&layout, 0);
+        unwrap_over_subcarriers(&mut signal, &session);
 
         assert_eq!(
             signal.phases[..4],

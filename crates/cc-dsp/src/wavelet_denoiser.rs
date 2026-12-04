@@ -1,8 +1,6 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use cc_core::CsiLayout;
-
-use crate::{SignalFrame, SignalHistory};
+use crate::{SignalFrame, SignalSession};
 
 /// Settings for Haar wavelet denoising.
 #[derive(Clone, Debug)]
@@ -30,8 +28,8 @@ impl Default for WaveletConfig {
 /// Soft-thresholds Haar detail coefficients and reconstructs the current sample.
 /// Denoising starts when the window is full.
 /// Non-positive and non-finite threshold means no denoising.
-pub fn wavelet_denoise(layout: &CsiLayout, frame: &mut SignalFrame, history: &SignalHistory) {
-    let config = &history.wavelet_config;
+pub fn wavelet_denoise(frame: &mut SignalFrame, session: &SignalSession) {
+    let config = &session.wavelet_config;
 
     // window_size must fit in usize
     let Some(window_size) = 1_usize.checked_shl(config.levels) else {
@@ -39,12 +37,13 @@ pub fn wavelet_denoise(layout: &CsiLayout, frame: &mut SignalFrame, history: &Si
     };
 
     let previous_count = window_size - 1;
-    let previous = history.hampel_filtered.read_frames();
+    let previous = session.hampel_filtered.read_frames();
     if previous_count == 0 || previous.len() < previous_count {
         return;
     }
 
     // samples is a reusable buffer for storing averages
+    let layout = &session.layout;
     let sample_count = layout.tx_count * layout.rx_count * layout.subcarrier_indices.len();
     let mut samples = Vec::with_capacity(window_size);
 
@@ -141,7 +140,7 @@ fn reduce_haar_level(samples: &mut Vec<f64>, threshold: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process_frame;
+    use cc_core::CsiLayout;
 
     fn layout() -> CsiLayout {
         CsiLayout {
@@ -162,37 +161,37 @@ mod tests {
     #[test]
     fn configures_levels_and_separate_thresholds() {
         let layout = layout();
-        let mut history = SignalHistory::new(&layout, 3);
+        let mut session = SignalSession::new(&layout, 3);
         for (time, value) in (0..).zip([1.0, 3.0, 5.0]) {
-            history
+            session
                 .hampel_filtered
                 .push_copy(&frame(time, Some(value), Some(value)));
         }
 
         for (levels, expected_shrinkage) in [(1, FRAC_1_SQRT_2), (2, FRAC_1_SQRT_2 + 0.5)] {
-            history.wavelet_config = WaveletConfig {
+            session.wavelet_config = WaveletConfig {
                 levels,
                 amplitude_threshold: 1.0,
                 phase_threshold: 0.5,
             };
             let mut current = frame(3, Some(7.0), Some(7.0));
-            wavelet_denoise(&layout, &mut current, &history);
+            wavelet_denoise(&mut current, &session);
             assert!((current.amplitudes[0].unwrap() - (7.0 - expected_shrinkage)).abs() < 1e-12);
             assert!((current.phases[0].unwrap() - (7.0 - 0.5 * expected_shrinkage)).abs() < 1e-12);
         }
 
-        history.wavelet_config.amplitude_threshold = 0.0;
+        session.wavelet_config.amplitude_threshold = 0.0;
         let mut current = frame(3, Some(7.0), None);
-        wavelet_denoise(&layout, &mut current, &history);
+        wavelet_denoise(&mut current, &session);
         assert_eq!(current.amplitudes, [Some(7.0)]);
     }
 
     #[test]
     fn pads_the_odd_suffix_after_a_gap_and_preserves_missing_current_samples() {
         let layout = layout();
-        let mut history = SignalHistory::new(&layout, 7);
-        history.wavelet_config.levels = 3;
-        history.wavelet_config.amplitude_threshold = 100.0;
+        let mut session = SignalSession::new(&layout, 7);
+        session.wavelet_config.levels = 3;
+        session.wavelet_config.amplitude_threshold = 100.0;
         let history_values = [
             Some(400.0),
             Some(300.0),
@@ -203,13 +202,13 @@ mod tests {
             Some(5.0),
         ];
         for (time, value) in (0..).zip(history_values) {
-            history
+            session
                 .hampel_filtered
                 .push_copy(&frame(time, value, Some(1.0)));
         }
 
         let mut current = frame(7, Some(7.0), None);
-        wavelet_denoise(&layout, &mut current, &history);
+        wavelet_denoise(&mut current, &session);
 
         assert!((current.amplitudes[0].unwrap() - 5.5).abs() < 1e-12);
         assert_eq!(current.phases, [None]);
@@ -218,8 +217,7 @@ mod tests {
     #[test]
     fn improves_snr_by_at_least_three_db_without_delaying_frames() {
         let layout = layout();
-        let mut history = SignalHistory::new(&layout, 3);
-        history.hampel_config.window_size = 0;
+        let mut session = SignalSession::new(&layout, 3);
         let mut input_noise_power = 0.0;
         let mut output_noise_power = 0.0;
         let clean_amplitude = 1.0;
@@ -228,19 +226,15 @@ mod tests {
             let time = index * index * 1_000;
             let noise: f64 = if index.is_multiple_of(2) { 0.1 } else { -0.1 };
             let noisy_amplitude = clean_amplitude + noise;
-            process_frame(
-                &layout,
-                frame(time, Some(noisy_amplitude), None),
-                &mut history,
-            );
-            let denoised = history.wavelet_denoised.read_back().unwrap();
+            let input = frame(time, Some(noisy_amplitude), None);
+            let mut denoised = input.clone();
+            wavelet_denoise(&mut denoised, &session);
+            session.hampel_filtered.push_snapshot(input);
             denoised.validate_for(&layout).unwrap();
             assert_eq!(denoised.captured_at_ns, time);
             if index < 3 {
                 assert_eq!(denoised.amplitudes, [Some(noisy_amplitude)]);
             }
-            let hampel = history.hampel_filtered.read_back().unwrap();
-            assert_eq!(hampel.amplitudes, [Some(noisy_amplitude)]);
             let remaining_noise = denoised.amplitudes[0].unwrap() - clean_amplitude;
             input_noise_power += noise.powi(2);
             output_noise_power += remaining_noise.powi(2);

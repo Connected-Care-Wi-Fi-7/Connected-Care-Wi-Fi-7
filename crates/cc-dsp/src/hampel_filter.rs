@@ -1,8 +1,6 @@
 use std::cmp::min;
 
-use cc_core::CsiLayout;
-
-use crate::{SignalFrame, SignalHistory};
+use crate::{SignalFrame, SignalSession};
 
 const MAD_SCALE: f64 = 1.4826;
 
@@ -26,9 +24,9 @@ impl Default for HampelConfig {
 
 /// Filters amplitude and phase independently, in place, for each tone and link.
 /// Skips non-finite and missing samples.
-pub fn hampel_filter(layout: &CsiLayout, frame: &mut SignalFrame, history: &SignalHistory) {
-    let config = &history.hampel_config;
-    let previous = history.phase_residuals.read_frames();
+pub fn hampel_filter(frame: &mut SignalFrame, session: &SignalSession) {
+    let config = &session.hampel_config;
+    let previous = session.phase_residuals.read_frames();
 
     // cap history at window_size - 1 because the current sample is part of the window
     let tone_history_length = min(previous.len(), config.window_size.saturating_sub(1));
@@ -37,6 +35,7 @@ pub fn hampel_filter(layout: &CsiLayout, frame: &mut SignalFrame, history: &Sign
     }
 
     // samples is a reusable buffer for sorting samples to calculate median and MAD
+    let layout = &session.layout;
     let sample_count = layout.tx_count * layout.rx_count * layout.subcarrier_indices.len();
     let mut samples = Vec::with_capacity(tone_history_length + 1);
 
@@ -107,7 +106,7 @@ fn median(samples: &mut [f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process_frame;
+    use cc_core::CsiLayout;
 
     fn layout() -> CsiLayout {
         CsiLayout {
@@ -126,29 +125,30 @@ mod tests {
     }
 
     #[test]
-    fn filters_final_spikes_and_keeps_the_uncorrected_snapshot() {
+    fn filters_final_spikes_without_changing_history() {
         let layout = layout();
-        let mut history = SignalHistory::new(&layout, 4);
+        let mut session = SignalSession::new(&layout, 4);
         for time in 0..4 {
-            process_frame(&layout, frame(time, Some(1.0), Some(-0.25)), &mut history);
+            let previous = frame(time, Some(1.0), Some(-0.25));
+            session.phase_residuals.push_snapshot(previous);
         }
 
-        let input = frame(4, Some(40.0), Some(2.0));
-        process_frame(&layout, input.clone(), &mut history);
+        let mut filtered = frame(4, Some(40.0), Some(2.0));
+        hampel_filter(&mut filtered, &session);
 
-        let filtered = history.hampel_filtered.read_back().unwrap();
         assert_eq!(filtered.amplitudes, [Some(1.0)]);
         assert_eq!(filtered.phases, [Some(-0.25)]);
         filtered.validate_for(&layout).unwrap();
-        let residuals = history.phase_residuals.read_back().unwrap();
-        assert_eq!(residuals.amplitudes, input.amplitudes);
-        assert_eq!(residuals.phases, input.phases);
+        let residuals = session.phase_residuals.read_back().unwrap();
+        assert_eq!(residuals.captured_at_ns, 3);
+        assert_eq!(residuals.amplitudes, [Some(1.0)]);
+        assert_eq!(residuals.phases, [Some(-0.25)]);
     }
 
     #[test]
     fn preserves_warmup_and_a_slow_change() {
         let layout = layout();
-        let mut history = SignalHistory::new(&layout, 4);
+        let mut session = SignalSession::new(&layout, 4);
         for (time, value) in (0..).zip([1.0, 20.0, 1.2, 1.3, 1.4, 1.5, 1.6]) {
             let phase = match time {
                 1 => Some(f64::INFINITY),
@@ -156,8 +156,9 @@ mod tests {
                 _ => None,
             };
             let input = frame(time, Some(value), phase);
-            process_frame(&layout, input, &mut history);
-            let filtered = history.hampel_filtered.read_back().unwrap();
+            let mut filtered = input.clone();
+            hampel_filter(&mut filtered, &session);
+            session.phase_residuals.push_snapshot(input);
             assert_eq!(filtered.amplitudes, [Some(value)]);
             assert_eq!(filtered.phases, [phase]);
         }
@@ -166,20 +167,20 @@ mod tests {
     #[test]
     fn configures_the_window_and_mad_threshold() {
         let layout = layout();
-        let mut history = SignalHistory::new(&layout, 4);
+        let mut session = SignalSession::new(&layout, 4);
         for (time, value) in (0..).zip([50.0, 50.0, 1.0, 2.0]) {
-            history
+            session
                 .phase_residuals
                 .push_copy(&frame(time, Some(value), None));
         }
 
         for (window_size, threshold, expected) in [(3, 3.0, 2.0), (3, 6.0, 10.0), (5, 3.0, 10.0)] {
-            history.hampel_config = HampelConfig {
+            session.hampel_config = HampelConfig {
                 window_size,
                 threshold,
             };
             let mut current = frame(4, Some(10.0), None);
-            hampel_filter(&layout, &mut current, &history);
+            hampel_filter(&mut current, &session);
             assert_eq!(current.amplitudes, [Some(expected)]);
         }
     }

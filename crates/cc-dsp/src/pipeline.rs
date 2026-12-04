@@ -1,29 +1,50 @@
-use cc_core::CsiLayout;
+use cc_core::{CsiFrame, CsiLayout, ProcessedFrame};
 
 use crate::{
-    SignalFrame, SignalHistory, SignalStage, remove_linear_offset, unwrap_over_frames,
-    unwrap_over_subcarriers,
+    ProcessedFrameExt, SignalFrame, SignalSession, hampel_filter, remove_background,
+    remove_linear_offset, unwrap_over_frames, unwrap_over_subcarriers, wavelet_denoise,
 };
 
-/// Runs the DSP stages and saves their snapshots in the session history.
-///
-/// Pass valid signal frames in capture order with a fixed session layout.
+/// Creates a new session which is required for the pipeline to process frames.
+pub fn create_session(layout: &CsiLayout, history_length: usize) -> SignalSession {
+    SignalSession::new(layout, history_length)
+}
+
+/// Runs the full DSP pipeline on a CsiFrame.
+/// Consumes the CsiFrame, and returns a ProcessedFrame.
 pub fn process_frame(
-    layout: &CsiLayout,
-    mut frame: SignalFrame,
-    history: &mut SignalHistory,
-) -> SignalFrame {
-    history.push_back(SignalStage::Input, &frame);
+    frame: CsiFrame,
+    session: &mut SignalSession,
+) -> Result<ProcessedFrame, &'static str> {
 
-    unwrap_over_subcarriers(layout, &mut frame);
-    let subcarriers = frame.clone();
-    // Keep the previous subcarrier snapshot available until temporal alignment.
-    unwrap_over_frames(layout, &mut frame, history);
-    history.push_snapshot(SignalStage::UnwrapSubcarriers, subcarriers);
-    history.push_back(SignalStage::UnwrapFrames, &frame);
+    // pushing to history is always one stage delayed
+    // this is because the next stage may need the history of the previous stage without the newest frame
 
-    remove_linear_offset(layout, &mut frame);
-    history.push_back(SignalStage::PhaseResiduals, &frame);
+    let mut frame = SignalFrame::from_csi_frame(&session.layout, &frame)?;
+    session.inputs.push_copy(&frame);
 
-    return frame;
+    unwrap_over_subcarriers(&mut frame, session);
+    let unwrap_subcarriers = frame.clone();
+
+    unwrap_over_frames(&mut frame, session);
+    let unwrap_frames = frame.clone();
+    session.unwrapped_subcarriers.push_snapshot(unwrap_subcarriers);
+
+    remove_linear_offset(&mut frame, session);
+    let residuals = frame.clone();
+    session.unwrapped_frames.push_snapshot(unwrap_frames);
+
+    hampel_filter(&mut frame, session);
+    let hampel_filtered = frame.clone();
+    session.phase_residuals.push_snapshot(residuals);
+    
+    wavelet_denoise(&mut frame, session);
+    let denoised = frame.clone();
+    session.hampel_filtered.push_snapshot(hampel_filtered);
+    
+    remove_background(&mut frame, session);
+    session.background_removed.push_copy(&frame);
+    session.wavelet_denoised.push_copy(&denoised);
+
+    ProcessedFrame::from_signal_frame(&session.layout, &frame, &denoised.amplitudes)
 }
