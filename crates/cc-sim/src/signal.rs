@@ -20,6 +20,9 @@ pub enum SignalError {
         /// Scene duration in nanoseconds.
         duration_ns: u64,
     },
+    /// The path length exceeds the representable range.
+    #[error("radio path length overflow")]
+    PathOverflow,
     /// The generated coefficients failed the shared tensor layout check.
     #[error("invalid synthetic CSI tensor: {0}")]
     InvalidTensor(&'static str),
@@ -31,6 +34,9 @@ pub struct SyntheticSignal {
     session: CsiSession,
     seed: u64,
     noise_enabled: bool,
+    router: [f64; 3],
+    receiver: [f64; 3],
+    attenuate: bool,
 }
 
 impl SyntheticSignal {
@@ -50,12 +56,27 @@ impl SyntheticSignal {
             },
             seed,
             noise_enabled: true,
+            router: [0., 0., 1.],
+            receiver: [3., 0., 1.],
+            attenuate: true,
         }
     }
 
     /// Enables or disables additive seeded noise.
     pub fn with_noise(mut self, enabled: bool) -> Self {
         self.noise_enabled = enabled;
+        self
+    }
+
+    pub(crate) fn with_link(
+        mut self,
+        router: [f64; 3],
+        receiver: [f64; 3],
+        attenuate: bool,
+    ) -> Self {
+        self.router = router;
+        self.receiver = receiver;
+        self.attenuate = attenuate;
         self
     }
 
@@ -66,10 +87,7 @@ impl SyntheticSignal {
 
     /// Generates a complex coefficient per tone at the requested scene time.
     ///
-    /// Each tone has a static baseline plus one contribution per occupant and
-    /// bounded noise in both components. Position and height control phase,
-    /// and height controls contribution amplitude. The model's weights are
-    /// chosen for simulation and have no calibration to measured hardware.
+    /// Sums a direct path and one reflection at half of each occupant’s height.
     /// For a fixed scene and seed, each sample depends only on its timestamp.
     ///
     /// # Errors
@@ -86,17 +104,15 @@ impl SyntheticSignal {
                 time_ns,
                 duration_ns: scene.duration_ns(),
             })?;
-        let reflections: Vec<_> = occupants
-            .map(|pose| {
-                let height = bounded_metres(pose.height_m);
-                let amplitude = 0.10 + 0.15 * height;
-                let phase = TAU
-                    * (0.6 * bounded_metres(pose.x_m)
-                        + 0.4 * bounded_metres(pose.y_m)
-                        + 0.5 * height);
-                (amplitude, phase)
-            })
-            .collect();
+        let mut paths = vec![(distance(self.router, self.receiver), 1.0)];
+        paths.extend(occupants.map(|pose| {
+            let point = [pose.x_m, pose.y_m, pose.height_m * 0.5];
+            let length = distance(self.router, point) + distance(point, self.receiver);
+            (length, 0.10 + 0.15 * bounded_metres(pose.height_m))
+        }));
+        if paths.iter().any(|(length, _)| !length.is_finite()) {
+            return Err(SignalError::PathOverflow);
+        }
 
         let mut noise = Noise(self.seed ^ time_ns);
         let layout = &self.session.layout;
@@ -104,11 +120,18 @@ impl SyntheticSignal {
             .subcarrier_indices
             .iter()
             .map(|&tone| {
-                let offset = f64::from(tone) / f64::from(OUTERMOST_TONE);
-                let mut real = 1.0 + 0.10 * offset;
-                let mut imaginary = 0.15 * offset;
-                for &(amplitude, phase) in &reflections {
-                    let (sin, cos) = (phase * (1.0 + 0.25 * offset)).sin_cos();
+                let frequency = self.session.center_frequency_hz as f64
+                    + f64::from(tone) * self.session.subcarrier_spacing_hz as f64;
+                let wavelength = 299_792_458.0 / frequency;
+                let (mut real, mut imaginary) = (0., 0.);
+                for &(length, weight) in &paths {
+                    let amplitude = if self.attenuate {
+                        weight / (1.0 + length)
+                    } else {
+                        weight
+                    };
+                    let phase = -TAU * ((length % wavelength) / wavelength);
+                    let (sin, cos) = phase.sin_cos();
                     real += amplitude * cos;
                     imaginary += amplitude * sin;
                 }
@@ -130,6 +153,10 @@ impl SyntheticSignal {
             .collect();
         CsiTensor::new(layout, values).map_err(SignalError::InvalidTensor)
     }
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
 fn bounded_metres(value: f64) -> f64 {
