@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 
-use crate::{HampelConfig, SignalFrame, WaveletConfig};
+use cc_core::CsiLayout;
+
+use crate::{Background, HampelConfig, SignalFrame, WaveletConfig};
 
 /// A bounded queue of frame snapshots, ordered from oldest to newest.
 #[derive(Debug, Default)]
@@ -48,12 +50,14 @@ impl FrameBuffer {
 }
 
 /// Independent frame histories for input and each DSP stage.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SignalHistory {
     /// Settings for the Hampel filter.
     pub hampel_config: HampelConfig,
     /// Settings for the wavelet denoiser.
     pub wavelet_config: WaveletConfig,
+    /// Background estimate for background remover.
+    pub background: Background,
     /// Frames before processing.
     pub inputs: FrameBuffer,
     /// Frames after phase unwrapping across subcarriers.
@@ -66,20 +70,24 @@ pub struct SignalHistory {
     pub hampel_filtered: FrameBuffer,
     /// Snapshots for the wavelet denoising stage.
     pub wavelet_denoised: FrameBuffer,
+    /// Snapshots for the background amplitude removal stage.
+    pub background_removed: FrameBuffer,
 }
 
 impl SignalHistory {
     /// Creates empty histories with the same capacity for each stage.
-    pub fn new(length: usize) -> Self {
+    pub fn new(layout: &CsiLayout, length: usize) -> Self {
         Self {
             hampel_config: HampelConfig::default(),
             wavelet_config: WaveletConfig::default(),
+            background: Background::new(layout),
             inputs: FrameBuffer::new(length),
             unwrapped_subcarriers: FrameBuffer::new(length),
             unwrapped_frames: FrameBuffer::new(length),
             phase_residuals: FrameBuffer::new(length),
             hampel_filtered: FrameBuffer::new(length),
             wavelet_denoised: FrameBuffer::new(length),
+            background_removed: FrameBuffer::new(length),
         }
     }
 }
@@ -87,6 +95,14 @@ impl SignalHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layout() -> CsiLayout {
+        CsiLayout {
+            tx_count: 1,
+            rx_count: 1,
+            subcarrier_indices: vec![0],
+        }
+    }
 
     fn frame(captured_at_ns: u64) -> SignalFrame {
         SignalFrame {
@@ -98,7 +114,7 @@ mod tests {
 
     #[test]
     fn evicts_the_oldest_frame_in_the_selected_queue() {
-        let mut history = SignalHistory::new(2);
+        let mut history = SignalHistory::new(&layout(), 2);
         history.unwrapped_frames.push_copy(&frame(0));
         for timestamp in 0..3 {
             history.inputs.push_copy(&frame(timestamp));
@@ -121,7 +137,7 @@ mod tests {
 
     #[test]
     fn saves_a_copy_of_the_frame() {
-        let mut history = SignalHistory::new(1);
+        let mut history = SignalHistory::new(&layout(), 1);
         let mut input = frame(0);
         history.inputs.push_copy(&input);
         input.captured_at_ns = 100;

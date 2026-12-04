@@ -7,7 +7,7 @@ use crate::{SignalFrame, SignalHistory};
 const MAD_SCALE: f64 = 1.4826;
 
 /// Contains the Hampel window size and threshold in MADs for detecting an outlier.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct HampelConfig {
     /// Maximum frames in the trailing window, including the current frame.
     pub window_size: usize,
@@ -27,7 +27,7 @@ impl Default for HampelConfig {
 /// Filters amplitude and phase independently, in place, for each tone and link.
 /// Skips non-finite and missing samples.
 pub fn hampel_filter(layout: &CsiLayout, frame: &mut SignalFrame, history: &SignalHistory) {
-    let config = history.hampel_config;
+    let config = &history.hampel_config;
     let previous = history.phase_residuals.read_frames();
 
     // cap history at window_size - 1 because the current sample is part of the window
@@ -128,31 +128,27 @@ mod tests {
     #[test]
     fn filters_final_spikes_and_keeps_the_uncorrected_snapshot() {
         let layout = layout();
-        let mut history = SignalHistory::new(4);
-        history.wavelet_config.levels = 0;
+        let mut history = SignalHistory::new(&layout, 4);
         for time in 0..4 {
             process_frame(&layout, frame(time, Some(1.0), Some(-0.25)), &mut history);
         }
 
         let input = frame(4, Some(40.0), Some(2.0));
-        let output = process_frame(&layout, input.clone(), &mut history);
+        process_frame(&layout, input.clone(), &mut history);
 
-        assert_eq!(output.amplitudes, [Some(1.0)]);
-        assert_eq!(output.phases, [Some(-0.25)]);
-        output.validate_for(&layout).unwrap();
+        let filtered = history.hampel_filtered.read_back().unwrap();
+        assert_eq!(filtered.amplitudes, [Some(1.0)]);
+        assert_eq!(filtered.phases, [Some(-0.25)]);
+        filtered.validate_for(&layout).unwrap();
         let residuals = history.phase_residuals.read_back().unwrap();
         assert_eq!(residuals.amplitudes, input.amplitudes);
         assert_eq!(residuals.phases, input.phases);
-        let filtered = history.hampel_filtered.read_back().unwrap();
-        assert_eq!(filtered.amplitudes, output.amplitudes);
-        assert_eq!(filtered.phases, output.phases);
     }
 
     #[test]
     fn preserves_warmup_and_a_slow_change() {
         let layout = layout();
-        let mut history = SignalHistory::new(4);
-        history.wavelet_config.levels = 0;
+        let mut history = SignalHistory::new(&layout, 4);
         for (time, value) in (0..).zip([1.0, 20.0, 1.2, 1.3, 1.4, 1.5, 1.6]) {
             let phase = match time {
                 1 => Some(f64::INFINITY),
@@ -160,16 +156,17 @@ mod tests {
                 _ => None,
             };
             let input = frame(time, Some(value), phase);
-            let output = process_frame(&layout, input, &mut history);
-            assert_eq!(output.amplitudes, [Some(value)]);
-            assert_eq!(output.phases, [phase]);
+            process_frame(&layout, input, &mut history);
+            let filtered = history.hampel_filtered.read_back().unwrap();
+            assert_eq!(filtered.amplitudes, [Some(value)]);
+            assert_eq!(filtered.phases, [phase]);
         }
     }
 
     #[test]
     fn configures_the_window_and_mad_threshold() {
         let layout = layout();
-        let mut history = SignalHistory::new(4);
+        let mut history = SignalHistory::new(&layout, 4);
         for (time, value) in (0..).zip([50.0, 50.0, 1.0, 2.0]) {
             history
                 .phase_residuals

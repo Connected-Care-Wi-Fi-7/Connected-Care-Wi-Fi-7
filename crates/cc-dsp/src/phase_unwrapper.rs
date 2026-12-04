@@ -119,7 +119,7 @@ mod tests {
             rx_count: 2,
             subcarrier_indices: vec![-3, 2],
         };
-        let mut history = SignalHistory::new(1);
+        let mut history = SignalHistory::new(&layout, 1);
         for (captured_at_ns, phase) in (0..).zip([2.8_f64, 3.5, 5.9, 8.2, 10.4]) {
             let expected = [phase, phase + 0.2, -phase, -phase - 0.2];
             let wrapped = expected.map(|phase| Some(wrapped_phase(phase)));
@@ -146,7 +146,7 @@ mod tests {
             rx_count: 2,
             subcarrier_indices: vec![-3, 2],
         };
-        let mut history = SignalHistory::new(1);
+        let mut history = SignalHistory::new(&layout, 1);
         let first = temporal_frame(0, &[Some(3.0), None, None, Some(3.0)]);
         let second = temporal_frame(1, &[None, Some(-3.0), Some(f64::NAN), Some(-3.0)]);
         let third = temporal_frame(2, &[None, Some(3.0), None, Some(-2.8)]);
@@ -171,7 +171,7 @@ mod tests {
             rx_count: 1,
             subcarrier_indices: vec![-3, -2, 2],
         };
-        let mut history = SignalHistory::new(1);
+        let mut history = SignalHistory::new(&layout, 1);
         history
             .unwrapped_subcarriers
             .push_copy(&temporal_frame(0, &[Some(3.0), Some(PI), Some(3.0)]));

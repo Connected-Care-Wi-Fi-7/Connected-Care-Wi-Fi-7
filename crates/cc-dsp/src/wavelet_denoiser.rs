@@ -5,7 +5,7 @@ use cc_core::CsiLayout;
 use crate::{SignalFrame, SignalHistory};
 
 /// Settings for Haar wavelet denoising.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct WaveletConfig {
     /// Number of Haar levels. The window is 2^levels frames, including the current frame.
     /// The Hampel history must retain the other frames in the window.
@@ -31,7 +31,7 @@ impl Default for WaveletConfig {
 /// Denoising starts when the window is full.
 /// Non-positive and non-finite threshold means no denoising.
 pub fn wavelet_denoise(layout: &CsiLayout, frame: &mut SignalFrame, history: &SignalHistory) {
-    let config = history.wavelet_config;
+    let config = &history.wavelet_config;
 
     // window_size must fit in usize
     let Some(window_size) = 1_usize.checked_shl(config.levels) else {
@@ -161,7 +161,8 @@ mod tests {
 
     #[test]
     fn configures_levels_and_separate_thresholds() {
-        let mut history = SignalHistory::new(3);
+        let layout = layout();
+        let mut history = SignalHistory::new(&layout, 3);
         for (time, value) in (0..).zip([1.0, 3.0, 5.0]) {
             history
                 .hampel_filtered
@@ -175,20 +176,21 @@ mod tests {
                 phase_threshold: 0.5,
             };
             let mut current = frame(3, Some(7.0), Some(7.0));
-            wavelet_denoise(&layout(), &mut current, &history);
+            wavelet_denoise(&layout, &mut current, &history);
             assert!((current.amplitudes[0].unwrap() - (7.0 - expected_shrinkage)).abs() < 1e-12);
             assert!((current.phases[0].unwrap() - (7.0 - 0.5 * expected_shrinkage)).abs() < 1e-12);
         }
 
         history.wavelet_config.amplitude_threshold = 0.0;
         let mut current = frame(3, Some(7.0), None);
-        wavelet_denoise(&layout(), &mut current, &history);
+        wavelet_denoise(&layout, &mut current, &history);
         assert_eq!(current.amplitudes, [Some(7.0)]);
     }
 
     #[test]
     fn pads_the_odd_suffix_after_a_gap_and_preserves_missing_current_samples() {
-        let mut history = SignalHistory::new(7);
+        let layout = layout();
+        let mut history = SignalHistory::new(&layout, 7);
         history.wavelet_config.levels = 3;
         history.wavelet_config.amplitude_threshold = 100.0;
         let history_values = [
@@ -207,7 +209,7 @@ mod tests {
         }
 
         let mut current = frame(7, Some(7.0), None);
-        wavelet_denoise(&layout(), &mut current, &history);
+        wavelet_denoise(&layout, &mut current, &history);
 
         assert!((current.amplitudes[0].unwrap() - 5.5).abs() < 1e-12);
         assert_eq!(current.phases, [None]);
@@ -216,7 +218,7 @@ mod tests {
     #[test]
     fn improves_snr_by_at_least_three_db_without_delaying_frames() {
         let layout = layout();
-        let mut history = SignalHistory::new(3);
+        let mut history = SignalHistory::new(&layout, 3);
         history.hampel_config.window_size = 0;
         let mut input_noise_power = 0.0;
         let mut output_noise_power = 0.0;
@@ -226,21 +228,20 @@ mod tests {
             let time = index * index * 1_000;
             let noise: f64 = if index.is_multiple_of(2) { 0.1 } else { -0.1 };
             let noisy_amplitude = clean_amplitude + noise;
-            let output = process_frame(
+            process_frame(
                 &layout,
                 frame(time, Some(noisy_amplitude), None),
                 &mut history,
             );
-            output.validate_for(&layout).unwrap();
-            assert_eq!(output.captured_at_ns, time);
+            let denoised = history.wavelet_denoised.read_back().unwrap();
+            denoised.validate_for(&layout).unwrap();
+            assert_eq!(denoised.captured_at_ns, time);
             if index < 3 {
-                assert_eq!(output.amplitudes, [Some(noisy_amplitude)]);
+                assert_eq!(denoised.amplitudes, [Some(noisy_amplitude)]);
             }
             let hampel = history.hampel_filtered.read_back().unwrap();
-            let denoised = history.wavelet_denoised.read_back().unwrap();
             assert_eq!(hampel.amplitudes, [Some(noisy_amplitude)]);
-            assert_eq!(denoised.amplitudes, output.amplitudes);
-            let remaining_noise = output.amplitudes[0].unwrap() - clean_amplitude;
+            let remaining_noise = denoised.amplitudes[0].unwrap() - clean_amplitude;
             input_noise_power += noise.powi(2);
             output_noise_power += remaining_noise.powi(2);
         }
