@@ -177,3 +177,33 @@ impl Noise {
         (2.0 * unit - 1.0) * NOISE_AMPLITUDE
     }
 }
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn direct_and_midpoint_paths_match_complex_phase_and_weights() {
+        // Co-located radios at floor level: direct path zero, reflection one metre each way.
+        let scene = Scene::from_toml("duration_ms=1\n[[occupants]]\nid=1\nkeyframes=[{time_ms=0,x_m=0,y_m=0,height_m=2},{time_ms=1,x_m=0,y_m=0,height_m=2}]").unwrap();
+        for attenuation in [false, true] {
+            let model =
+                SyntheticSignal::new(0)
+                    .with_noise(false)
+                    .with_link([0.; 3], [0.; 3], attenuation);
+            let tensor = model.coefficients_at(&scene, 0).unwrap();
+            for (i, tone) in TONES.iter().enumerate() {
+                let phase =
+                    -TAU * (5_955_000_000. + f64::from(*tone) * 78_125.) * 2. / 299_792_458.;
+                let weight = if attenuation { 0.2 / 3. } else { 0.2 };
+                let value = tensor
+                    .get(&model.session.layout, 0, 0, i)
+                    .unwrap()
+                    .as_ref()
+                    .unwrap();
+                assert!((value.real - (1. + weight * phase.cos())).abs() < 1e-12);
+                assert!((value.imaginary - weight * phase.sin()).abs() < 1e-12);
+            }
+        }
+    }
+}
