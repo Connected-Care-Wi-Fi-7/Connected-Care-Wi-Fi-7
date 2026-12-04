@@ -58,10 +58,10 @@ impl Default for RetryPolicy {
     }
 }
 
-/// A retry policy that cannot be used.
+/// Why a retry policy was rejected.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RetryPolicyError {
-    /// The policy would never try the sink at all.
+    /// `max_attempts` was 0, so the sink would never be tried.
     #[error("max_attempts must be at least 1")]
     ZeroAttempts,
 }
