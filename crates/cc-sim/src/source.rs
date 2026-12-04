@@ -1,7 +1,8 @@
 use cc_core::{CsiFrame, CsiPoll, CsiSession, CsiSource, CsiSourceError};
 use thiserror::Error;
 
-use crate::{Scene, SyntheticSignal};
+use crate::{RadioLayout, Scene, SyntheticSignal};
+use std::{collections::BTreeMap, sync::Arc};
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -19,7 +20,7 @@ pub struct InvalidFrameRate {
 /// scene endpoint. Polling generates the next frame immediately, with no
 /// wall-clock pacing and no `Pending` results.
 pub struct SimulatedSource {
-    scene: Scene,
+    scene: Arc<Scene>,
     signal: SyntheticSignal,
     frame_rate_hz: u64,
     next_frame: u64,
@@ -37,11 +38,43 @@ impl SimulatedSource {
         }
 
         Ok(Self {
-            scene,
+            scene: Arc::new(scene),
             signal: SyntheticSignal::new(seed),
             frame_rate_hz,
             next_frame: 0,
         })
+    }
+    /// Builds independent receiver streams on one immutable scene timeline.
+    pub fn from_layout(
+        scene: Scene,
+        frame_rate_hz: u64,
+        seed: u64,
+        layout: &RadioLayout,
+    ) -> Result<BTreeMap<String, Self>, InvalidFrameRate> {
+        let template = Self::new(scene, frame_rate_hz, seed)?;
+        let config = &layout.0;
+        Ok(config
+            .receivers
+            .iter()
+            .map(|receiver| {
+                let signal = SyntheticSignal::new(seed)
+                    .with_link(
+                        config.router,
+                        receiver.position,
+                        config.distance_attenuation_enabled,
+                    )
+                    .with_noise(config.noise_enabled);
+                (
+                    receiver.id.clone(),
+                    Self {
+                        scene: Arc::clone(&template.scene),
+                        signal,
+                        frame_rate_hz,
+                        next_frame: 0,
+                    },
+                )
+            })
+            .collect())
     }
 }
 
