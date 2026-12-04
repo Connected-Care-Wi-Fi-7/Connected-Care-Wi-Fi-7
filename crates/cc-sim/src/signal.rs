@@ -184,25 +184,42 @@ mod path_tests {
 
     #[test]
     fn direct_and_midpoint_paths_match_complex_phase_and_weights() {
-        // Co-located radios at floor level: direct path zero, reflection one metre each way.
-        let scene = Scene::from_toml("duration_ms=1\n[[occupants]]\nid=1\nkeyframes=[{time_ms=0,x_m=0,y_m=0,height_m=2},{time_ms=1,x_m=0,y_m=0,height_m=2}]").unwrap();
+        let empty = Scene::from_toml("duration_ms=1\noccupants=[]").unwrap();
+        let occupied = Scene::from_toml(
+            r#"
+            duration_ms = 1
+            [[occupants]]
+            id = 1
+            keyframes = [
+                {time_ms=0, x_m=3, y_m=0, height_m=2},
+                {time_ms=1, x_m=3, y_m=0, height_m=2},
+            ]
+        "#,
+        )
+        .unwrap();
+        // At half height the reflector lies in the radio plane: legs 3 m and 4 m.
         for attenuation in [false, true] {
-            let model =
-                SyntheticSignal::new(0)
-                    .with_noise(false)
-                    .with_link([0.; 3], [0.; 3], attenuation);
-            let tensor = model.coefficients_at(&scene, 0).unwrap();
+            let model = SyntheticSignal::new(0).with_noise(false).with_link(
+                [0., 0., 1.],
+                [3., 4., 1.],
+                attenuation,
+            );
+            let layout = &model.session.layout;
+            let direct = model.coefficients_at(&empty, 0).unwrap();
+            let combined = model.coefficients_at(&occupied, 0).unwrap();
             for (i, tone) in TONES.iter().enumerate() {
-                let phase =
-                    -TAU * (5_955_000_000. + f64::from(*tone) * 78_125.) * 2. / 299_792_458.;
-                let weight = if attenuation { 0.2 / 3. } else { 0.2 };
-                let value = tensor
-                    .get(&model.session.layout, 0, 0, i)
-                    .unwrap()
-                    .as_ref()
-                    .unwrap();
-                assert!((value.real - (1. + weight * phase.cos())).abs() < 1e-12);
-                assert!((value.imaginary - weight * phase.sin()).abs() < 1e-12);
+                let frequency = 5_955_000_000. + f64::from(*tone) * 78_125.;
+                let phase_per_metre = -TAU * frequency / 299_792_458.;
+                let direct_weight = if attenuation { 1. / 6. } else { 1. };
+                let reflected_weight = if attenuation { 0.2 / 8. } else { 0.2 };
+                let d = direct.get(layout, 0, 0, i).unwrap().as_ref().unwrap();
+                let c = combined.get(layout, 0, 0, i).unwrap().as_ref().unwrap();
+                let (ds, dc) = (5. * phase_per_metre).sin_cos();
+                let (rs, rc) = (7. * phase_per_metre).sin_cos();
+                assert!((d.real - direct_weight * dc).abs() < 1e-12);
+                assert!((d.imaginary - direct_weight * ds).abs() < 1e-12);
+                assert!((c.real - d.real - reflected_weight * rc).abs() < 1e-12);
+                assert!((c.imaginary - d.imaginary - reflected_weight * rs).abs() < 1e-12);
             }
         }
     }
