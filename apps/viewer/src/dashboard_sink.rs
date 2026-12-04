@@ -93,3 +93,82 @@ fn failed(kind: io::ErrorKind, message: &'static str) -> AlertSinkError {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alert_log::AlertLogPlugin;
+    use crate::bridge::{self, BridgePlugin};
+    use cc_core::AlertKind;
+    use std::thread;
+
+    fn alert(id: u64) -> Alert {
+        Alert {
+            id,
+            timestamp: 0,
+            kind: AlertKind::PossibleFall,
+            track_id: Some(1),
+            zone_id: None,
+        }
+    }
+
+    /// A headless viewer with the bridge and alert log, but no panel: the
+    /// test plays the panel by confirming what the log holds.
+    fn viewer() -> (App, PipelineSender) {
+        let mut app = App::new();
+        app.add_plugins((BridgePlugin, AlertLogPlugin));
+        let (tx, rx) = bridge::channel();
+        app.insert_resource(rx);
+        (app, tx)
+    }
+
+    /// Runs one frame, then confirms everything the log received, as the
+    /// panel does after drawing.
+    fn draw_frame(app: &mut App, confirmations: &AlertConfirmations) {
+        app.update();
+        let mut log = app.world_mut().resource_mut::<crate::alert_log::AlertLog>();
+        for id in log.take_unconfirmed() {
+            confirmations.confirm(id);
+        }
+    }
+
+    #[test]
+    fn publish_succeeds_once_the_panel_shows_the_alert() {
+        let (mut app, tx) = viewer();
+        let (mut sink, confirmations) = DashboardSink::new(tx, Duration::from_secs(5));
+        let publisher = thread::spawn(move || sink.publish(&alert(7)).is_ok());
+        // Keep drawing frames until the publisher has its answer.
+        while !publisher.is_finished() {
+            draw_frame(&mut app, &confirmations);
+            thread::yield_now();
+        }
+        assert!(publisher.join().unwrap());
+    }
+
+    #[test]
+    fn publish_times_out_when_nothing_is_shown() {
+        let (_app, tx) = viewer();
+        let (mut sink, _confirmations) = DashboardSink::new(tx, Duration::from_millis(10));
+        let err = sink.publish(&alert(1)).unwrap_err();
+        let AlertSinkError::PublishFailed { source } = err;
+        let io = source.downcast_ref::<io::Error>().unwrap();
+        assert_eq!(io.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn publish_fails_when_the_viewer_has_closed() {
+        let (app, tx) = viewer();
+        let (mut sink, confirmations) = DashboardSink::new(tx, Duration::from_secs(5));
+        drop(app);
+        drop(confirmations);
+        assert!(sink.publish(&alert(1)).is_err());
+    }
+
+    #[test]
+    fn a_confirmation_for_another_alert_does_not_count() {
+        let (_app, tx) = viewer();
+        let (mut sink, confirmations) = DashboardSink::new(tx, Duration::from_millis(20));
+        let publisher = thread::spawn(move || sink.publish(&alert(2)));
+        confirmations.confirm(1);
+        assert!(publisher.join().unwrap().is_err());
+    }
+}
