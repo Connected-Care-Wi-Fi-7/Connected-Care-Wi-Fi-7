@@ -10,6 +10,7 @@ The viewer (`apps/viewer`, package `cc-viewer`) is the Bevy desktop app. It is s
 | `fake_source.rs` | `FakeSourcePlugin` | Sends a synthetic walking scene until `cc-pipeline` exists | Removed once #5 lands |
 | `scene.rs` | `ScenePlugin` | Top-down camera, room outline and position markers | Room view (#27) |
 | `alert_log.rs` | `AlertLogPlugin` | The session's alerts, newest first, capped at 1000, with acknowledgement state | `cc-alerts` integration (#28) |
+| `dashboard_sink.rs` | (none) | `DashboardSink`, the `AlertSink` whose `Ok(())` means the alert panel has drawn the alert | Wrapped in `cc_alerts::RetryingSink` by `cc-pipeline` (#42) |
 | `telemetry.rs` | `TelemetryPlugin` | Input and render frame rates; the 250 ms latency target | Pipeline latency metrics (#5) |
 | `ui.rs` | `UiPlugin` | 2D panels drawn with egui ([ADR 0004](adr/0004-viewer-ui-toolkit.md)): the floor plan legend with telemetry, and the alert feed (#30) | Zone editor (#29), heatmap (#31) |
 
@@ -51,6 +52,7 @@ Until `start_session` is called, latency shows as unknown. The fake source sends
 
 - New visuals: add a plugin (or systems in `ScenePlugin`) that reads `LatestOccupancy` or `LatestTracks`.
 - New panels: add a system to `UiPlugin` in the `EguiPrimaryContextPass` schedule.
+- Delivering alerts: publish through `DashboardSink` from a pipeline thread. `publish` returns `Ok(())` only once the alert panel has drawn the alert, with its window open and not collapsed; otherwise it fails after a timeout (100 ms by default) so the caller can retry. A resent alert is not shown twice.
 - Reacting to alerts: read `MessageReader<AlertReceived>`, or read the `AlertLog` resource for the session's history.
 
 ## Coordinates
