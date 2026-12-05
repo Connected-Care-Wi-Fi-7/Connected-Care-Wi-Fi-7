@@ -182,3 +182,193 @@ impl Panel {
     }
 }
 
+fn draw_panel(
+    area: &Canvas<'_>,
+    time_edges: &[f64],
+    tones: &[i32],
+    panel: &Panel,
+) -> PlotResult<()> {
+    let (plot, legend) = area.split_horizontally(area.dim_in_pixel().0 - 155);
+    let time_range = time_edges[0]..time_edges[time_edges.len() - 1];
+    let tone_range = (f64::from(tones[0]) - 0.5)..(f64::from(tones[tones.len() - 1]) + 0.5);
+    let mut chart = ChartBuilder::on(&plot)
+        .caption(panel.title, (FONT, 26))
+        .margin(12)
+        .margin_right(24)
+        .x_label_area_size(52)
+        .y_label_area_size(80)
+        .build_cartesian_2d(time_range, tone_range)?;
+
+    let cells = panel
+        .values
+        .chunks_exact(tones.len())
+        .zip(time_edges.windows(2));
+    for (samples, edges) in cells {
+        chart.draw_series(tones.iter().zip(samples).map(|(&tone, &sample)| {
+            let tone = f64::from(tone);
+            Rectangle::new(
+                [(edges[0], tone - 0.5), (edges[1], tone + 0.5)],
+                panel.colour(sample).filled(),
+            )
+        }))?;
+    }
+    chart
+        .configure_mesh()
+        .disable_mesh()
+        .x_desc("Capture time (ms)")
+        .y_desc("OFDM subcarrier index")
+        .axis_desc_style((FONT, 19))
+        .label_style((FONT, 16))
+        .x_labels(8)
+        .y_labels(7)
+        .y_label_formatter(&|tone| format!("{tone:.0}"))
+        .draw()?;
+
+    draw_colour_key(&legend, panel)
+}
+
+fn draw_colour_key(area: &Canvas<'_>, panel: &Panel) -> PlotResult<()> {
+    let mut key = ChartBuilder::on(area)
+        .caption(panel.units, (FONT, 17))
+        .margin_top(43)
+        .margin_bottom(70)
+        .margin_left(12)
+        .margin_right(63)
+        .right_y_label_area_size(57)
+        .build_cartesian_2d(0..1, panel.range.clone())?;
+    let bottom = panel.range.start;
+    let step = (panel.range.end - bottom) / 128.0;
+    key.draw_series((0..128).map(|index| {
+        let low = bottom + step * f64::from(index);
+        let high = low + step;
+        Rectangle::new(
+            [(0, low), (1, high)],
+            panel.colour(Some(low.midpoint(high))).filled(),
+        )
+    }))?;
+    key.configure_mesh()
+        .disable_mesh()
+        .disable_x_axis()
+        .y_labels(5)
+        .label_style((FONT, 15))
+        .draw()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SignalSession, process_and_plot_frame, process_frame};
+    use cc_core::{ComplexCsi, CsiFrame, CsiTensor};
+    use rand::{RngExt, SeedableRng, rngs::SmallRng};
+    use rand_distr::{Distribution, Normal};
+    use std::{f64::consts::TAU, path::PathBuf};
+
+    const CAPTURES: usize = 160;
+    const SEED: u64 = 42;
+    const MISSING_PROBABILITY: f64 = 0.005;
+    const SPIKE_PROBABILITY: f64 = 0.008;
+    const SPIKE_AMPLITUDE: f64 = 0.75;
+
+    fn synthetic_session(
+        output_dir: &Path,
+        tx: usize,
+        rx: usize,
+    ) -> (SignalSession, Vec<Vec<usize>>) {
+        // Model a 2×2 radio with 64 active tones around the DC gap.
+        let layout = CsiLayout {
+            tx_count: 2,
+            rx_count: 2,
+            subcarrier_indices: (-32..=32).filter(|&tone| tone != 0).collect(),
+        };
+        // Use one seeded stream for dropouts, noise, and interference spikes.
+        let mut rng = SmallRng::seed_from_u64(SEED);
+        // Model receiver noise as zero-mean Gaussian noise in each component.
+        let noise = Normal::new(0.0, 0.012).unwrap();
+        // Retain every capture for plotting and record the injected spike positions.
+        let mut session = SignalSession::new(&layout, CAPTURES);
+        let mut spikes_by_capture = Vec::new();
+        for capture in 0..CAPTURES {
+            let (frame, spikes) = synthetic_capture(&layout, capture, &mut rng, &noise);
+            if capture == CAPTURES - 1 {
+                let timestamp = frame.captured_at_ns;
+                let processed =
+                    process_and_plot_frame(frame, &mut session, tx, rx, output_dir).unwrap();
+                assert_eq!(processed.captured_at_ns, timestamp);
+            } else {
+                process_frame(frame, &mut session).unwrap();
+            }
+            spikes_by_capture.push(spikes);
+        }
+        (session, spikes_by_capture)
+    }
+
+    fn synthetic_capture(
+        layout: &CsiLayout,
+        capture: usize,
+        rng: &mut SmallRng,
+        noise: &Normal<f64>,
+    ) -> (CsiFrame, Vec<usize>) {
+        // Model nominal 100 Hz captures with small variations in timing.
+        let captured_at_ns = capture as u64 * 10_000_000 + (capture as u64 % 7) * 150_000;
+        // Use seconds for the phase rates and the motion envelope.
+        let time = captured_at_ns as f64 / 1_000_000_000.0;
+        // Store coefficients in tensor order and track which slots received spikes.
+        let mut samples = Vec::new();
+        let mut spikes = Vec::new();
+
+        // Visit each TX/RX link and its tones in tensor order.
+        for link in 0..layout.tx_count * layout.rx_count {
+            for &tone in &layout.subcarrier_indices {
+                // Model an occasional unavailable CSI measurement.
+                if rng.random_bool(MISSING_PROBABILITY) {
+                    samples.push(None);
+                    continue;
+                }
+                // Express the tone's frequency offset as a fraction of the outermost offset.
+                let frequency = f64::from(tone) / 32.0;
+                // Give each antenna pair a different reflection phase.
+                let link_offset = link as f64 * 0.3;
+                // A fixed reflected path has phase that varies with tone but is stable in time.
+                let static_angle = TAU * frequency * 0.60 + link_offset;
+                // A moving reflection rotates over time at a slightly different rate per tone.
+                let moving_angle = TAU * (time * (2.0 + frequency * 0.45)) + link_offset;
+                // Fade the moving reflection in and out over the capture.
+                let moving_strength = 0.18 * (PI * time / 1.6).sin().powi(2);
+                // Draw independent receiver noise for the real and imaginary components.
+                let real_noise = noise.sample(rng);
+                let imaginary_noise = noise.sample(rng);
+                // Model impulsive interference as a rare positive jump in the real component.
+                let spike = if rng.random_bool(SPIKE_PROBABILITY) {
+                    spikes.push(samples.len());
+                    SPIKE_AMPLITUDE
+                } else {
+                    0.0
+                };
+                // Combine the direct path, reflected paths, noise, and any interference.
+                let real = 1.0
+                    + 0.32 * static_angle.cos()
+                    + moving_strength * moving_angle.cos()
+                    + real_noise
+                    + spike;
+                let imaginary = 0.32 * static_angle.sin()
+                    + moving_strength * moving_angle.sin()
+                    + imaginary_noise;
+                // Simulate common phase drift over time and a linear bias across tones.
+                let phase_bias = time * 4.0 + frequency * 1.6;
+                // Rotate the complex signal by that bias while preserving its magnitude.
+                let (sin, cos) = phase_bias.sin_cos();
+                samples.push(Some(ComplexCsi {
+                    real: real * cos - imaginary * sin,
+                    imaginary: real * sin + imaginary * cos,
+                }));
+            }
+        }
+
+        // Assemble one timestamped capture with the coefficients in the expected tensor shape.
+        let frame = CsiFrame {
+            captured_at_ns,
+            csi: CsiTensor::new(layout, samples).unwrap(),
+        };
+        (frame, spikes)
+    }
