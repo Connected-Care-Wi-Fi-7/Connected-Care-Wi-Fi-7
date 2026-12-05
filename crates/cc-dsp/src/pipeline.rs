@@ -1,22 +1,27 @@
 use cc_core::{CsiFrame, CsiLayout, ProcessedFrame};
 
+#[cfg(feature = "history-heatmap")]
+use std::{error::Error, fs, io, path::Path};
+
+#[cfg(feature = "history-heatmap")]
+use crate::history_heatmap::plot_heatmap;
 use crate::{
     ProcessedFrameExt, SignalFrame, SignalSession, hampel_filter, remove_background,
     remove_linear_offset, unwrap_over_frames, unwrap_over_subcarriers, wavelet_denoise,
 };
 
-/// Creates a new session which is required for the pipeline to process frames.
+/// Creates a DSP session with its own layout and bounded stage histories.
 pub fn create_session(layout: &CsiLayout, history_length: usize) -> SignalSession {
     SignalSession::new(layout, history_length)
 }
 
-/// Runs the full DSP pipeline on a CsiFrame.
-/// Consumes the CsiFrame, and returns a ProcessedFrame.
+/// Consumes a raw CSI frame and returns an owned processed frame.
+///
+/// Reuse the session for captures in order with the same layout.
 pub fn process_frame(
     frame: CsiFrame,
     session: &mut SignalSession,
 ) -> Result<ProcessedFrame, &'static str> {
-
     // pushing to history is always one stage delayed
     // this is because the next stage may need the history of the previous stage without the newest frame
 
@@ -28,7 +33,9 @@ pub fn process_frame(
 
     unwrap_over_frames(&mut frame, session);
     let unwrap_frames = frame.clone();
-    session.unwrapped_subcarriers.push_snapshot(unwrap_subcarriers);
+    session
+        .unwrapped_subcarriers
+        .push_snapshot(unwrap_subcarriers);
 
     remove_linear_offset(&mut frame, session);
     let residuals = frame.clone();
@@ -37,14 +44,101 @@ pub fn process_frame(
     hampel_filter(&mut frame, session);
     let hampel_filtered = frame.clone();
     session.phase_residuals.push_snapshot(residuals);
-    
+
     wavelet_denoise(&mut frame, session);
     let denoised = frame.clone();
     session.hampel_filtered.push_snapshot(hampel_filtered);
-    
+
     remove_background(&mut frame, session);
     session.background_removed.push_copy(&frame);
     session.wavelet_denoised.push_copy(&denoised);
 
     ProcessedFrame::from_signal_frame(&session.layout, &frame, &denoised.amplitudes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cc_core::{ComplexCsi, CsiTensor};
+
+    const PHASE_RESIDUALS: [f64; 4] = [0.25, -0.25, -0.25, 0.25];
+
+    fn capture(
+        layout: &CsiLayout,
+        captured_at_ns: u64,
+        phase_offset: f64,
+        amplitudes: [f64; 4],
+    ) -> CsiFrame {
+        let samples = layout
+            .subcarrier_indices
+            .iter()
+            .zip(PHASE_RESIDUALS)
+            .zip(amplitudes)
+            .map(|((&tone, residual), amplitude)| {
+                let phase = phase_offset + 0.75 * f64::from(tone) + residual;
+                Some(ComplexCsi {
+                    real: amplitude * phase.cos(),
+                    imaginary: amplitude * phase.sin(),
+                })
+            })
+            .collect();
+        CsiFrame {
+            captured_at_ns,
+            csi: CsiTensor::new(layout, samples).unwrap(),
+        }
+    }
+
+    #[test]
+    fn returns_denoised_amplitudes_and_signed_residuals() {
+        let layout = CsiLayout {
+            tx_count: 1,
+            rx_count: 1,
+            subcarrier_indices: vec![-3, -1, 1, 3],
+        };
+        let mut session = create_session(&layout, 4);
+        let baseline = capture(&layout, 0, 4.8, [1.0, 2.0, 3.0, 4.0]);
+        process_frame(baseline, &mut session).unwrap();
+
+        let amplitudes = [1.25, 1.5, 3.5, 3.75];
+        let next = capture(&layout, 10_000_000, 5.6, amplitudes);
+        let output = process_frame(next, &mut session).unwrap();
+        drop(session);
+
+        assert_eq!(output.captured_at_ns, 10_000_000);
+        assert_eq!(output.motion_energy, None);
+        output.signals.validate_for(&layout).unwrap();
+        for (tone, expected_residual) in [0.25, -0.5, 0.5, -0.25].into_iter().enumerate() {
+            let sample = output
+                .signals
+                .get(&layout, 0, 0, tone)
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            assert!((sample.amplitude - amplitudes[tone]).abs() < 1e-12);
+            assert!((sample.dynamic_amplitude - expected_residual).abs() < 1e-12);
+            assert!((sample.phase_rad.unwrap() - PHASE_RESIDUALS[tone]).abs() < 1e-12);
+            assert_eq!(sample.variance, None);
+        }
+    }
+
+    #[cfg(feature = "history-heatmap")]
+    #[test]
+    fn returns_processed_frame_in_the_export_error() {
+        let layout = CsiLayout {
+            tx_count: 1,
+            rx_count: 1,
+            subcarrier_indices: vec![-3, -1, 1, 3],
+        };
+        let mut session = create_session(&layout, 1);
+        let input = capture(&layout, 42, 4.8, [1.0; 4]);
+
+        let error =
+            process_and_plot_frame(input, &mut session, 1, 0, Path::new("imgs")).unwrap_err();
+        let ProcessAndPlotError::Plotting { frame, .. } = error else {
+            panic!("Expected a plotting error");
+        };
+
+        assert_eq!(frame.captured_at_ns, 42);
+        assert_eq!(session.inputs.read_frames().len(), 1);
+    }
 }
