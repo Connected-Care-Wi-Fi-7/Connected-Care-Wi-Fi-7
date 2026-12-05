@@ -56,6 +56,120 @@ pub fn process_frame(
     ProcessedFrame::from_signal_frame(&session.layout, &frame, &denoised.amplitudes)
 }
 
+/// A processing or PNG export failure from [`process_and_plot_frame`].
+#[cfg(feature = "history-heatmap")]
+#[derive(Debug, thiserror::Error)]
+pub enum ProcessAndPlotError {
+    /// The pipeline could not process the CSI frame.
+    #[error("CSI processing failed: {0}")]
+    Processing(&'static str),
+    /// Processing succeeded and the output is available for downstream use.
+    #[error("Heatmap export failed: {source}")]
+    Plotting {
+        /// The processed frame from the successful DSP pass.
+        frame: ProcessedFrame,
+        /// The rendering or file-system error.
+        #[source]
+        source: Box<dyn Error>,
+    },
+}
+
+/// Consumes a CSI frame and exports the retained stage history for a TX/RX link.
+///
+/// Requires the `history-heatmap` feature and nonzero session history. Saves
+/// one PNG per stage in `output_dir`, replacing the previous PNGs for the link.
+/// The returned frame is owned. On an export failure it is available in the error.
+#[cfg(feature = "history-heatmap")]
+pub fn process_and_plot_frame(
+    frame: CsiFrame,
+    session: &mut SignalSession,
+    tx: usize,
+    rx: usize,
+    output_dir: &Path,
+) -> Result<ProcessedFrame, ProcessAndPlotError> {
+    let frame = process_frame(frame, session).map_err(ProcessAndPlotError::Processing)?;
+    match plot_stage_heatmaps(session, tx, rx, output_dir) {
+        Ok(()) => Ok(frame),
+        Err(source) => Err(ProcessAndPlotError::Plotting { frame, source }),
+    }
+}
+
+#[cfg(feature = "history-heatmap")]
+fn plot_stage_heatmaps(
+    session: &SignalSession,
+    tx: usize,
+    rx: usize,
+    output_dir: &Path,
+) -> Result<(), Box<dyn Error>> {
+    if tx >= session.layout.tx_count || rx >= session.layout.rx_count {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TX/RX link is outside the layout",
+        )
+        .into());
+    }
+    if session.inputs.read_frames().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Heatmaps require a nonzero session history",
+        )
+        .into());
+    }
+    fs::create_dir_all(output_dir)?;
+    let stages = [
+        ("01-input", "Input CSI", &session.inputs, true),
+        (
+            "02-subcarriers",
+            "Subcarrier unwrapping",
+            &session.unwrapped_subcarriers,
+            false,
+        ),
+        (
+            "03-temporal",
+            "Temporal unwrapping",
+            &session.unwrapped_frames,
+            false,
+        ),
+        (
+            "04-phase-residuals",
+            "Linear phase offset removed",
+            &session.phase_residuals,
+            false,
+        ),
+        (
+            "05-hampel",
+            "Hampel filtering",
+            &session.hampel_filtered,
+            false,
+        ),
+        (
+            "06-wavelet",
+            "Haar wavelet denoising",
+            &session.wavelet_denoised,
+            false,
+        ),
+        (
+            "07-background",
+            "Background subtraction",
+            &session.background_removed,
+            false,
+        ),
+    ];
+    for (name, title, buffer, wrapped) in stages {
+        let path = output_dir.join(format!("{name}-tx{tx}-rx{rx}.png"));
+        plot_heatmap(
+            buffer.read_frames(),
+            &session.layout,
+            tx,
+            rx,
+            title,
+            wrapped,
+            &path,
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
