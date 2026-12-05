@@ -372,3 +372,73 @@ mod tests {
         };
         (frame, spikes)
     }
+
+    fn assert_hampel_reduces_spikes(
+        session: &SignalSession,
+        spikes_by_capture: &[Vec<usize>],
+        tx: usize,
+        rx: usize,
+    ) {
+        let tones = session.layout.subcarrier_indices.len();
+        let first_sample = (tx * session.layout.rx_count + rx) * tones;
+        let link_samples = first_sample..first_sample + tones;
+        let before = session.phase_residuals.read_frames();
+        let after = session.hampel_filtered.read_frames();
+        let mut injected = 0;
+        let mut reduced = 0;
+
+        // Measure only the plotted link after the Hampel window has warmed up.
+        for (capture, spikes) in spikes_by_capture
+            .iter()
+            .enumerate()
+            .skip(session.hampel_config.window_size - 1)
+        {
+            for &sample in spikes.iter().filter(|sample| link_samples.contains(sample)) {
+                injected += 1;
+                let raw = before[capture].amplitudes[sample].unwrap();
+                let filtered = after[capture].amplitudes[sample].unwrap();
+                if raw - filtered > SPIKE_AMPLITUDE / 2.0 {
+                    reduced += 1;
+                }
+            }
+        }
+        assert!(injected >= 20, "Only {injected} spikes in the plotted link");
+        assert!(
+            reduced * 5 >= injected * 4,
+            "Hampel reduced {reduced} of {injected} spikes"
+        );
+        println!("Hampel reduced {reduced} of {injected} spikes on TX {tx} / RX {rx}");
+    }
+
+    #[test]
+    fn writes_heatmaps_for_every_dsp_stage() -> PlotResult<()> {
+        let wrapped_phase = Panel::new("Phase", "Phase (rad)", Vec::new(), true);
+        assert_ne!(
+            wrapped_phase.colour(Some(-PI)),
+            wrapped_phase.colour(Some(PI))
+        );
+
+        let (tx, rx) = (0, 1);
+        let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../imgs");
+        let (session, spikes_by_capture) = synthetic_session(&output, tx, rx);
+        assert_hampel_reduces_spikes(&session, &spikes_by_capture, tx, rx);
+        let stages = [
+            ("01-input", &session.inputs),
+            ("02-subcarriers", &session.unwrapped_subcarriers),
+            ("03-temporal", &session.unwrapped_frames),
+            ("04-phase-residuals", &session.phase_residuals),
+            ("05-hampel", &session.hampel_filtered),
+            ("06-wavelet", &session.wavelet_denoised),
+            ("07-background", &session.background_removed),
+        ];
+
+        for (name, buffer) in stages {
+            assert_eq!(buffer.read_frames().len(), CAPTURES);
+            let path = output.join(format!("{name}-tx{tx}-rx{rx}.png"));
+            let png = image::ImageReader::open(path)?.with_guessed_format()?;
+            assert_eq!(png.format(), Some(image::ImageFormat::Png));
+            assert_eq!(png.into_dimensions()?, SIZE);
+        }
+        Ok(())
+    }
+}
