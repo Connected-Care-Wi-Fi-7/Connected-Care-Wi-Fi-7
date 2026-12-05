@@ -2231,7 +2231,9 @@ dependencies = [
  "rand",
  "rand_distr",
  "thiserror 2.0.21",
- 
+]
+
+[[package]]
 name = "cc-fall"
 version = "0.1.0"
 dependencies = [
