@@ -59,6 +59,12 @@ lines Cargo.lock 500
 git add Cargo.lock
 expect pass "msg: Cargo.lock not counted" msg "chore(deps): bump lockfile (#1)\n"
 
+git rm -q --cached Cargo.lock
+mkdir ai-logs
+lines ai-logs/ada.jsonl 500
+git add ai-logs/ada.jsonl
+expect pass "msg: ai-logs not counted" msg "chore(ai-logs): update prompt log (#1)\n"
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures test(s) failed"
     exit 1

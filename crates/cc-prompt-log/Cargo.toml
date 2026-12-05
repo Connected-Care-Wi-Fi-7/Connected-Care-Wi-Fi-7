@@ -1,0 +1,13 @@
+[package]
+name = "cc-prompt-log"
+description = "Logs AI agent prompts to per-member files in ai-logs/ and summarises them for pull requests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

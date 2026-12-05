@@ -1,5 +1,14 @@
 # These names select the in-memory implementations used by the integration test.
 csi_source = "fake"
+# "fake" fires on a fixed frame interval. "threshold" selects the TEMPORARY stub
+# in cc-fall, which stands in until Mariha's fall-classification model is ready.
 fall_classifier = "fake"
 aux_sensor = "fake"
 alert_sink = "fake"
+
+# Settings for fall_classifier = "threshold". Every key is optional; these are
+# the defaults. Uncomment to tune.
+# [threshold_fall]
+# min_drop_m = 0.8   # smallest height drop that counts as a fall, in metres
+# window_ms = 500    # time the drop must happen within
+# cooldown_ms = 2000 # quiet time per track after a fall

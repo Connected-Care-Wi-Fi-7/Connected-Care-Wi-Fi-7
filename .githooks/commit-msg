@@ -27,9 +27,10 @@ if printf '%s\n' "$msg" | grep -Eq '^Large-Commit: *[^ ]'; then
     exit 0
 fi
 
-# Added plus deleted lines, skipping binary files (shown as "-") and Cargo.lock.
+# Added plus deleted lines, skipping binary files (shown as "-"), Cargo.lock
+# and the prompt logs in ai-logs/, which grow by themselves.
 changed=$(git diff --cached --numstat -M |
-    awk '$1 != "-" && $3 !~ /(^|\/)Cargo\.lock$/ { n += $1 + $2 } END { print n + 0 }')
+    awk '$1 != "-" && $3 !~ /(^|\/)Cargo\.lock$/ && $3 !~ /^ai-logs\// { n += $1 + $2 } END { print n + 0 }')
 
 if [ "$changed" -gt "$limit" ]; then
     echo "error: this commit changes $changed lines; the limit is $limit" >&2

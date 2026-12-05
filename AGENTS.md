@@ -13,9 +13,12 @@ Connected Care Wi-Fi 7 is a UCL COMP0016 team project with Intel. It is a Rust a
 - `apps/viewer` (package `cc-viewer`): the Bevy app, split into plugins with a pipeline bridge fed by a fake source (see `docs/VIEWER.md`).
 - `crates/cc-core`: the shared data contracts, plug-in traits and plug-in config loader.
 - `crates/cc-mapping`: the room configuration and voxel grid.
+- `crates/cc-pipeline`: the headless stage wiring, latency metrics and runner, with fake stages for now (see `docs/PIPELINE.md`).
 - `crates/cc-sim`: the scripted scene loader and synthetic CSI source (see `docs/SIMULATOR.md`).
+- `crates/cc-fall`: the temporary stub threshold fall classifier, to be replaced by the external collaborator's model (see `docs/FALL_CLASSIFIER.md`).
+- `crates/cc-prompt-log`: developer tooling, not part of the pipeline. Logs AI agent prompts to `ai-logs/` and writes the PR prompt summary (see `docs/PROMPT_LOGGING.md`).
 
-The target architecture includes three future crates (`cc-dsp`, `cc-alerts`, and `cc-pipeline`). See `docs/ARCHITECTURE.md` for their planned responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
+The target architecture includes two future crates (`cc-dsp` and `cc-alerts`). See `docs/ARCHITECTURE.md` for their planned responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
 
 ## Read before changing anything
 
@@ -33,6 +36,7 @@ The Rust toolchain is pinned in `rust-toolchain.toml`; `rustup` installs it auto
 
 ```sh
 cargo run -p cc-viewer                                  # run the desktop app
+cargo run -p cc-pipeline -- config/plugins.example.toml # run the headless pipeline with fakes
 cargo fmt --all                                         # format
 cargo fmt --all -- --check                              # CI format check
 cargo clippy --workspace --all-targets -- -D warnings   # CI lint, warnings are errors
@@ -96,6 +100,8 @@ These are hard requirements (FR-05 local edge processing, FR-06 privacy-first te
 ## AI-assisted work
 
 The full rule is in "AI-assisted work" in `CONTRIBUTING.md`. In short: the human who submits the work is its author. Never act under an AI tool's own GitHub account, do not add `Co-Authored-By` trailers for AI tools to commits, do not add "Generated with ..." footers to pull requests, and never add links to AI tool sessions or chat threads, or hidden attribution comments. Every issue and pull request you draft must end with a short, plain one-line disclosure, for example "This was drafted by Claude and reviewed by me before being submitted."
+
+Prompts are logged to `ai-logs/<member>.jsonl` by the `cc-prompt-log` hook (see `docs/PROMPT_LOGGING.md`). Do not edit or delete other members' log files. Commit log changes in their own `chore(ai-logs): update prompt log (#<issue>)` commit, never mixed with other work, and never edit anything between the `<!-- ai-prompts:start -->` and `<!-- ai-prompts:end -->` markers in a PR body: CI writes it.
 
 ## Reviews
 
