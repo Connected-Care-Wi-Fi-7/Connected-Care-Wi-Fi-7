@@ -7,6 +7,8 @@ use crate::{SignalFrame, SignalSession};
 pub struct WaveletConfig {
     /// Number of Haar levels. The window is 2^levels frames, including the current frame.
     /// The Hampel history must retain the other frames in the window.
+    /// Use at most two levels for amplitude denoising. Soft-thresholded
+    /// reconstruction at three or more levels can yield negative amplitudes.
     /// Zero levels disable denoising.
     pub levels: u32,
     /// Soft threshold for amplitude detail coefficients, in linear amplitude units.

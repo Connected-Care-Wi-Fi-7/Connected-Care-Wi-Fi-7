@@ -1,6 +1,7 @@
-use std::{error::Error, f64::consts::PI, io, ops::Range, path::Path};
+use std::{error::Error, f64::consts::PI, io, ops::Range};
 
 use cc_core::CsiLayout;
+use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use plotters::{coord::Shift, prelude::*, style::register_font};
 
 use crate::SignalFrame;
@@ -12,19 +13,18 @@ const MISSING: RGBColor = RGBColor(206, 212, 220);
 type PlotResult<T> = Result<T, Box<dyn Error>>;
 type Canvas<'a> = DrawingArea<BitMapBackend<'a>, Shift>;
 
-/// Writes paired amplitude and phase heatmaps for one TX/RX link.
+/// Encodes paired amplitude and phase heatmaps for one TX/RX link as a PNG.
 ///
 /// Frames are borrowed in capture order. Supply the stage title and mark
 /// wrapped phase to fix its colour scale at −π to +π with distinct endpoints.
-pub(crate) fn plot_heatmap<'a>(
+pub(crate) fn render_heatmap<'a>(
     frames: impl IntoIterator<Item = &'a SignalFrame>,
     layout: &CsiLayout,
     tx: usize,
     rx: usize,
     stage_title: &str,
     wrapped_phase: bool,
-    path: &Path,
-) -> PlotResult<()> {
+) -> PlotResult<Vec<u8>> {
     let frames: Vec<_> = frames.into_iter().collect();
     if frames.is_empty() || layout.subcarrier_indices.is_empty() {
         return Err(
@@ -79,15 +79,9 @@ pub(crate) fn plot_heatmap<'a>(
         canvas.present()?;
     }
 
-    image::save_buffer_with_format(
-        path,
-        &pixels,
-        SIZE.0,
-        SIZE.1,
-        image::ColorType::Rgb8,
-        image::ImageFormat::Png,
-    )?;
-    Ok(())
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(&pixels, SIZE.0, SIZE.1, ExtendedColorType::Rgb8)?;
+    Ok(png)
 }
 
 fn capture_time_edges(frames: &[&SignalFrame]) -> PlotResult<Vec<f64>> {
@@ -258,11 +252,17 @@ fn draw_colour_key(area: &Canvas<'_>, panel: &Panel) -> PlotResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SignalSession, process_and_plot_frame, process_frame};
+    use crate::{ProcessAndPlotError, SignalSession, process_and_plot_frame, process_frame};
     use cc_core::{ComplexCsi, CsiFrame, CsiTensor};
     use rand::{RngExt, SeedableRng, rngs::SmallRng};
     use rand_distr::{Distribution, Normal};
-    use std::{f64::consts::TAU, path::PathBuf};
+    use std::{
+        env,
+        f64::consts::TAU,
+        fs,
+        path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     const CAPTURES: usize = 160;
     const SEED: u64 = 42;
@@ -419,8 +419,19 @@ mod tests {
         );
 
         let (tx, rx) = (0, 1);
-        let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../imgs");
-        let (session, spikes_by_capture) = synthetic_session(&output, tx, rx);
+        let configured_output = env::var_os("CC_DSP_HEATMAP_OUTPUT_DIR");
+        let temporary = configured_output.is_none();
+        let output = if let Some(path) = configured_output {
+            PathBuf::from(path)
+        } else {
+            let run = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+            let directory = env::temp_dir().join(format!("cc-dsp-{}-{run}", std::process::id()));
+            fs::create_dir(&directory)?;
+            fs::write(directory.join("01-input-tx1-rx0.png"), b"old plot")?;
+            fs::create_dir(directory.join("02-subcarriers-tx0-rx1.png"))?;
+            directory
+        };
+        let (mut session, spikes_by_capture) = synthetic_session(&output, tx, rx);
         assert_hampel_reduces_spikes(&session, &spikes_by_capture, tx, rx);
         let stages = [
             ("01-input", &session.inputs),
@@ -432,12 +443,30 @@ mod tests {
             ("07-background", &session.background_removed),
         ];
 
+        let stage_count = stages.len();
         for (name, buffer) in stages {
             assert_eq!(buffer.read_frames().len(), CAPTURES);
             let path = output.join(format!("{name}-tx{tx}-rx{rx}.png"));
             let png = image::ImageReader::open(path)?.with_guessed_format()?;
             assert_eq!(png.format(), Some(image::ImageFormat::Png));
             assert_eq!(png.into_dimensions()?, SIZE);
+        }
+        assert_eq!(fs::read_dir(&output)?.count(), stage_count);
+
+        let first_plot = output.join("01-input-tx0-rx1.png");
+        let previous_png = fs::read(&first_plot)?;
+        let latest = session.inputs.read_back().unwrap();
+        let duplicate = CsiFrame {
+            captured_at_ns: latest.captured_at_ns,
+            csi: CsiTensor::new(&session.layout, vec![None; latest.amplitudes.len()])?,
+        };
+        let result = process_and_plot_frame(duplicate, &mut session, tx, rx, &output);
+        assert!(matches!(result, Err(ProcessAndPlotError::Plotting { .. })));
+        assert_eq!(fs::read(&first_plot)?, previous_png);
+        assert_eq!(fs::read_dir(&output)?.count(), stage_count);
+
+        if temporary {
+            fs::remove_dir_all(output)?;
         }
         Ok(())
     }

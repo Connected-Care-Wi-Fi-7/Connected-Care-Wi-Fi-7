@@ -17,7 +17,7 @@ pub fn process_frame(
 - `process_frame` **consumes** the `CsiFrame` by value. It borrows the session mutably to update histories and background estimates. Submit frames in capture order, reuse the session for a single CSI stream, and create a fresh session if the stream or layout changes.
 - On success, the function returns an **owned** `ProcessedFrame`. Its tensor does not borrow from the input or session. You can send it downstream and immediately reuse the session. A frame whose tensor does not match the session layout returns an error.
 
-The pipeline converts complex samples to amplitude and phase, unwraps phase across tones and captures, subtracts a fitted linear phase offset, applies Hampel filtering and Haar denoising, then subtracts the running amplitude background.
+The pipeline converts complex samples to amplitude and phase, unwraps phase across tones and captures, subtracts a fitted linear phase offset, applies Hampel filtering and Haar denoising, then subtracts the running amplitude background. A CSI coefficient with a non-finite real or imaginary component is treated as missing before conversion.
 
 ### `process_and_plot_frame`
 
@@ -37,7 +37,7 @@ Each call consumes one `CsiFrame` and returns an owned `ProcessedFrame` on succe
 
 Each export writes seven PNGs for the selected link, covering input CSI, subcarrier unwrapping, temporal unwrapping, phase residuals, Hampel filtering, wavelet denoising, and background subtraction. Each PNG shows amplitude and phase against capture time and OFDM subcarrier index. The input phase uses a fixed −π to +π colour scale.
 
-The function creates `output_dir` as needed. For example, TX 0 / RX 1 exported to `imgs/` produces files from `imgs/01-input-tx0-rx1.png` through `imgs/07-background-tx0-rx1.png`. The next export to the same directory replaces that link's previous images. Keep plots derived from real captures local.
+Use a dedicated `output_dir`. Once all seven plots render, the function creates the directory as needed, removes its existing contents, and writes the new PNGs. For example, TX 0 / RX 1 exported to `imgs/` produces files from `imgs/01-input-tx0-rx1.png` through `imgs/07-background-tx0-rx1.png`. Use separate directories to retain plots for multiple links. Keep plots derived from real captures local.
 
 If processing fails, the function returns `ProcessAndPlotError::Processing`. If exporting fails after processing, `ProcessAndPlotError::Plotting` still contains the owned processed frame. Use that frame downstream and continue with the next capture.
 
@@ -75,7 +75,7 @@ loop:
 To regenerate the seven synthetic stage PNGs in an `imgs/` directory:
 
 ```sh
-cargo test -p cc-dsp --features history-heatmap writes_heatmaps_for_every_dsp_stage
+CC_DSP_HEATMAP_OUTPUT_DIR="$PWD/imgs" cargo test -p cc-dsp --features history-heatmap writes_heatmaps_for_every_dsp_stage
 ```
 
 ## Output fields
@@ -104,6 +104,8 @@ Read a tensor position with `output.signals.get(&layout, tx, rx, tone_offset)`. 
 | `ProcessedFrameExt::from_signal_frame` | Builds an owned `ProcessedFrame` from a borrowed residual frame and borrowed denoised amplitudes. Import the trait to call the method on `cc_core::ProcessedFrame`. |
 
 The history length applies to each queue. Four prior frames are enough for the full default five-frame Hampel window, and three prior frames are enough for the default two-level Haar window. For a real capture, choose a larger history if you want to see more time in the plot. A zero-length history disables snapshot storage and the stages that need previous snapshots.
+
+Use at most two Haar levels when amplitude denoising is enabled. Soft-thresholded reconstruction at three or more levels can return a negative amplitude even when every input amplitude is non-negative.
 
 ## Pending work
 

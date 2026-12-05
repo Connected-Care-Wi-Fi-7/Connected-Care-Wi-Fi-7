@@ -20,7 +20,6 @@ impl ProcessedFrameExt for ProcessedFrame {
         frame: &SignalFrame,
         denoised_amplitudes: &[Option<f64>],
     ) -> Result<Self, &'static str> {
-
         if denoised_amplitudes.len() != frame.amplitudes.len() {
             return Err("Denoised amplitude length does not match layout.");
         }

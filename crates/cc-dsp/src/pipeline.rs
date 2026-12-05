@@ -1,14 +1,23 @@
 use cc_core::{CsiFrame, CsiLayout, ProcessedFrame};
 
 #[cfg(feature = "history-heatmap")]
-use std::{error::Error, fs, io, path::Path};
+use std::{
+    env,
+    error::Error,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 #[cfg(feature = "history-heatmap")]
-use crate::history_heatmap::plot_heatmap;
+use crate::history_heatmap::render_heatmap;
 use crate::{
     ProcessedFrameExt, SignalFrame, SignalSession, hampel_filter, remove_background,
     remove_linear_offset, unwrap_over_frames, unwrap_over_subcarriers, wavelet_denoise,
 };
+
+#[cfg(feature = "history-heatmap")]
+static HEATMAP_DIRECTORY_UPDATE: Mutex<()> = Mutex::new(());
 
 /// Creates a DSP session with its own layout and bounded stage histories.
 pub fn create_session(layout: &CsiLayout, history_length: usize) -> SignalSession {
@@ -76,8 +85,9 @@ pub enum ProcessAndPlotError {
 
 /// Consumes a CSI frame and exports the retained stage history for a TX/RX link.
 ///
-/// Requires the `history-heatmap` feature and nonzero session history. Saves
-/// one PNG per stage in `output_dir`, replacing the previous PNGs for the link.
+/// Requires the `history-heatmap` feature and nonzero session history. Once all
+/// plots are rendered, clears `output_dir` and writes one PNG per stage.
+/// Use a dedicated output directory because existing contents are removed.
 /// The returned frame is owned. On an export failure it is available in the error.
 #[cfg(feature = "history-heatmap")]
 pub fn process_and_plot_frame(
@@ -115,7 +125,6 @@ fn plot_stage_heatmaps(
         )
         .into());
     }
-    fs::create_dir_all(output_dir)?;
     let stages = [
         ("01-input", "Input CSI", &session.inputs, true),
         (
@@ -155,19 +164,55 @@ fn plot_stage_heatmaps(
             false,
         ),
     ];
+    let mut plots = Vec::with_capacity(stages.len());
     for (name, title, buffer, wrapped) in stages {
-        let path = output_dir.join(format!("{name}-tx{tx}-rx{rx}.png"));
-        plot_heatmap(
+        let png = render_heatmap(
             buffer.read_frames(),
             &session.layout,
             tx,
             rx,
             title,
             wrapped,
-            &path,
         )?;
+        plots.push((format!("{name}-tx{tx}-rx{rx}.png"), png));
+    }
+
+    let _update = HEATMAP_DIRECTORY_UPDATE
+        .lock()
+        .map_err(|_| io::Error::other("Heatmap directory update lock was poisoned"))?;
+    let output_dir = clear_heatmap_directory(output_dir)?;
+    for (name, png) in plots {
+        fs::write(output_dir.join(name), png)?;
     }
     Ok(())
+}
+
+#[cfg(feature = "history-heatmap")]
+fn clear_heatmap_directory(output_dir: &Path) -> io::Result<PathBuf> {
+    let output_dir: PathBuf = output_dir.components().collect();
+    fs::create_dir_all(&output_dir)?;
+    if output_dir.symlink_metadata()?.is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Heatmap output path is a symbolic link",
+        ));
+    }
+    let output_dir = output_dir.canonicalize()?;
+    if env::current_dir()?.canonicalize()?.starts_with(&output_dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The heatmap output path is the working directory or one of its ancestors",
+        ));
+    }
+    for entry in fs::read_dir(&output_dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(output_dir)
 }
 
 #[cfg(test)]
@@ -232,6 +277,44 @@ mod tests {
             assert!((sample.dynamic_amplitude - expected_residual).abs() < 1e-12);
             assert!((sample.phase_rad.unwrap() - PHASE_RESIDUALS[tone]).abs() < 1e-12);
             assert_eq!(sample.variance, None);
+        }
+    }
+
+    #[test]
+    fn treats_non_finite_coefficients_as_missing_before_phase_processing() {
+        let layout = CsiLayout {
+            tx_count: 1,
+            rx_count: 1,
+            subcarrier_indices: vec![0, 1, 2, 3, 4],
+        };
+        let coefficients = [
+            (1.0, 0.0),
+            (1.0, 0.0),
+            (0.0, f64::INFINITY),
+            (f64::NEG_INFINITY, 0.0),
+            (f64::NAN, 0.0),
+        ];
+        let samples = coefficients
+            .into_iter()
+            .map(|(real, imaginary)| Some(ComplexCsi { real, imaginary }))
+            .collect();
+        let input = CsiFrame {
+            captured_at_ns: 0,
+            csi: CsiTensor::new(&layout, samples).unwrap(),
+        };
+        let mut session = create_session(&layout, 1);
+
+        let output = process_frame(input, &mut session).unwrap();
+
+        let raw = session.inputs.read_back().unwrap();
+        assert_eq!(raw.amplitudes, [Some(1.0), Some(1.0), None, None, None]);
+        assert_eq!(raw.phases, [Some(0.0), Some(0.0), None, None, None]);
+        for tone in 0..2 {
+            let sample = output.signals.get(&layout, 0, 0, tone).unwrap();
+            assert_eq!(sample.as_ref().unwrap().phase_rad, Some(0.0));
+        }
+        for tone in 2..5 {
+            assert!(output.signals.get(&layout, 0, 0, tone).unwrap().is_none());
         }
     }
 

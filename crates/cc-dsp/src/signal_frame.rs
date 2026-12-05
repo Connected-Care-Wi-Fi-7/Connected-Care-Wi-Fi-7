@@ -28,6 +28,7 @@ impl SignalFrame {
     }
 
     /// Converts complex CSI coefficients to linear amplitudes and wrapped phases.
+    /// A coefficient with a non-finite component is treated as missing.
     pub fn from_csi_frame(layout: &CsiLayout, frame: &CsiFrame) -> Result<Self, &'static str> {
         frame.csi.validate_for(layout)?;
 
@@ -47,7 +48,11 @@ impl SignalFrame {
         for tx in 0..layout.tx_count {
             for rx in 0..layout.rx_count {
                 for tone in 0..tone_count {
-                    let sample = frame.csi.get(layout, tx, rx, tone).and_then(Option::as_ref);
+                    let sample = frame
+                        .csi
+                        .get(layout, tx, rx, tone)
+                        .and_then(Option::as_ref)
+                        .filter(|value| value.real.is_finite() && value.imaginary.is_finite());
                     signal
                         .amplitudes
                         .push(sample.map(|value| value.real.hypot(value.imaginary)));
