@@ -43,6 +43,23 @@ pub enum LayoutError {
 }
 
 impl RadioLayout {
+    /// Router position in metres.
+    pub fn router(&self) -> [f64; 3] {
+        self.0.router
+    }
+    /// Receiver IDs and positions in declaration order.
+    pub fn receivers(&self) -> impl Iterator<Item = (&str, [f64; 3])> {
+        self.0.receivers.iter().map(|r| (r.id.as_str(), r.position))
+    }
+    /// Whether to add receiver noise.
+    pub fn noise_enabled(&self) -> bool {
+        self.0.noise_enabled
+    }
+    /// Whether path length attenuates amplitude.
+    pub fn distance_attenuation_enabled(&self) -> bool {
+        self.0.distance_attenuation_enabled
+    }
+
     /// Loads a local TOML layout.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, LayoutError> {
         Self::from_toml(&fs::read_to_string(path)?)
@@ -95,8 +112,13 @@ mod tests {
 
     #[test]
     fn switches_default_on_and_are_independent() {
-        let default = RadioLayout::from_toml(VALID).unwrap().0;
-        assert!(default.noise_enabled && default.distance_attenuation_enabled);
+        let default = RadioLayout::from_toml(VALID).unwrap();
+        assert_eq!(default.router(), [0., 0., 1.]);
+        assert_eq!(
+            default.receivers().collect::<Vec<_>>(),
+            [("desk", [2., 0., 1.])]
+        );
+        assert!(default.noise_enabled() && default.distance_attenuation_enabled());
         for noise in [true, false] {
             for attenuation in [true, false] {
                 let text = format!(
