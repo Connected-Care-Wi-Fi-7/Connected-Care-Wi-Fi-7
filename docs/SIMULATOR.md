@@ -78,7 +78,7 @@ position = [3.0, 0.0, 1.0]
 
 Coordinates are finite metres from the designated floor corner, with x and y along the floor edges and z upwards. Add one receiver table per link, with a unique non-empty string ID. Both switches default to true. The single-source constructor uses the example geometry. Existing scenes use the v2 model when replayed.
 
-Each ID maps to an independently polled source sharing the scene and frame schedule. Enabled noise uses the v1 SplitMix64 sequence seeded by the run seed XOR the frame timestamp, adding samples in [-0.01, 0.01) to the real and imaginary components. Configured links first mix the run seed with a stable FNV-1a hash of the receiver ID. Each radio therefore has a repeatable receiver-specific noise sequence. Moving a radio or reordering the layout preserves its noise sequence. Renaming a receiver changes its noise seed. Disable noise for seed-independent geometric comparisons. Replay is bitwise reproducible within the same build.
+Each ID maps to an independently polled source sharing the scene and frame schedule. Enabled noise uses SplitMix64 and adds samples in [-0.01, 0.01) to each component. Configured links mix the run seed with the SplitMix64 finalizer before XOR with the receiver ID’s FNV-1a hash. Each frame mixes the resulting seed again before XOR with its timestamp. Each radio therefore has a repeatable receiver-specific noise sequence. Moving a radio or reordering the layout preserves its noise sequence. Renaming a receiver changes its noise seed. Disable noise for seed-independent geometric comparisons. Replay is bitwise reproducible within the same build.
 
 ## Model limits
 

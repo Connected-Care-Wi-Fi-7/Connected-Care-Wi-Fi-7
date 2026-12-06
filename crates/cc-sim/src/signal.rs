@@ -110,7 +110,7 @@ impl SyntheticSignal {
             return Err(SignalError::PathOverflow);
         }
 
-        let mut noise = Noise(self.seed ^ time_ns);
+        let mut noise = Noise(mix64(self.seed) ^ time_ns);
         let layout = &self.session.layout;
         let values = layout
             .subcarrier_indices
@@ -159,16 +159,20 @@ fn bounded_metres(value: f64) -> f64 {
     value / (1.0 + value.abs())
 }
 
+/// SplitMix64 finalizer for deterministic seed mixing.
+pub(crate) fn mix64(mut bits: u64) -> u64 {
+    bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    bits ^ (bits >> 31)
+}
+
 struct Noise(u64);
 
 impl Noise {
     fn sample(&mut self) -> f64 {
         // SplitMix64, using the high 53 bits to form a uniform fraction in [0, 1).
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut bits = self.0;
-        bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        bits ^= bits >> 31;
+        let bits = mix64(self.0);
         let unit = (bits >> 11) as f64 / ((1_u64 << 53) as f64);
         (2.0 * unit - 1.0) * NOISE_AMPLITUDE
     }
