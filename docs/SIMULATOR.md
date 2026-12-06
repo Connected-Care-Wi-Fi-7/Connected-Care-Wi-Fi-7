@@ -82,4 +82,4 @@ Each ID maps to an independently polled source sharing the scene and frame sched
 
 ## Model limits
 
-The attenuation and reflection weights are synthetic. Walls, furniture, antenna patterns, shared interference, hardware calibration and physical clock synchronisation are outside the model. Equal path lengths can produce identical phases. Report results as simulator-verified.
+The attenuation and reflection weights are synthetic. Reflected amplitude decays with total path length as 1/(1 + d1 + d2), while a simple bistatic spreading model scales it approximately as 1/(d1 × d2) for leg lengths d1 and d2 in metres. Walls, furniture, antenna patterns, shared interference, hardware calibration and physical clock synchronisation are outside the model. Equal path lengths can produce identical phases. Report results as simulator-verified.
