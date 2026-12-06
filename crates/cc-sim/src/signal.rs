@@ -183,6 +183,20 @@ mod path_tests {
     use super::*;
 
     #[test]
+    fn defaults_match_example_layout() {
+        let layout =
+            crate::RadioLayout::from_toml(include_str!("../layouts/one-receiver.toml")).unwrap();
+        let signal = SyntheticSignal::new(0);
+        assert_eq!(signal.router, layout.router());
+        assert_eq!(
+            layout.receivers().collect::<Vec<_>>(),
+            [("rx1", signal.receiver)]
+        );
+        assert_eq!(signal.attenuate, layout.distance_attenuation_enabled());
+        assert_eq!(signal.noise_enabled, layout.noise_enabled());
+    }
+
+    #[test]
     fn direct_and_midpoint_paths_match_complex_phase_and_weights() {
         let empty = Scene::from_toml("duration_ms=1\noccupants=[]").unwrap();
         let occupied = Scene::from_toml(
