@@ -69,6 +69,9 @@ impl RadioLayout {
     }
 
     /// Parses and validates a TOML layout.
+    ///
+    /// # Errors
+    /// Returns an error for malformed TOML or invalid receiver identities or geometry.
     pub fn from_toml(text: &str) -> Result<Self, LayoutError> {
         let file: LayoutFile = toml::from_str(text)?;
         if file.receivers.is_empty() {
