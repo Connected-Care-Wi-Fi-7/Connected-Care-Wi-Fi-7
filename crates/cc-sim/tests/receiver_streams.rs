@@ -76,6 +76,20 @@ fn moving_receiver_two_changes_only_its_frames() {
     let first = record(42, 3, 2, false, true, true);
     let moved = record(42, 3, 5, false, true, true);
     assert_ne!(first["rx2"], moved["rx2"]);
+    let baseline = record(42, 3, 2, false, false, true);
+    let moved_baseline = record(42, 3, 5, false, false, true);
+    for (frame, (_, tones)) in first["rx2"].iter().enumerate() {
+        for (tone, &(real, imag)) in tones.iter().enumerate() {
+            let (br, bi) = baseline["rx2"][frame].1[tone];
+            let (mr, mi) = moved["rx2"][frame].1[tone];
+            let (mbr, mbi) = moved_baseline["rx2"][frame].1[tone];
+            for (a, b, c, d) in [(real, br, mr, mbr), (imag, bi, mi, mbi)] {
+                let noise = f64::from_bits(a) - f64::from_bits(b);
+                let moved_noise = f64::from_bits(c) - f64::from_bits(d);
+                assert!((noise - moved_noise).abs() < 1e-14);
+            }
+        }
+    }
     for id in ["rx1", "rx3"] {
         assert_eq!(first[id], moved[id]);
     }
