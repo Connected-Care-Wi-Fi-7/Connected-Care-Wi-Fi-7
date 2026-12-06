@@ -68,12 +68,8 @@ impl SyntheticSignal {
         self
     }
 
-    pub(crate) fn with_link(
-        mut self,
-        router: [f64; 3],
-        receiver: [f64; 3],
-        attenuate: bool,
-    ) -> Self {
+    /// Sets router and receiver positions in metres and enables or disables attenuation.
+    pub fn with_link(mut self, router: [f64; 3], receiver: [f64; 3], attenuate: bool) -> Self {
         self.router = router;
         self.receiver = receiver;
         self.attenuate = attenuate;
