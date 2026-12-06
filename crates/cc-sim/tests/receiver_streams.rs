@@ -15,7 +15,11 @@ fn record(
     let mut text = format!(
         "router=[0,0,1]\nnoise_enabled={noise}\ndistance_attenuation_enabled={attenuation}\n"
     );
-    for id in 1..=count {
+    let mut ids: Vec<_> = (1..=count).collect();
+    if reverse {
+        ids.reverse();
+    }
+    for id in ids {
         let x = if id == 2 { second_x } else { id };
         text.push_str(&format!("[[receivers]]\nid='rx{id}'\nposition=[{x},2,1]\n"));
     }
