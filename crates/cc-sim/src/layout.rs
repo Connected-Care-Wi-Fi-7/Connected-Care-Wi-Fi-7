@@ -93,7 +93,7 @@ impl RadioLayout {
                     index + 1
                 )));
             }
-            if !ids.insert(id) {
+            if !ids.insert(id.trim()) {
                 return Err(LayoutError::Invalid(format!(
                     "duplicate receiver ID {id:?}"
                 )));
@@ -123,6 +123,7 @@ mod tests {
                 .contains("desk")
         );
         for invalid in [
+            format!("{VALID}\n[[receivers]]\nid='desk '\nposition=[2,2,1]"),
             VALID.replace("router", "unknown"),
             VALID.replace("'desk'", "''"),
             VALID.replace("[2,0,1]", "[nan,0,1]"),
