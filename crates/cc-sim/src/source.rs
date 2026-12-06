@@ -33,9 +33,7 @@ impl SimulatedSource {
     /// Returns [`InvalidFrameRate`] if the rate is zero or exceeds one frame
     /// per nanosecond.
     pub fn new(scene: Scene, frame_rate_hz: u64, seed: u64) -> Result<Self, InvalidFrameRate> {
-        if !(1..=NANOS_PER_SECOND).contains(&frame_rate_hz) {
-            return Err(InvalidFrameRate { frame_rate_hz });
-        }
+        validate_frame_rate(frame_rate_hz)?;
 
         Ok(Self {
             scene: Arc::new(scene),
@@ -51,7 +49,8 @@ impl SimulatedSource {
         seed: u64,
         layout: &RadioLayout,
     ) -> Result<BTreeMap<String, Self>, InvalidFrameRate> {
-        let template = Self::new(scene, frame_rate_hz, seed)?;
+        validate_frame_rate(frame_rate_hz)?;
+        let scene = Arc::new(scene);
         let config = &layout.0;
         Ok(config
             .receivers
@@ -67,7 +66,7 @@ impl SimulatedSource {
                 (
                     receiver.id.clone(),
                     Self {
-                        scene: Arc::clone(&template.scene),
+                        scene: Arc::clone(&scene),
                         signal,
                         frame_rate_hz,
                         next_frame: 0,
@@ -76,6 +75,13 @@ impl SimulatedSource {
             })
             .collect())
     }
+}
+
+fn validate_frame_rate(frame_rate_hz: u64) -> Result<(), InvalidFrameRate> {
+    if !(1..=NANOS_PER_SECOND).contains(&frame_rate_hz) {
+        return Err(InvalidFrameRate { frame_rate_hz });
+    }
+    Ok(())
 }
 
 impl CsiSource for SimulatedSource {
