@@ -12,10 +12,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         SimulatedSource::from_layout(Scene::load(scene)?, 2, 42, &RadioLayout::load(layout)?)?;
     for (id, mut source) in streams {
         while let CsiPoll::Frame(frame) = source.poll_frame()? {
+            let tone = frame
+                .csi
+                .get(&source.session().layout, 0, 0, 0)
+                .and_then(Option::as_ref)
+                .ok_or("missing first tone")?;
             println!(
-                "{id} {} ns {:?}",
-                frame.captured_at_ns,
-                frame.csi.get(&source.session().layout, 0, 0, 0)
+                "{id} {} ns real={} imaginary={}",
+                frame.captured_at_ns, tone.real, tone.imaginary
             );
         }
     }
