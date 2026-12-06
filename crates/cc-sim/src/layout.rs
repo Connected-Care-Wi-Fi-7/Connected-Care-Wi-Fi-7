@@ -85,6 +85,9 @@ impl RadioLayout {
                 "router coordinates must be finite".into(),
             ));
         }
+        if file.router[2] < 0. {
+            return Err(LayoutError::Invalid("router is below floor level".into()));
+        }
         for (index, receiver) in file.receivers.iter().enumerate() {
             let id = &receiver.id;
             if id.trim().is_empty() {
@@ -96,6 +99,16 @@ impl RadioLayout {
             if !ids.insert(id.trim()) {
                 return Err(LayoutError::Invalid(format!(
                     "duplicate receiver ID {id:?}"
+                )));
+            }
+            if receiver.position[2] < 0. {
+                return Err(LayoutError::Invalid(format!(
+                    "receiver {id:?} is below floor level"
+                )));
+            }
+            if receiver.position == file.router {
+                return Err(LayoutError::Invalid(format!(
+                    "receiver {id:?} coincides with router"
                 )));
             }
             if !receiver.position.iter().all(|x| x.is_finite()) {
@@ -123,6 +136,9 @@ mod tests {
                 .contains("desk")
         );
         for invalid in [
+            VALID.replace("[0,0,1]", "[0,0,-1]"),
+            VALID.replace("[2,0,1]", "[2,0,-1]"),
+            VALID.replace("[2,0,1]", "[0,0,1]"),
             format!("{VALID}\n[[receivers]]\nid='desk '\nposition=[2,2,1]"),
             VALID.replace("router", "unknown"),
             VALID.replace("'desk'", "''"),
