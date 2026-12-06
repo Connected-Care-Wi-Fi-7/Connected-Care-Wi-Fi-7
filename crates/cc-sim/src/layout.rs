@@ -61,6 +61,9 @@ impl RadioLayout {
     }
 
     /// Loads a local TOML layout.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be read or its contents cannot be parsed or validated.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, LayoutError> {
         Self::from_toml(&fs::read_to_string(path)?)
     }
