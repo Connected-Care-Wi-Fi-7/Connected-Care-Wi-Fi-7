@@ -39,7 +39,7 @@ pub enum LayoutError {
     Parse(#[from] toml::de::Error),
     /// Layout violates a geometry or identity constraint.
     #[error("{0}")]
-    Invalid(&'static str),
+    Invalid(String),
 }
 
 impl RadioLayout {
@@ -69,22 +69,34 @@ impl RadioLayout {
     pub fn from_toml(text: &str) -> Result<Self, LayoutError> {
         let file: LayoutFile = toml::from_str(text)?;
         if file.receivers.is_empty() {
-            return Err(LayoutError::Invalid("at least one receiver is required"));
+            return Err(LayoutError::Invalid(
+                "at least one receiver is required".into(),
+            ));
         }
         let mut ids = HashSet::new();
-        for receiver in &file.receivers {
-            if receiver.id.trim().is_empty() || !ids.insert(&receiver.id) {
-                return Err(LayoutError::Invalid(
-                    "receiver IDs must be non-empty and unique",
-                ));
-            }
+        if !file.router.iter().all(|x| x.is_finite()) {
+            return Err(LayoutError::Invalid(
+                "router coordinates must be finite".into(),
+            ));
         }
-        if std::iter::once(&file.router)
-            .chain(file.receivers.iter().map(|r| &r.position))
-            .flatten()
-            .any(|x| !x.is_finite())
-        {
-            return Err(LayoutError::Invalid("radio coordinates must be finite"));
+        for (index, receiver) in file.receivers.iter().enumerate() {
+            let id = &receiver.id;
+            if id.trim().is_empty() {
+                return Err(LayoutError::Invalid(format!(
+                    "receiver {} has an empty ID",
+                    index + 1
+                )));
+            }
+            if !ids.insert(id) {
+                return Err(LayoutError::Invalid(format!(
+                    "duplicate receiver ID {id:?}"
+                )));
+            }
+            if !receiver.position.iter().all(|x| x.is_finite()) {
+                return Err(LayoutError::Invalid(format!(
+                    "receiver {id:?} coordinates must be finite"
+                )));
+            }
         }
         Ok(Self(file))
     }
@@ -98,6 +110,12 @@ mod tests {
 
     #[test]
     fn validates_receiver_identity_and_geometry() {
+        assert!(
+            RadioLayout::from_toml(&VALID.replace("[2,0,1]", "[nan,0,1]"))
+                .unwrap_err()
+                .to_string()
+                .contains("desk")
+        );
         for invalid in [
             VALID.replace("router", "unknown"),
             VALID.replace("'desk'", "''"),
