@@ -9,6 +9,7 @@ mod dashboard_sink;
 mod fake_source;
 mod scene;
 mod telemetry;
+mod theme;
 mod ui;
 
 use std::{env, path::PathBuf};
@@ -39,6 +40,7 @@ fn main() -> Result<()> {
             ..Default::default()
         }))
         .add_plugins((
+            theme::ThemePlugin::new(PathBuf::from(theme::DEFAULT_PATH)),
             bridge::BridgePlugin,
             alert_log::AlertLogPlugin,
             fake_source,

@@ -1031,3 +1031,71 @@ pub struct ThemeFile {
     pub message: Option<String>,
 }
 
+/// Loads the theme and applies it to egui whenever it changes.
+pub struct ThemePlugin {
+    path: PathBuf,
+}
+
+impl ThemePlugin {
+    /// Uses the theme file at `path` if it exists.
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+/// Whether egui has loaded the Inter fonts. egui loads fonts at the start of
+/// the pass after `set_fonts`, so panels must wait one pass before using them.
+#[derive(Resource, Debug, Default)]
+pub struct FontsReady(pub bool);
+
+/// Run condition: the Inter fonts are loaded.
+pub fn fonts_ready(ready: Res<FontsReady>) -> bool {
+    ready.0
+}
+
+/// Systems that apply the theme to egui. Panels run after this set.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ApplyTheme;
+
+impl Plugin for ThemePlugin {
+    fn build(&self, app: &mut App) {
+        let (theme, message) = load(&self.path);
+        if let Some(message) = &message {
+            warn!("{message}");
+        }
+        app.insert_resource(theme)
+            .insert_resource(ThemeFile {
+                path: self.path.clone(),
+                message,
+            })
+            .init_resource::<FontsReady>()
+            .add_systems(EguiPrimaryContextPass, apply_to_egui.in_set(ApplyTheme));
+    }
+}
+
+fn apply_to_egui(
+    mut contexts: EguiContexts,
+    theme: Res<Theme>,
+    mut fonts: ResMut<FontsReady>,
+    mut fonts_set: Local<bool>,
+    mut applied: Local<Option<Theme>>,
+) -> Result {
+    let ctx = contexts.ctx_mut()?;
+    if !*fonts_set {
+        ctx.set_fonts(font_definitions());
+        ctx.set_theme(egui::ThemePreference::Light);
+        *fonts_set = true;
+        // The new fonts take effect next pass; the style uses them, so wait too.
+        return Ok(());
+    }
+    if !fonts.0 {
+        fonts.0 = true;
+    }
+    if applied.as_ref() != Some(&*theme) {
+        let style = theme.egui_style();
+        ctx.all_styles_mut(|current| *current = style.clone());
+        *applied = Some(theme.clone());
+    }
+    Ok(())
+}
+
