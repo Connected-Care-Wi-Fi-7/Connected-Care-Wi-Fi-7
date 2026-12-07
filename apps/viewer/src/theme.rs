@@ -874,3 +874,160 @@ impl Theme {
         }
     }
 
+    /// The egui style built from these tokens.
+    pub fn egui_style(&self) -> egui::Style {
+        use egui::{Stroke, TextStyle, style::WidgetVisuals};
+
+        let mut style = egui::Style {
+            visuals: egui::Visuals::light(),
+            ..Default::default()
+        };
+        style.text_styles = [
+            (TextStyle::Small, self.font(TypeStep::Meta)),
+            (TextStyle::Body, self.font(TypeStep::Body)),
+            (TextStyle::Button, self.font(TypeStep::Body)),
+            (TextStyle::Heading, self.strong(TypeStep::Panel)),
+            (TextStyle::Monospace, self.mono()),
+        ]
+        .into();
+
+        let unit = self.size.spacing;
+        let spacing = &mut style.spacing;
+        spacing.item_spacing = egui::vec2(unit, unit * 0.75);
+        spacing.button_padding = egui::vec2(unit * 1.5, unit * 0.5);
+        // WCAG 2.2 (2.5.8): targets at least 24 x 24.
+        spacing.interact_size.y = spacing.interact_size.y.max(24.0);
+        spacing.window_margin = egui::Margin::same((unit * 2.0) as i8);
+        spacing.menu_margin = egui::Margin::same(unit as i8);
+
+        let radius = self.radius();
+        let visuals = &mut style.visuals;
+        visuals.override_text_color = None;
+        visuals.weak_text_color = Some(self.text.muted.egui());
+        visuals.panel_fill = self.surface.panel.egui();
+        visuals.window_fill = self.surface.panel.egui();
+        visuals.extreme_bg_color = self.surface.canvas.egui();
+        visuals.text_edit_bg_color = Some(self.surface.panel.egui());
+        visuals.faint_bg_color = self.surface.raised.egui();
+        visuals.code_bg_color = self.surface.raised.egui();
+        visuals.window_stroke = Stroke::new(1.0, self.line.subtle.egui());
+        visuals.window_corner_radius = radius;
+        visuals.menu_corner_radius = radius;
+        visuals.window_shadow = self.card_shadow();
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: self.surface.shadow.egui_alpha(20),
+        };
+        visuals.hyperlink_color = self.accent.selection.egui();
+        visuals.warn_fg_color = self.alarm.medium.egui();
+        visuals.error_fg_color = self.alarm.high.egui();
+        visuals.selection.bg_fill = self.accent.tint.egui();
+        visuals.selection.stroke = Stroke::new(1.0, self.accent.selection.egui());
+        visuals.slider_trailing_fill = true;
+        visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+
+        let accent = self.accent.selection.egui();
+        let widget = |fill: Rgb, weak: Rgb, stroke: Stroke, fg: Stroke, expansion| WidgetVisuals {
+            bg_fill: fill.egui(),
+            weak_bg_fill: weak.egui(),
+            bg_stroke: stroke,
+            corner_radius: radius,
+            fg_stroke: fg,
+            expansion,
+        };
+        let widgets = &mut visuals.widgets;
+        widgets.noninteractive = widget(
+            self.surface.panel,
+            self.surface.panel,
+            Stroke::new(1.0, self.line.subtle.egui()),
+            Stroke::new(1.0, self.text.primary.egui()),
+            0.0,
+        );
+        widgets.inactive = widget(
+            self.line.subtle,
+            self.accent.tint,
+            Stroke::NONE,
+            Stroke::new(1.0, accent),
+            0.0,
+        );
+        widgets.hovered = widget(
+            self.line.subtle,
+            self.line.subtle,
+            Stroke::new(1.0, accent),
+            Stroke::new(1.5, accent),
+            1.0,
+        );
+        widgets.active = widget(
+            self.accent.soft,
+            self.line.subtle,
+            Stroke::new(1.0, accent),
+            Stroke::new(2.0, accent),
+            1.0,
+        );
+        widgets.open = widgets.hovered;
+        style
+    }
+}
+
+/// Inter (SIL OFL 1.1, `assets/fonts/`) first, with egui's default fonts as fallback.
+pub fn font_definitions() -> egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "Inter-Regular".into(),
+        Arc::new(FontData::from_static(INTER_REGULAR)),
+    );
+    fonts.font_data.insert(
+        STRONG_FAMILY.into(),
+        Arc::new(FontData::from_static(INTER_SEMIBOLD)),
+    );
+    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+    let fallback = proportional.clone();
+    proportional.insert(0, "Inter-Regular".into());
+    let mut strong = vec![STRONG_FAMILY.to_owned()];
+    strong.extend(fallback);
+    fonts
+        .families
+        .insert(FontFamily::Name(STRONG_FAMILY.into()), strong);
+    fonts
+}
+
+/// Reads the theme file. A missing file gives the defaults and no message; an
+/// unreadable or invalid file gives the defaults and a message for the user.
+pub fn load(path: &Path) -> (Theme, Option<String>) {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return (Theme::default(), None),
+        Err(err) => {
+            let message = format!(
+                "{}: {}. Using the default theme.",
+                path.display(),
+                ThemeError::Read(err)
+            );
+            return (Theme::default(), Some(message));
+        }
+    };
+    match Theme::from_toml(&text) {
+        Ok(theme) => (theme, None),
+        Err(err) => (
+            Theme::default(),
+            Some(format!(
+                "{} is invalid: {err}. Using the default theme.",
+                path.display()
+            )),
+        ),
+    }
+}
+
+/// The theme file in use and any problem reading it.
+#[derive(Resource, Debug, Clone)]
+pub struct ThemeFile {
+    /// Path of the local theme file.
+    pub path: PathBuf,
+    /// Shown in the top bar when the file could not be used.
+    pub message: Option<String>,
+}
+
