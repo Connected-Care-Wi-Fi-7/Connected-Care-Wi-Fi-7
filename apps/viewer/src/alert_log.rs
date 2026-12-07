@@ -32,8 +32,9 @@ pub struct AlertLog {
     entries: VecDeque<AlertEntry>,
     unacknowledged: usize,
     worst_latency: Option<Duration>,
-    /// IDs that arrived since the alert panel last confirmed what it drew.
-    unconfirmed: Vec<u64>,
+    /// IDs that arrived and have not yet been drawn by the alert panel,
+    /// oldest first.
+    unconfirmed: VecDeque<u64>,
 }
 
 impl AlertLog {
@@ -41,12 +42,15 @@ impl AlertLog {
     ///
     /// An alert whose ID is already in the log is not added again: a sink
     /// that retries after a missed confirmation resends the same alert. Either
-    /// way the ID waits for the panel to confirm it.
+    /// way the ID waits until the panel draws its row.
     pub fn push(&mut self, alert: Alert, latency: Option<Duration>) {
-        self.unconfirmed.push(alert.id);
-        // A collapsed panel confirms nothing; keep this as bounded as the log.
-        if self.unconfirmed.len() > MAX_ALERTS {
-            self.unconfirmed.remove(0);
+        if !self.unconfirmed.contains(&alert.id) {
+            self.unconfirmed.push_back(alert.id);
+            // Rows that are never drawn are never confirmed; keep this as
+            // bounded as the log.
+            if self.unconfirmed.len() > MAX_ALERTS {
+                self.unconfirmed.pop_front();
+            }
         }
         if self.entries.iter().any(|e| e.alert.id == alert.id) {
             return;
@@ -93,10 +97,19 @@ impl AlertLog {
         self.unacknowledged
     }
 
-    /// Takes the IDs that arrived since the last call, so the alert panel can
-    /// confirm them once it has drawn them.
-    pub fn take_unconfirmed(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.unconfirmed)
+    /// Takes the waiting IDs among `drawn`, the alerts whose rows the panel
+    /// has just drawn, so it can confirm them as displayed. Alerts that were
+    /// not drawn (scrolled out of view or hidden by a filter) keep waiting.
+    pub fn confirm_drawn(&mut self, drawn: &[u64]) -> Vec<u64> {
+        let mut confirmed = Vec::new();
+        self.unconfirmed.retain(|id| {
+            let shown = drawn.contains(id);
+            if shown {
+                confirmed.push(*id);
+            }
+            !shown
+        });
+        confirmed
     }
 
     /// The highest alert latency seen this session, if any was measured.
@@ -206,11 +219,44 @@ mod tests {
     fn a_resent_alert_is_not_added_twice_but_is_confirmed_again() {
         let mut log = AlertLog::default();
         log.push(alert(1), None);
-        assert_eq!(log.take_unconfirmed(), vec![1]);
+        assert_eq!(log.confirm_drawn(&[1]), vec![1]);
         log.push(alert(1), None);
         assert_eq!(ids(&log), vec![1]);
         assert_eq!(log.unacknowledged(), 1);
-        assert_eq!(log.take_unconfirmed(), vec![1]);
-        assert!(log.take_unconfirmed().is_empty());
+        assert_eq!(log.confirm_drawn(&[1]), vec![1]);
+        assert!(log.confirm_drawn(&[1]).is_empty());
+    }
+
+    #[test]
+    fn only_drawn_alerts_are_confirmed() {
+        let mut log = AlertLog::default();
+        for id in 1..=3 {
+            log.push(alert(id), None);
+        }
+        // Alert 1 is scrolled out of view or filtered out.
+        assert_eq!(log.confirm_drawn(&[3, 2]), vec![2, 3]);
+        assert!(log.confirm_drawn(&[3, 2]).is_empty());
+        // Once its row is drawn, it is confirmed.
+        assert_eq!(log.confirm_drawn(&[1]), vec![1]);
+    }
+
+    #[test]
+    fn a_resend_before_drawing_waits_once() {
+        let mut log = AlertLog::default();
+        log.push(alert(1), None);
+        log.push(alert(1), None);
+        assert_eq!(log.confirm_drawn(&[1]), vec![1]);
+    }
+
+    #[test]
+    fn waiting_ids_are_capped_like_the_log() {
+        let mut log = AlertLog::default();
+        for id in 0..=MAX_ALERTS as u64 {
+            log.push(alert(id), None);
+        }
+        let all: Vec<u64> = (0..=MAX_ALERTS as u64).collect();
+        let confirmed = log.confirm_drawn(&all);
+        assert_eq!(confirmed.len(), MAX_ALERTS);
+        assert_eq!(confirmed.first(), Some(&1), "the oldest is dropped");
     }
 }

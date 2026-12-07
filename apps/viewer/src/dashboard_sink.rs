@@ -121,12 +121,13 @@ mod tests {
         (app, tx)
     }
 
-    /// Runs one frame, then confirms everything the log received, as the
-    /// panel does after drawing.
+    /// Runs one frame, then confirms every row, as the panel does when all
+    /// of them fit on screen.
     fn draw_frame(app: &mut App, confirmations: &AlertConfirmations) {
         app.update();
         let mut log = app.world_mut().resource_mut::<crate::alert_log::AlertLog>();
-        for id in log.take_unconfirmed() {
+        let drawn: Vec<u64> = log.entries().iter().map(|e| e.alert.id).collect();
+        for id in log.confirm_drawn(&drawn) {
             confirmations.confirm(id);
         }
     }

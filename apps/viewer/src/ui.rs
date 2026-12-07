@@ -168,8 +168,9 @@ fn map_labels(
 /// The live alert feed, newest first, with an acknowledge button per alert.
 ///
 /// Once the feed has been drawn, with the window open and not collapsed, the
-/// alerts that arrived since the last frame are confirmed as displayed to the
-/// dashboard sink.
+/// alerts whose rows were actually drawn are confirmed as displayed to the
+/// dashboard sink. Rows scrolled out of view or hidden by the filter are not
+/// confirmed.
 fn alert_panel(
     mut contexts: EguiContexts,
     mut log: ResMut<AlertLog>,
@@ -193,10 +194,11 @@ fn alert_panel(
                 .collect();
             if shown.is_empty() {
                 ui.weak("No alerts");
-                return;
+                return Vec::new();
             }
 
             let mut acknowledge = None;
+            let mut drawn = Vec::new();
             // Only the visible rows are laid out, so a long log stays cheap.
             let row_height = ui.spacing().interact_size.y;
             egui::ScrollArea::vertical().auto_shrink(false).show_rows(
@@ -206,6 +208,7 @@ fn alert_panel(
                 |ui, rows| {
                     for &i in &shown[rows] {
                         let entry = &log.entries()[i];
+                        drawn.push(entry.alert.id);
                         // Keyed by alert ID, so a new alert arriving at the top
                         // cannot move a click onto a different row.
                         ui.push_id(entry.alert.id, |ui| {
@@ -219,11 +222,11 @@ fn alert_panel(
             if let Some(id) = acknowledge {
                 log.acknowledge(id);
             }
+            drawn
         })
-        .and_then(|response| response.inner)
-        .is_some();
-    if drawn && let Some(confirmations) = confirmations {
-        for id in log.take_unconfirmed() {
+        .and_then(|response| response.inner);
+    if let (Some(drawn), Some(confirmations)) = (drawn, confirmations) {
+        for id in log.confirm_drawn(&drawn) {
             confirmations.confirm(id);
         }
     }
