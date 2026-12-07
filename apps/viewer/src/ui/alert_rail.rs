@@ -177,3 +177,117 @@ fn time(alarm: &Alarm) -> String {
         .map_or_else(|| "-".to_owned(), widgets::session_seconds)
 }
 
+/// The care-alert pop-up (Figma "Dashboard notification state"), shown over
+/// everything for the newest open possible fall until it is acknowledged or
+/// dismissed. Dismissing keeps the alarm open in the rail.
+pub(super) fn popup(ctx: &egui::Context, theme: &Theme, alarms: &mut Alarms, now: f64) {
+    let Some(alarm) = alarms.popup().cloned() else {
+        return;
+    };
+    enum Action {
+        Acknowledge,
+        Dismiss,
+    }
+    let mut action = None;
+    let reduced = theme.behaviour.reduced_motion;
+    let stroke = if reduced || flash_on(now, theme.behaviour.flash_hz) {
+        Stroke::new(2.0, theme.alarm.high.egui())
+    } else {
+        Stroke::new(2.0, theme.alarm.high_line.egui())
+    };
+    let frame = Frame::NONE
+        .fill(theme.surface.panel.egui())
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(widgets::margin(theme.space(2.0)) as u8))
+        .inner_margin(Margin::same(widgets::margin(theme.space(4.0))))
+        .shadow(theme.danger_shadow());
+    let response = egui::Modal::new(egui::Id::new(("care-alert", alarm.id)))
+        .backdrop_color(theme.text.primary.egui_alpha(110))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.spacing_mut().item_spacing.y = theme.space(1.5);
+            ui.horizontal(|ui| {
+                widgets::priority_icon(ui, theme, Priority::High, 32.0);
+                ui.label(
+                    RichText::new("High priority")
+                        .font(theme.strong(TypeStep::Meta))
+                        .color(theme.alarm.high.egui()),
+                );
+                ui.label(widgets::muted(theme, "· Active"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(widgets::number(
+                        theme,
+                        format!("Detected at {}", time(&alarm)),
+                        Tone::Muted,
+                    ));
+                });
+            });
+            ui.label(
+                RichText::new("A person may have fallen")
+                    .font(theme.strong(TypeStep::Page))
+                    .color(theme.alarm.high.egui()),
+            );
+            ui.label(widgets::muted(
+                theme,
+                "Movement in the Wi-Fi signal suggests someone may need immediate assistance.",
+            ));
+            Frame::NONE
+                .fill(theme.surface.canvas.egui())
+                .corner_radius(theme.radius())
+                .inner_margin(Margin::symmetric(
+                    widgets::margin(theme.space(2.0)),
+                    widgets::margin(theme.space(1.5)),
+                ))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let track = alarm
+                        .track_id
+                        .map_or_else(|| "Unknown".to_owned(), |id| format!("Track {id}"));
+                    Grid::new("care-alert-meta")
+                        .num_columns(3)
+                        .spacing([theme.space(4.0), theme.space(0.5)])
+                        .show(ui, |ui| {
+                            for label in ["Who", "Detected at", "Detection method"] {
+                                ui.label(widgets::muted(theme, label));
+                            }
+                            ui.end_row();
+                            for value in [track.as_str(), &time(&alarm), "Wi-Fi CSI"] {
+                                ui.label(
+                                    RichText::new(value)
+                                        .font(theme.strong(TypeStep::Body))
+                                        .color(theme.text.primary.egui()),
+                                );
+                            }
+                            ui.end_row();
+                        });
+                });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Immediate assistance may be needed")
+                        .font(theme.strong(TypeStep::Meta))
+                        .color(theme.alarm.high.egui()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::button(ui, theme, "Acknowledge", ButtonKind::Danger).clicked() {
+                        action = Some(Action::Acknowledge);
+                    }
+                    if widgets::button(ui, theme, "Dismiss for now", ButtonKind::DangerOutline)
+                        .clicked()
+                    {
+                        action = Some(Action::Dismiss);
+                    }
+                });
+            });
+        });
+    if action.is_none() && response.should_close() {
+        action = Some(Action::Dismiss);
+    }
+    match action {
+        Some(Action::Acknowledge) => {
+            alarms.acknowledge(alarm.id);
+        }
+        Some(Action::Dismiss) => alarms.dismiss_popup(alarm.id),
+        None => {}
+    }
+}
