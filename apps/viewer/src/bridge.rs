@@ -120,6 +120,16 @@ pub struct LatestTracks(pub Vec<Track>);
 #[derive(Message, Debug, Clone)]
 pub struct AlertReceived(pub Alert);
 
+/// What the connected producer is called in the interface.
+#[derive(Resource, Debug, Clone)]
+pub struct FeedName(pub &'static str);
+
+impl Default for FeedName {
+    fn default() -> Self {
+        Self("Pipeline")
+    }
+}
+
 /// Counters describing the health of the bridge.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct BridgeStats {
@@ -142,6 +152,7 @@ impl Plugin for BridgePlugin {
         app.init_resource::<LatestOccupancy>()
             .init_resource::<LatestTracks>()
             .init_resource::<BridgeStats>()
+            .init_resource::<FeedName>()
             .add_message::<AlertReceived>()
             .add_systems(PreUpdate, drain_pipeline);
     }

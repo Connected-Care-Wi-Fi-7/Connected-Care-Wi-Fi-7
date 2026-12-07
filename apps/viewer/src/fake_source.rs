@@ -2,7 +2,7 @@
 //!
 //! A background thread sends a scripted scene through the bridge: one person
 //! walking in a circle inside the configured room, with a zone-entry alert
-//! every few seconds. All data is synthetic.
+//! every few seconds and a possible-fall alert now and then. All data is synthetic.
 
 use std::f64::consts::TAU;
 use std::time::Duration;
@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use cc_core::{Alert, AlertKind, OccupancyFrame, OccupancyGrid, OccupancyState, Position, Track};
 use cc_mapping::{SpaceConfig, VoxelGrid, VoxelGridError};
 
-use crate::bridge::{self, PipelineOutput, PipelineSender, SendError};
+use crate::bridge::{self, FeedName, PipelineOutput, PipelineSender, SendError};
 
 /// Output rate of the fake source in frames per second.
 pub const FRAME_RATE_HZ: u64 = 10;
@@ -20,6 +20,8 @@ pub const FRAME_RATE_HZ: u64 = 10;
 const FRAMES_PER_LAP: u64 = 100;
 /// A zone-entry alert is raised every this many frames.
 const ALERT_EVERY: u64 = 50;
+/// Every this many alerts, the alert is a possible fall instead of a zone entry.
+const FALL_EVERY: u64 = 6;
 /// The single fake person's track ID.
 const TRACK_ID: u64 = 1;
 // A stalled viewer can queue 256 updates. Keep total queued cell data bounded
@@ -51,7 +53,8 @@ impl Plugin for FakeSourcePlugin {
             .spawn(move || run(&tx, &room));
         match spawned {
             Ok(_) => {
-                app.insert_resource(rx);
+                app.insert_resource(rx)
+                    .insert_resource(FeedName("Demo feed (simulated)"));
             }
             // Without the receiver the bridge shows "disconnected" instead of crashing.
             Err(err) => error!("could not start fake pipeline thread: {err}"),
@@ -101,10 +104,16 @@ pub fn frame_outputs(room: &VoxelGrid, tick: u64) -> Vec<PipelineOutput> {
         }]),
     ];
     if tick > 0 && tick.is_multiple_of(ALERT_EVERY) {
+        let id = tick / ALERT_EVERY;
+        let kind = if id.is_multiple_of(FALL_EVERY) {
+            AlertKind::PossibleFall
+        } else {
+            AlertKind::ZoneEntry
+        };
         outputs.push(PipelineOutput::Alert(Alert {
-            id: tick / ALERT_EVERY,
+            id,
             timestamp,
-            kind: AlertKind::ZoneEntry,
+            kind,
             track_id: Some(TRACK_ID),
             zone_id: Some(1),
         }));
@@ -226,6 +235,19 @@ mod tests {
         assert!(!has_alert(0));
         assert!(has_alert(ALERT_EVERY));
         assert!(!has_alert(ALERT_EVERY + 1));
+        let kind = |tick| {
+            frame_outputs(&room, tick)
+                .into_iter()
+                .find_map(|o| match o {
+                    PipelineOutput::Alert(alert) => Some(alert.kind),
+                    _ => None,
+                })
+        };
+        assert!(matches!(kind(ALERT_EVERY), Some(AlertKind::ZoneEntry)));
+        assert!(matches!(
+            kind(ALERT_EVERY * FALL_EVERY),
+            Some(AlertKind::PossibleFall)
+        ));
 
         let Some(PipelineOutput::Tracks(tracks)) =
             frame_outputs(&room, FRAME_RATE_HZ).into_iter().nth(1)
