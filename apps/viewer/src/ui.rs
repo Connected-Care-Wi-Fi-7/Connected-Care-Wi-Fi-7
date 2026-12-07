@@ -225,8 +225,9 @@ fn alert_panel(
             drawn
         })
         .and_then(|response| response.inner);
-    if let (Some(drawn), Some(confirmations)) = (drawn, confirmations) {
-        for id in log.confirm_drawn(&drawn) {
+    if let Some(confirmations) = confirmations {
+        confirmations.set_panel_open(drawn.is_some());
+        for id in log.confirm_drawn(&drawn.unwrap_or_default()) {
             confirmations.confirm(id);
         }
     }
