@@ -167,3 +167,173 @@ pub fn track_colour(track_id: u64) -> Rgb {
     OKABE_ITO[(track_id % OKABE_ITO.len() as u64) as usize]
 }
 
+/// A sequential colormap, shared by the occupancy heatmap (#31) and signal panels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Colormap {
+    /// ColorBrewer Blues, which matches the Figma palette.
+    #[default]
+    Blues,
+    /// Matplotlib viridis.
+    Viridis,
+    /// Cividis, tuned for colour-vision deficiency.
+    Cividis,
+    /// Matplotlib inferno.
+    Inferno,
+}
+
+impl Colormap {
+    /// Every colormap, in menu order.
+    pub const ALL: [Self; 4] = [Self::Blues, Self::Viridis, Self::Cividis, Self::Inferno];
+
+    /// The name shown to users.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blues => "Blues",
+            Self::Viridis => "Viridis",
+            Self::Cividis => "Cividis",
+            Self::Inferno => "Inferno",
+        }
+    }
+
+    fn stops(self) -> &'static [Rgb] {
+        const BLUES: [Rgb; 9] = [
+            Rgb::hex(0xf7fbff),
+            Rgb::hex(0xdeebf7),
+            Rgb::hex(0xc6dbef),
+            Rgb::hex(0x9ecae1),
+            Rgb::hex(0x6baed6),
+            Rgb::hex(0x4292c6),
+            Rgb::hex(0x2171b5),
+            Rgb::hex(0x08519c),
+            Rgb::hex(0x08306b),
+        ];
+        const VIRIDIS: [Rgb; 10] = [
+            Rgb::hex(0x440154),
+            Rgb::hex(0x482878),
+            Rgb::hex(0x3e4989),
+            Rgb::hex(0x31688e),
+            Rgb::hex(0x26828e),
+            Rgb::hex(0x1f9e89),
+            Rgb::hex(0x35b779),
+            Rgb::hex(0x6ece58),
+            Rgb::hex(0xb5de2b),
+            Rgb::hex(0xfde725),
+        ];
+        const CIVIDIS: [Rgb; 10] = [
+            Rgb::hex(0x00224e),
+            Rgb::hex(0x123570),
+            Rgb::hex(0x3b496c),
+            Rgb::hex(0x575d6d),
+            Rgb::hex(0x707173),
+            Rgb::hex(0x8a8678),
+            Rgb::hex(0xa59c74),
+            Rgb::hex(0xc3b369),
+            Rgb::hex(0xe1cc55),
+            Rgb::hex(0xfee838),
+        ];
+        const INFERNO: [Rgb; 10] = [
+            Rgb::hex(0x000004),
+            Rgb::hex(0x1b0c41),
+            Rgb::hex(0x4a0c6b),
+            Rgb::hex(0x781c6d),
+            Rgb::hex(0xa52c60),
+            Rgb::hex(0xcf4446),
+            Rgb::hex(0xed6925),
+            Rgb::hex(0xfb9b06),
+            Rgb::hex(0xf7d13d),
+            Rgb::hex(0xfcffa4),
+        ];
+        match self {
+            Self::Blues => &BLUES,
+            Self::Viridis => &VIRIDIS,
+            Self::Cividis => &CIVIDIS,
+            Self::Inferno => &INFERNO,
+        }
+    }
+
+    /// The colour at `t`, from 0 (low) to 1 (high). Values outside are clamped.
+    pub fn sample(self, t: f32) -> Rgb {
+        let stops = self.stops();
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let scaled = t * (stops.len() - 1) as f32;
+        let index = (scaled.floor() as usize).min(stops.len() - 2);
+        let fraction = scaled - index as f32;
+        let (a, b) = (stops[index].0, stops[index + 1].0);
+        Rgb(std::array::from_fn(|i| {
+            let mixed = f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * fraction;
+            mixed.round().clamp(0.0, 255.0) as u8
+        }))
+    }
+}
+
+/// Backgrounds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Surface {
+    /// Window and map background.
+    pub canvas: Rgb,
+    /// Docked panels, cards and the room floor.
+    pub panel: Rgb,
+    /// Information lists and other raised areas.
+    pub raised: Rgb,
+    /// Base colour of shadows (drawn mostly transparent).
+    pub shadow: Rgb,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self {
+            canvas: Rgb::hex(0xf7fbff),
+            panel: Rgb::hex(0xffffff),
+            raised: Rgb::hex(0xeef5fd),
+            shadow: Rgb::hex(0x002959),
+        }
+    }
+}
+
+/// Lines and outlines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Line {
+    /// Hairlines, separators and the voxel grid.
+    pub subtle: Rgb,
+    /// Room outline.
+    pub strong: Rgb,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self {
+            subtle: Rgb::hex(0xdce8f5),
+            strong: Rgb::hex(0x0066cc),
+        }
+    }
+}
+
+/// Text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Text {
+    /// Body text and titles.
+    pub primary: Rgb,
+    /// Labels, descriptions and inactive tabs.
+    pub muted: Rgb,
+    /// Text on filled primary and danger buttons.
+    pub on_accent: Rgb,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self {
+            primary: Rgb::hex(0x173b5e),
+            muted: Rgb::hex(0x4b6b8a),
+            on_accent: Rgb::hex(0xffffff),
+        }
+    }
+}
+
