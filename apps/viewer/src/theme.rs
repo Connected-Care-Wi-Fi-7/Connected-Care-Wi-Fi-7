@@ -337,3 +337,195 @@ impl Default for Text {
     }
 }
 
+/// The primary blue and its tints.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Accent {
+    /// Selection, focus, primary buttons and panel titles.
+    pub selection: Rgb,
+    /// Segmented controls, soft buttons and normal chips.
+    pub tint: Rgb,
+    /// Pressed widgets and decorative fills.
+    pub soft: Rgb,
+}
+
+impl Default for Accent {
+    fn default() -> Self {
+        Self {
+            selection: Rgb::hex(0x0066cc),
+            tint: Rgb::hex(0xeaf1ff),
+            soft: Rgb::hex(0x7fb0e3),
+        }
+    }
+}
+
+/// Map markers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Marker {
+    /// Access point diamonds.
+    pub access_point: Rgb,
+    /// Receiver triangles (multi-receiver layouts, PR #76).
+    pub receiver: Rgb,
+    /// The person position disc.
+    pub person: Rgb,
+}
+
+impl Default for Marker {
+    fn default() -> Self {
+        Self {
+            access_point: Rgb::hex(0x0066cc),
+            receiver: Rgb::hex(0x0b2e59),
+            person: Rgb::hex(0x0066cc),
+        }
+    }
+}
+
+/// Alarm priorities (see "Alarm priorities" in `docs/VIEWER.md`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Alarm {
+    /// High priority: possible falls only.
+    pub high: Rgb,
+    /// Background of high-priority chips and flashing cards.
+    pub high_soft: Rgb,
+    /// Border of high-priority cards.
+    pub high_line: Rgb,
+    /// Medium priority: zone events.
+    pub medium: Rgb,
+    /// Low priority: technical conditions.
+    pub low: Rgb,
+}
+
+impl Default for Alarm {
+    fn default() -> Self {
+        Self {
+            high: Rgb::hex(0xcc2200),
+            high_soft: Rgb::hex(0xffebee),
+            high_line: Rgb::hex(0xffcdd2),
+            medium: Rgb::hex(0x0066cc),
+            low: Rgb::hex(0x4b6b8a),
+        }
+    }
+}
+
+/// Healthy states.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Status {
+    /// Connected feed and healthy telemetry.
+    pub ok: Rgb,
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            ok: Rgb::hex(0x0066cc),
+        }
+    }
+}
+
+/// Sizes in egui points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Size {
+    /// Body text size; the other type steps scale from it.
+    pub body: f32,
+    /// Spacing unit; layouts use 0.5, 1, 1.5, 2 and 3 times it.
+    pub spacing: f32,
+    /// Corner radius of cards, buttons and windows.
+    pub radius: f32,
+    /// Width of the left information panel.
+    pub left_panel_width: f32,
+    /// Width of the right alert rail.
+    pub right_panel_width: f32,
+}
+
+impl Default for Size {
+    fn default() -> Self {
+        Self {
+            body: 14.0,
+            spacing: 8.0,
+            radius: 8.0,
+            left_panel_width: 260.0,
+            right_panel_width: 320.0,
+        }
+    }
+}
+
+/// Behaviour values.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Behaviour {
+    /// How often an unacknowledged high alarm flashes, in hertz.
+    pub flash_hz: f32,
+    /// Replace flashing with a steady outline.
+    pub reduced_motion: bool,
+    /// How many past positions each track trail keeps.
+    pub trail_frames: u32,
+    /// Time window the heatmap legend covers, in seconds.
+    pub heatmap_window_s: f32,
+    /// Heatmap opacity over the floor plan.
+    pub heatmap_opacity: f32,
+    /// Colormap for heatmaps.
+    pub colormap: Colormap,
+    /// Draw every Nth voxel grid line.
+    pub grid_every: u32,
+}
+
+impl Default for Behaviour {
+    fn default() -> Self {
+        Self {
+            flash_hz: 2.0,
+            reduced_motion: false,
+            trail_frames: 30,
+            heatmap_window_s: 60.0,
+            heatmap_opacity: 0.75,
+            colormap: Colormap::Blues,
+            grid_every: 1,
+        }
+    }
+}
+
+/// Every colour, size, spacing and behaviour value the viewer uses.
+///
+/// Token names are `group.name`, for example `surface.canvas`, matching the
+/// tables of the theme file.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Theme {
+    /// Backgrounds.
+    pub surface: Surface,
+    /// Lines and outlines.
+    pub line: Line,
+    /// Text.
+    pub text: Text,
+    /// The primary blue.
+    pub accent: Accent,
+    /// Map markers.
+    pub marker: Marker,
+    /// Alarm priorities.
+    pub alarm: Alarm,
+    /// Healthy states.
+    pub status: Status,
+    /// Sizes.
+    pub size: Size,
+    /// Behaviour values.
+    pub behaviour: Behaviour,
+}
+
+/// Steps of the type scale, after the Figma design (13 / 14 / 20 / 24 / 28 at body 14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeStep {
+    /// Meta text, chips and section labels.
+    Meta,
+    /// Body text.
+    Body,
+    /// Panel titles.
+    Panel,
+    /// Card titles.
+    Card,
+    /// Page titles and the care-alert pop-up.
+    Page,
+}
+
