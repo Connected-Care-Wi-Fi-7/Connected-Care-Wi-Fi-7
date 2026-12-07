@@ -17,6 +17,9 @@ pub const DEFAULT_DISPLAY_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Publishes alerts to the viewer's alert panel through the bridge.
 ///
+/// Only the viewer can build one, because it needs the viewer's end of the
+/// bridge. The viewer builds it and hands it to `cc-pipeline`.
+///
 /// `Ok(())` from [`AlertSink::publish`] means the alert is displayed in the
 /// alert panel: the panel drew its row, with the window open and not
 /// collapsed, the row scrolled into view and not hidden by a filter.

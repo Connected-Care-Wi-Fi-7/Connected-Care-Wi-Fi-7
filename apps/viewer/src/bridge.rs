@@ -17,6 +17,13 @@
 //! calls [`PipelineSender::start_session`] with the wall-clock instant of that
 //! capture, so the viewer can measure end-to-end latency: how long after an
 //! event happened it reached the viewer.
+//!
+//! `start_session` is for producers without their own latency clock, today the
+//! fake source. `cc-pipeline` already stamps each frame with `ingested_at`, the
+//! `Instant` its source received the frame, and measures latency from it. When
+//! the viewer is fed from `cc-pipeline` (#5), the viewer must measure from
+//! `ingested_at` too, so there is one latency figure and not two that
+//! disagree; `start_session` goes with the fake source.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
@@ -67,6 +74,10 @@ impl PipelineSender {
     /// Records when session time zero (the first capture) happened on this
     /// machine's clock. Only the first call has an effect. Until it is called,
     /// the viewer reports latency as unknown.
+    ///
+    /// Only for producers without a latency clock of their own, such as the
+    /// fake source. Once `cc-pipeline` feeds the viewer (#5), latency is
+    /// measured from its `ingested_at` instead (see the module docs).
     pub fn start_session(&self, first_capture: Instant) {
         // A second session start is ignored: the first defines time zero.
         let _ = self.session_start.set(first_capture);

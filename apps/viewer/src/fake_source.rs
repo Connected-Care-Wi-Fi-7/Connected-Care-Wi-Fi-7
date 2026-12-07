@@ -79,7 +79,8 @@ fn run(tx: &PipelineSender, mut sink: DashboardSink, room: &VoxelGrid) {
     for tick in 0_u64.. {
         for output in frame_outputs(room, tick) {
             if let PipelineOutput::Alert(alert) = &output {
-                // No retry here yet: `cc-pipeline` wraps the sink in
+                // No retry here yet. The viewer will build the sink and hand
+                // it to `cc-pipeline`, which wraps it in
                 // `cc_alerts::RetryingSink` (#42).
                 if let Err(err) = sink.publish(alert) {
                     warn!("alert {} not confirmed by the panel: {err}", alert.id);
