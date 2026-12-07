@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod alert_log;
+mod alarms;
 mod bridge;
 mod dashboard_sink;
 mod fake_source;
@@ -43,6 +44,7 @@ fn main() -> Result<()> {
             theme::ThemePlugin::new(PathBuf::from(theme::DEFAULT_PATH)),
             bridge::BridgePlugin,
             alert_log::AlertLogPlugin,
+            alarms::AlarmsPlugin,
             fake_source,
             scene::ScenePlugin::new(space),
             telemetry::TelemetryPlugin,

@@ -145,3 +145,160 @@ impl Alarms {
         self.push(alarm);
     }
 
+    /// Raises low-priority alarms when the feed disconnects or drops updates.
+    pub fn observe_feed(&mut self, stats: &BridgeStats, session_ns: Option<u64>) {
+        if self.feed_seen != Some(stats.connected) {
+            if !stats.connected && !self.has_open(Condition::FeedDisconnected) {
+                let mut alarm = Self::new_alarm(
+                    Priority::Low,
+                    "Feed disconnected",
+                    "No data is arriving. The map shows the last known state.".to_owned(),
+                );
+                alarm.condition = Some(Condition::FeedDisconnected);
+                alarm.session_ns = session_ns;
+                self.push(alarm);
+            }
+            self.feed_seen = Some(stats.connected);
+        }
+
+        if stats.dropped > self.dropped_seen {
+            let new = stats.dropped - self.dropped_seen;
+            let open = self
+                .entries
+                .iter_mut()
+                .find(|a| a.condition == Some(Condition::UpdatesDropped) && !a.acknowledged);
+            match open {
+                Some(alarm) => {
+                    alarm.occurrences += new;
+                    alarm.detail = dropped_detail(alarm.occurrences);
+                    alarm.session_ns = session_ns;
+                }
+                None => {
+                    let mut alarm =
+                        Self::new_alarm(Priority::Low, "Updates dropped", dropped_detail(new));
+                    alarm.condition = Some(Condition::UpdatesDropped);
+                    alarm.occurrences = new;
+                    alarm.session_ns = session_ns;
+                    self.push(alarm);
+                }
+            }
+        }
+        self.dropped_seen = stats.dropped;
+    }
+
+    fn has_open(&self, condition: Condition) -> bool {
+        self.entries
+            .iter()
+            .any(|a| a.condition == Some(condition) && !a.acknowledged)
+    }
+
+    /// Marks an alarm as acknowledged. Returns false if there is no such alarm.
+    pub fn acknowledge(&mut self, id: u64) -> bool {
+        let found = self.entries.iter_mut().find(|a| a.id == id);
+        found.map(|alarm| alarm.acknowledged = true).is_some()
+    }
+
+    /// Acknowledges every medium and low alarm. High alarms are acknowledged one
+    /// at a time, so a fall is never cleared in bulk.
+    pub fn acknowledge_routine(&mut self) {
+        for alarm in &mut self.entries {
+            if alarm.priority != Priority::High {
+                alarm.acknowledged = true;
+            }
+        }
+    }
+
+    /// Hides the care-alert pop-up for an alarm; it stays open in the rail.
+    pub fn dismiss_popup(&mut self, id: u64) {
+        if let Some(alarm) = self.entries.iter_mut().find(|a| a.id == id) {
+            alarm.popup_dismissed = true;
+        }
+    }
+
+    /// Number of alarms not yet acknowledged.
+    pub fn unacknowledged(&self) -> usize {
+        self.entries.iter().filter(|a| !a.acknowledged).count()
+    }
+
+    /// Number of high alarms not yet acknowledged.
+    pub fn unacknowledged_high(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|a| !a.acknowledged && a.priority == Priority::High)
+            .count()
+    }
+
+    /// Whether any medium or low alarm is waiting.
+    pub fn has_unacknowledged_routine(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|a| !a.acknowledged && a.priority != Priority::High)
+    }
+
+    /// Alarms raised since start-up, including any no longer kept.
+    pub fn raised(&self) -> u64 {
+        self.raised
+    }
+
+    /// Rail order: unacknowledged first, most urgent first, newest first;
+    /// then acknowledged, newest first.
+    pub fn ordered(&self) -> Vec<&Alarm> {
+        let mut alarms: Vec<&Alarm> = self.entries.iter().collect();
+        alarms.sort_by(|a, b| {
+            a.acknowledged
+                .cmp(&b.acknowledged)
+                .then_with(|| {
+                    if a.acknowledged {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        a.priority.cmp(&b.priority)
+                    }
+                })
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        alarms
+    }
+
+    /// The newest high alarm that still needs the care-alert pop-up.
+    pub fn popup(&self) -> Option<&Alarm> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|a| a.priority == Priority::High && !a.acknowledged && !a.popup_dismissed)
+    }
+}
+
+fn dropped_detail(count: u64) -> String {
+    format!("{count} map updates were skipped because the viewer fell behind.")
+}
+
+/// Whether a flashing alarm is in its "on" phase at `seconds`. The rate is
+/// capped at [MAX_FLASH_HZ].
+pub fn flash_on(seconds: f64, hz: f32) -> bool {
+    let hz = f64::from(hz.clamp(0.0, MAX_FLASH_HZ));
+    hz <= 0.0 || (seconds * hz).fract() < 0.5
+}
+
+/// Collects alerts and technical conditions into [Alarms].
+pub struct AlarmsPlugin;
+
+impl Plugin for AlarmsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Alarms>()
+            .add_systems(Update, collect_alarms);
+    }
+}
+
+fn collect_alarms(
+    mut received: MessageReader<AlertReceived>,
+    stats: Res<BridgeStats>,
+    occupancy: Res<LatestOccupancy>,
+    mut alarms: ResMut<Alarms>,
+) {
+    for AlertReceived(alert) in received.read() {
+        alarms.raise_alert(alert);
+    }
+    let session_ns = occupancy.0.as_ref().map(|frame| frame.timestamp);
+    alarms.observe_feed(&stats, session_ns);
+}
+
