@@ -219,16 +219,24 @@ mod tests {
         let (mut sink, confirmations) = DashboardSink::new(tx, Duration::from_secs(5));
         drop(app);
         drop(confirmations);
-        assert!(sink.publish(&alert(1)).is_err());
+        let err = sink.publish(&alert(1)).unwrap_err();
+        assert_eq!(kind(err), io::ErrorKind::BrokenPipe);
     }
 
     #[test]
     fn a_confirmation_for_another_alert_does_not_count() {
-        let (_app, tx) = viewer();
-        let (mut sink, confirmations) = DashboardSink::new(tx, Duration::from_millis(20));
+        let (mut app, tx) = viewer();
+        let (mut sink, confirmations) = DashboardSink::new(tx, Duration::from_millis(500));
         confirmations.set_panel_open(true);
         let publisher = thread::spawn(move || sink.publish(&alert(2)));
+        // Confirm another alert only once the viewer has received this one,
+        // so the sink is already waiting and cannot discard it as stale.
+        while !logged(&app, 2) {
+            app.update();
+            thread::yield_now();
+        }
         confirmations.confirm(1);
-        assert!(publisher.join().unwrap().is_err());
+        let err = publisher.join().unwrap().unwrap_err();
+        assert_eq!(kind(err), io::ErrorKind::TimedOut);
     }
 }
