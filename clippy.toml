@@ -1,0 +1,25 @@
+# Colours come only from the viewer theme (apps/viewer/src/theme.rs, ADR 0006).
+# theme.rs is the one module that allows these constructors.
+disallowed-methods = [
+    { path = "ecolor::Color32::from_rgb", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "ecolor::Color32::from_rgba_unmultiplied", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "ecolor::Color32::from_rgba_premultiplied", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "ecolor::Color32::from_rgb_additive", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "ecolor::Color32::from_gray", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "ecolor::Color32::from_black_alpha", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "ecolor::Color32::from_white_alpha", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "ecolor::Color32::from_hex", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Color::srgb", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Color::srgba", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Color::srgb_u8", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Color::srgba_u8", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Color::linear_rgb", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Color::linear_rgba", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Color::hsl", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Color::hsla", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Srgba::new", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Srgba::rgb", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Srgba::rgb_u8", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Srgba::rgba_u8", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+    { path = "bevy_color::Srgba::hex", reason = "use a theme token (apps/viewer/src/theme.rs)" },
+]
