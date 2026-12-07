@@ -1099,3 +1099,178 @@ fn apply_to_egui(
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_palette_meets_wcag_contrast() {
+        let failures: Vec<_> = Theme::default()
+            .contrast_checks()
+            .into_iter()
+            .filter(|check| !check.passes())
+            .map(|check| format!("{} is {:.2}:1", check.label, check.ratio))
+            .collect();
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn contrast_matches_known_values() {
+        let black = Rgb::hex(0x000000);
+        let white = Rgb::hex(0xffffff);
+        assert!((contrast(black, white) - 21.0).abs() < 1e-9);
+        assert!((contrast(white, white) - 1.0).abs() < 1e-9);
+        // Figma's placeholder grey, replaced because it is below 4.5:1.
+        assert!(contrast(Rgb::hex(0x828282), white) < TEXT_CONTRAST);
+    }
+
+    #[test]
+    fn theme_round_trips_through_toml() {
+        let mut theme = Theme::default();
+        theme.alarm.high = Rgb::hex(0xaa0000);
+        theme.behaviour.colormap = Colormap::Cividis;
+        let text = theme.to_toml().unwrap();
+        assert!(text.contains("high = \"#aa0000\""), "{text}");
+        assert_eq!(Theme::from_toml(&text).unwrap(), theme);
+    }
+
+    #[test]
+    fn partial_file_keeps_other_defaults() {
+        let theme =
+            Theme::from_toml("[alarm]\nhigh = \"#AA0000\"\n\n[behaviour]\nreduced_motion = true\n")
+                .unwrap();
+        let mut expected = Theme::default();
+        expected.alarm.high = Rgb::hex(0xaa0000);
+        expected.behaviour.reduced_motion = true;
+        assert_eq!(theme, expected);
+        assert_eq!(Theme::from_toml("").unwrap(), Theme::default());
+    }
+
+    #[test]
+    fn invalid_files_are_rejected() {
+        for text in [
+            "[alarm]\nhigh = \"red\"\n",
+            "[alarm]\nhigh = \"#ff00\"\n",
+            "[alarm]\nhigh = \"#+12345\"\n",
+            "[alarm]\nhihg = \"#ff0000\"\n",
+            "[size]\nbody = \"big\"\n",
+            "not toml",
+        ] {
+            assert!(
+                matches!(Theme::from_toml(text), Err(ThemeError::Parse(_))),
+                "{text}"
+            );
+        }
+        let err = Theme::from_toml("[behaviour]\nflash_hz = 5.0\n").unwrap_err();
+        assert!(matches!(
+            err,
+            ThemeError::OutOfRange {
+                token: "behaviour.flash_hz",
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("outside 0.5 to 3"), "{err}");
+    }
+
+    #[test]
+    fn load_falls_back_to_defaults() {
+        let dir = std::env::temp_dir().join(format!("cc-viewer-theme-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let missing = dir.join("missing.toml");
+        assert_eq!(load(&missing), (Theme::default(), None));
+
+        let invalid = dir.join("invalid.toml");
+        fs::write(&invalid, "[size]\nbody = 99.0\n").unwrap();
+        let (theme, message) = load(&invalid);
+        assert_eq!(theme, Theme::default());
+        assert!(message.unwrap().contains("size.body"));
+
+        let saved = dir.join("saved.toml");
+        let mut custom = Theme::default();
+        custom.size.body = 16.0;
+        custom.save(&saved).unwrap();
+        assert_eq!(load(&saved), (custom, None));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_an_invalid_theme_writes_nothing() {
+        let path = std::env::temp_dir().join(format!("cc-viewer-bad-{}.toml", std::process::id()));
+        let mut theme = Theme::default();
+        theme.behaviour.flash_hz = 10.0;
+        assert!(theme.save(&path).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn colormaps_interpolate_and_clamp() {
+        for map in Colormap::ALL {
+            let stops = map.stops();
+            assert_eq!(map.sample(0.0), stops[0]);
+            assert_eq!(map.sample(1.0), stops[stops.len() - 1]);
+            assert_eq!(map.sample(-3.0), stops[0]);
+            assert_eq!(map.sample(7.0), stops[stops.len() - 1]);
+            assert_eq!(map.sample(f32::NAN), stops[0]);
+        }
+        // Halfway between the first two Blues stops.
+        let between = Colormap::Blues.sample(0.5 / 8.0);
+        assert_eq!(between, Rgb([235, 243, 251]));
+    }
+
+    #[test]
+    fn mix_blends_towards_the_other_colour() {
+        let (white, blue) = (Rgb::hex(0xffffff), Rgb::hex(0x0066cc));
+        assert_eq!(white.mix(blue, 0.0), white);
+        assert_eq!(white.mix(blue, 1.0), blue);
+        assert_eq!(white.mix(blue, 0.5), Rgb([128, 179, 230]));
+        assert_eq!(white.mix(blue, f32::NAN), white);
+    }
+
+    #[test]
+    fn track_colours_cycle_through_okabe_ito() {
+        assert_eq!(track_colour(0), track_colour(7));
+        assert_ne!(track_colour(1), track_colour(2));
+        assert_eq!(track_colour(1), Rgb::hex(0x56b4e9));
+    }
+
+    #[test]
+    fn type_scale_follows_body_size() {
+        let mut theme = Theme::default();
+        let steps = [
+            TypeStep::Meta,
+            TypeStep::Body,
+            TypeStep::Panel,
+            TypeStep::Card,
+            TypeStep::Page,
+        ];
+        assert_eq!(
+            steps.map(|s| theme.text_size(s)),
+            [13.0, 14.0, 20.0, 24.0, 28.0]
+        );
+        theme.size.body = 16.0;
+        assert_eq!(theme.text_size(TypeStep::Panel), 23.0);
+    }
+
+    #[test]
+    fn style_uses_the_tokens() {
+        let theme = Theme::default();
+        let style = theme.egui_style();
+        assert_eq!(style.visuals.panel_fill, theme.surface.panel.egui());
+        assert_eq!(
+            style.visuals.window_corner_radius,
+            egui::CornerRadius::same(8)
+        );
+        assert!(style.spacing.interact_size.y >= 24.0);
+        let fonts = font_definitions();
+        assert_eq!(
+            fonts.families[&egui::FontFamily::Proportional][0],
+            "Inter-Regular"
+        );
+        assert!(
+            fonts.families[&egui::FontFamily::Proportional].len() > 1,
+            "fallback kept"
+        );
+    }
+}
