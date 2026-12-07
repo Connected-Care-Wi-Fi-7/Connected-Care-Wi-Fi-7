@@ -220,3 +220,135 @@ struct ViewState<'w> {
     alarms: ResMut<'w, Alarms>,
 }
 
+fn layout(
+    mut contexts: EguiContexts,
+    feed: Feed,
+    mut view: ViewState,
+    camera: Single<(&mut Camera, &GlobalTransform), With<Camera3d>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut tuning_status: Local<Option<String>>,
+) -> Result {
+    let ctx = contexts.ctx_mut()?.clone();
+    let ViewState {
+        theme: live_theme,
+        theme_file,
+        panels,
+        mode,
+        alarms,
+    } = &mut view;
+    // Panels draw with a snapshot; the tuning window edits the live theme below.
+    let theme = (**live_theme).clone();
+    let session_ns = feed.occupancy.0.as_ref().map(|frame| frame.timestamp);
+    let now = feed.time.elapsed_secs_f64();
+
+    let mut root = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::new("viewer-root"),
+        egui::UiBuilder::new()
+            .layer_id(egui::LayerId::background())
+            .max_rect(ctx.viewport_rect()),
+    );
+
+    let status = top_bar::Status {
+        stats: &feed.stats,
+        feed_name: feed.name.0,
+        session_ns,
+        theme_message: theme_file.message.as_deref(),
+        alarms,
+    };
+    top_bar::show(&mut root, &theme, &status, mode, panels);
+
+    if panels.is_open(PanelId::Information) {
+        egui::Panel::left("information")
+            .exact_size(theme.size.left_panel_width)
+            .resizable(false)
+            .frame(widgets::panel_frame(&theme))
+            .show(&mut root, |ui| {
+                info_panel::show(ui, &theme, &feed.room, &feed.tracks.0, alarms);
+            });
+    }
+
+    let (show_alerts, show_telemetry) = (
+        panels.is_open(PanelId::Alerts),
+        panels.is_open(PanelId::Telemetry),
+    );
+    if show_alerts || show_telemetry {
+        egui::Panel::right("alert-rail")
+            .exact_size(theme.size.right_panel_width)
+            .resizable(false)
+            .frame(widgets::panel_frame(&theme))
+            .show(&mut root, |ui| {
+                if show_alerts {
+                    let reserved = if show_telemetry {
+                        theme.space(32.0)
+                    } else {
+                        0.0
+                    };
+                    let height = (ui.available_height() - reserved).max(theme.space(16.0));
+                    alert_rail::show(ui, &theme, alarms, now, height);
+                }
+                if show_telemetry {
+                    telemetry::show(
+                        ui,
+                        &theme,
+                        &feed.stats,
+                        session_ns,
+                        feed.tracks.0.len(),
+                        feed.render_rate.0,
+                    );
+                }
+            });
+    }
+
+    let map_rect = root.available_rect_before_wrap();
+    let (mut camera, transform) = camera.into_inner();
+    let window_size = UVec2::new(window.physical_width(), window.physical_height());
+    if let Some((position, size)) = map_viewport(map_rect, ctx.pixels_per_point(), window_size) {
+        let unchanged = camera
+            .viewport
+            .as_ref()
+            .is_some_and(|v| v.physical_position == position && v.physical_size == size);
+        if !unchanged {
+            camera.viewport = Some(Viewport {
+                physical_position: position,
+                physical_size: size,
+                ..default()
+            });
+        }
+    }
+
+    let projection = map_labels::Projection {
+        camera: &camera,
+        transform,
+        factor: window.scale_factor() / ctx.pixels_per_point(),
+    };
+    map_labels::show(
+        &root.painter().with_clip_rect(map_rect),
+        &theme,
+        &projection,
+        &feed.room,
+        &feed.tracks.0,
+    );
+
+    alert_rail::popup(&ctx, &theme, alarms, now);
+
+    let mut tuning_open = panels.is_open(PanelId::Tuning);
+    if tuning_open {
+        let mut draft = theme.clone();
+        tuning::show(
+            &ctx,
+            &mut draft,
+            theme_file,
+            &mut tuning_open,
+            &mut tuning_status,
+        );
+        if draft != theme {
+            **live_theme = draft;
+        }
+        if !tuning_open {
+            panels.set(PanelId::Tuning, false);
+        }
+    }
+    Ok(())
+}
+
