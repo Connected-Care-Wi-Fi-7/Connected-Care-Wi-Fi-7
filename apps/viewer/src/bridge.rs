@@ -156,6 +156,16 @@ pub struct AlertReceived {
     pub latency: Option<Duration>,
 }
 
+/// What the connected producer is called in the interface.
+#[derive(Resource, Debug, Clone)]
+pub struct FeedName(pub &'static str);
+
+impl Default for FeedName {
+    fn default() -> Self {
+        Self("Pipeline")
+    }
+}
+
 /// Counters describing the health of the bridge.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct BridgeStats {
@@ -194,6 +204,7 @@ impl Plugin for BridgePlugin {
         app.init_resource::<LatestOccupancy>()
             .init_resource::<LatestTracks>()
             .init_resource::<BridgeStats>()
+            .init_resource::<FeedName>()
             .add_message::<AlertReceived>()
             .add_systems(PreUpdate, drain_pipeline);
     }

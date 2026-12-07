@@ -15,7 +15,7 @@ use cc_core::{
 };
 use cc_mapping::{SpaceConfig, VoxelGrid, VoxelGridError};
 
-use crate::bridge::{self, PipelineOutput, PipelineSender, SendError};
+use crate::bridge::{self, FeedName, PipelineOutput, PipelineSender, SendError};
 use crate::dashboard_sink::{DEFAULT_DISPLAY_TIMEOUT, DashboardSink};
 
 /// Output rate of the fake source in frames per second.
@@ -58,7 +58,9 @@ impl Plugin for FakeSourcePlugin {
             .spawn(move || run(&tx, sink, &room));
         match spawned {
             Ok(_) => {
-                app.insert_resource(rx).insert_resource(confirmations);
+                app.insert_resource(rx)
+                    .insert_resource(confirmations)
+                    .insert_resource(FeedName("Demo feed (simulated)"));
             }
             // Without the receiver the bridge shows "disconnected" instead of crashing.
             Err(err) => error!("could not start fake pipeline thread: {err}"),
