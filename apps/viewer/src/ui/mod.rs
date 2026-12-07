@@ -352,3 +352,79 @@ fn layout(
     Ok(())
 }
 
+/// Converts the map rectangle in egui points to a viewport in physical pixels,
+/// clamped to the window. None if nothing of the map is visible.
+fn map_viewport(rect: egui::Rect, pixels_per_point: f32, window: UVec2) -> Option<(UVec2, UVec2)> {
+    let to_pixels = |points: f32, limit: u32| {
+        let pixels = (points * pixels_per_point).round();
+        if pixels.is_finite() {
+            (pixels.max(0.0) as u32).min(limit)
+        } else {
+            0
+        }
+    };
+    let (left, top) = (
+        to_pixels(rect.min.x, window.x),
+        to_pixels(rect.min.y, window.y),
+    );
+    let (right, bottom) = (
+        to_pixels(rect.max.x, window.x),
+        to_pixels(rect.max.y, window.y),
+    );
+    (right > left && bottom > top).then(|| {
+        (
+            UVec2::new(left, top),
+            UVec2::new(right - left, bottom - top),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_viewport_scales_and_clamps_to_the_window() {
+        let rect = egui::Rect::from_min_max(egui::pos2(260.0, 56.0), egui::pos2(800.0, 740.0));
+        assert_eq!(
+            map_viewport(rect, 1.5, UVec2::new(1680, 1110)),
+            Some((UVec2::new(390, 84), UVec2::new(810, 1026)))
+        );
+        assert_eq!(
+            map_viewport(rect, 2.0, UVec2::new(1000, 1000)),
+            Some((UVec2::new(520, 112), UVec2::new(480, 888)))
+        );
+        let collapsed = egui::Rect::from_min_max(egui::pos2(300.0, 56.0), egui::pos2(300.0, 740.0));
+        assert_eq!(map_viewport(collapsed, 1.0, UVec2::new(1120, 740)), None);
+    }
+
+    #[test]
+    fn panels_toggle_independently() {
+        let mut panels = PanelVisibility::default();
+        assert!(panels.is_open(PanelId::Information));
+        assert!(!panels.is_open(PanelId::Tuning));
+        panels.toggle(PanelId::Tuning);
+        panels.set(PanelId::Alerts, false);
+        assert!(panels.is_open(PanelId::Tuning));
+        assert!(!panels.is_open(PanelId::Alerts));
+        assert!(panels.is_open(PanelId::Information));
+        assert_eq!(PanelId::ALL.len(), 4);
+    }
+
+    #[test]
+    fn f12_toggles_the_tuning_panel() {
+        let mut app = App::new();
+        app.init_resource::<PanelVisibility>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, toggle_tuning);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F12);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<PanelVisibility>()
+                .is_open(PanelId::Tuning)
+        );
+    }
+}
