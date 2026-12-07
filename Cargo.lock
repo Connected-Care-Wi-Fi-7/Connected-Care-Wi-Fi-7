@@ -2276,6 +2276,8 @@ dependencies = [
  "bevy_egui",
  "cc-core",
  "cc-mapping",
+ "serde",
+ "toml",
 ]
 
 [[package]]

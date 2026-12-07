@@ -6,6 +6,7 @@
 mod bridge;
 mod fake_source;
 mod scene;
+mod theme;
 mod ui;
 
 use std::{env, path::PathBuf};
@@ -36,6 +37,7 @@ fn main() -> Result<()> {
             ..Default::default()
         }))
         .add_plugins((
+            theme::ThemePlugin::new(PathBuf::from(theme::DEFAULT_PATH)),
             bridge::BridgePlugin,
             fake_source,
             scene::ScenePlugin::new(space),

@@ -24,6 +24,9 @@ tarpaulin-report.*
 *.pcap
 *.pcapng
 
+# --- Local viewer theme (written by the tuning panel, F12) ---
+/config/viewer-theme.toml
+
 # --- Secrets and local environment ---
 .env
 .env.*
