@@ -33,3 +33,190 @@ use crate::{
     theme::{ApplyTheme, Theme, ThemeFile, fonts_ready},
 };
 
+/// Every panel the View menu can show or hide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelId {
+    /// Left panel: alert counts, people, access points, legend and heatmap scale.
+    Information,
+    /// Right rail: alert cards.
+    Alerts,
+    /// Right rail, below the alerts: feed and render telemetry.
+    Telemetry,
+    /// Floating theme tuning window (F12).
+    Tuning,
+}
+
+impl PanelId {
+    /// Every panel, in View menu order.
+    pub const ALL: [Self; 4] = [
+        Self::Information,
+        Self::Alerts,
+        Self::Telemetry,
+        Self::Tuning,
+    ];
+
+    /// The name shown in the View menu.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Information => "Current information",
+            Self::Alerts => "Alerts",
+            Self::Telemetry => "Telemetry",
+            Self::Tuning => "Theme tuning (F12)",
+        }
+    }
+}
+
+/// Which panels are shown.
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct PanelVisibility {
+    information: bool,
+    alerts: bool,
+    telemetry: bool,
+    tuning: bool,
+}
+
+impl Default for PanelVisibility {
+    fn default() -> Self {
+        Self {
+            information: true,
+            alerts: true,
+            telemetry: false,
+            tuning: false,
+        }
+    }
+}
+
+impl PanelVisibility {
+    fn slot(&mut self, id: PanelId) -> &mut bool {
+        match id {
+            PanelId::Information => &mut self.information,
+            PanelId::Alerts => &mut self.alerts,
+            PanelId::Telemetry => &mut self.telemetry,
+            PanelId::Tuning => &mut self.tuning,
+        }
+    }
+
+    /// Whether a panel is shown.
+    pub fn is_open(&self, id: PanelId) -> bool {
+        match id {
+            PanelId::Information => self.information,
+            PanelId::Alerts => self.alerts,
+            PanelId::Telemetry => self.telemetry,
+            PanelId::Tuning => self.tuning,
+        }
+    }
+
+    /// Shows or hides a panel.
+    pub fn set(&mut self, id: PanelId, open: bool) {
+        *self.slot(id) = open;
+    }
+
+    /// Flips a panel between shown and hidden.
+    pub fn toggle(&mut self, id: PanelId) {
+        let slot = self.slot(id);
+        *slot = !*slot;
+    }
+}
+
+/// Who the screen is for. Care shows what a caregiver needs (FR-08);
+/// Engineering adds telemetry.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ViewMode {
+    /// Caregiver view.
+    #[default]
+    Care,
+    /// Developer view with telemetry.
+    Engineering,
+}
+
+/// Smoothed render rate in frames per second.
+#[derive(Resource, Debug, Default)]
+struct RenderRate(f32);
+
+/// Draws the viewer's panels.
+pub struct UiPlugin;
+
+impl Plugin for UiPlugin {
+    fn build(&self, app: &mut App) {
+        // The 3D camera renders only the map rectangle, so egui gets its own
+        // full-window camera (as in bevy_egui's side_panel example).
+        app.insert_resource(EguiGlobalSettings {
+            auto_create_primary_context: false,
+            ..default()
+        })
+        .add_plugins(EguiPlugin::default())
+        .init_resource::<PanelVisibility>()
+        .init_resource::<ViewMode>()
+        .init_resource::<RenderRate>()
+        .add_systems(Startup, spawn_ui_camera)
+        .add_systems(Update, (toggle_tuning, measure_render_rate))
+        .add_systems(
+            EguiPrimaryContextPass,
+            layout.after(ApplyTheme).run_if(fonts_ready),
+        )
+        .configure_sets(
+            PostUpdate,
+            EguiPostUpdateSet::EndPass
+                .after(CameraUpdateSystems)
+                .after(TransformSystems::Propagate),
+        );
+    }
+}
+
+fn spawn_ui_camera(mut commands: Commands) {
+    commands.spawn((
+        PrimaryEguiContext,
+        Camera2d,
+        RenderLayers::none(),
+        Camera {
+            order: 1,
+            output_mode: CameraOutputMode::Write {
+                blend_state: Some(BlendState::ALPHA_BLENDING),
+                clear_color: ClearColorConfig::None,
+            },
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+    ));
+}
+
+fn toggle_tuning(keys: Res<ButtonInput<KeyCode>>, mut panels: ResMut<PanelVisibility>) {
+    if keys.just_pressed(KeyCode::F12) {
+        panels.toggle(PanelId::Tuning);
+    }
+}
+
+fn measure_render_rate(time: Res<Time>, mut rate: ResMut<RenderRate>) {
+    let delta = time.delta_secs();
+    if delta > 0.0 {
+        let fps = 1.0 / delta;
+        rate.0 = if rate.0 <= 0.0 {
+            fps
+        } else {
+            rate.0 * 0.95 + fps * 0.05
+        };
+    }
+}
+
+/// Read-only data the panels show.
+#[derive(SystemParam)]
+struct Feed<'w> {
+    stats: Res<'w, BridgeStats>,
+    occupancy: Res<'w, LatestOccupancy>,
+    tracks: Res<'w, LatestTracks>,
+    name: Res<'w, FeedName>,
+    render_rate: Res<'w, RenderRate>,
+    room: Res<'w, Room>,
+    time: Res<'w, Time>,
+}
+
+/// State the panels change.
+#[derive(SystemParam)]
+struct ViewState<'w> {
+    theme: ResMut<'w, Theme>,
+    theme_file: ResMut<'w, ThemeFile>,
+    panels: ResMut<'w, PanelVisibility>,
+    mode: ResMut<'w, ViewMode>,
+    alarms: ResMut<'w, Alarms>,
+}
+
