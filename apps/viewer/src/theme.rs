@@ -690,3 +690,187 @@ impl Theme {
         fs::write(path, text).map_err(ThemeError::Write)
     }
 
+    /// Every colour token with its name, for the tuning panel.
+    pub fn colours_mut(&mut self) -> [(&'static str, &mut Rgb); 21] {
+        let Self {
+            surface,
+            line,
+            text,
+            accent,
+            marker,
+            alarm,
+            status,
+            ..
+        } = self;
+        [
+            ("surface.canvas", &mut surface.canvas),
+            ("surface.panel", &mut surface.panel),
+            ("surface.raised", &mut surface.raised),
+            ("surface.shadow", &mut surface.shadow),
+            ("line.subtle", &mut line.subtle),
+            ("line.strong", &mut line.strong),
+            ("text.primary", &mut text.primary),
+            ("text.muted", &mut text.muted),
+            ("text.on_accent", &mut text.on_accent),
+            ("accent.selection", &mut accent.selection),
+            ("accent.tint", &mut accent.tint),
+            ("accent.soft", &mut accent.soft),
+            ("marker.access_point", &mut marker.access_point),
+            ("marker.receiver", &mut marker.receiver),
+            ("marker.person", &mut marker.person),
+            ("alarm.high", &mut alarm.high),
+            ("alarm.high_soft", &mut alarm.high_soft),
+            ("alarm.high_line", &mut alarm.high_line),
+            ("alarm.medium", &mut alarm.medium),
+            ("alarm.low", &mut alarm.low),
+            ("status.ok", &mut status.ok),
+        ]
+    }
+
+    /// The WCAG 2.2 AA contrast requirements the palette must meet.
+    pub fn contrast_checks(&self) -> Vec<ContrastCheck> {
+        let (s, t, a, m, al) = (
+            &self.surface,
+            &self.text,
+            &self.accent,
+            &self.marker,
+            &self.alarm,
+        );
+        let pairs = [
+            ("Body text on panel", t.primary, s.panel, TEXT_CONTRAST),
+            ("Body text on canvas", t.primary, s.canvas, TEXT_CONTRAST),
+            ("Body text on raised", t.primary, s.raised, TEXT_CONTRAST),
+            ("Muted text on panel", t.muted, s.panel, TEXT_CONTRAST),
+            ("Muted text on canvas", t.muted, s.canvas, TEXT_CONTRAST),
+            ("Muted text on raised", t.muted, s.raised, TEXT_CONTRAST),
+            ("Accent text on panel", a.selection, s.panel, TEXT_CONTRAST),
+            (
+                "Accent text on raised",
+                a.selection,
+                s.raised,
+                TEXT_CONTRAST,
+            ),
+            ("Accent text on tint", a.selection, a.tint, TEXT_CONTRAST),
+            ("High alarm text on panel", al.high, s.panel, TEXT_CONTRAST),
+            (
+                "High alarm text on soft",
+                al.high,
+                al.high_soft,
+                TEXT_CONTRAST,
+            ),
+            ("Low alarm text on raised", al.low, s.raised, TEXT_CONTRAST),
+            (
+                "Button text on accent",
+                t.on_accent,
+                a.selection,
+                TEXT_CONTRAST,
+            ),
+            (
+                "Button text on high alarm",
+                t.on_accent,
+                al.high,
+                TEXT_CONTRAST,
+            ),
+            (
+                "Status text on panel",
+                self.status.ok,
+                s.panel,
+                TEXT_CONTRAST,
+            ),
+            (
+                "Access point on floor",
+                m.access_point,
+                s.panel,
+                GRAPHIC_CONTRAST,
+            ),
+            ("Receiver on floor", m.receiver, s.panel, GRAPHIC_CONTRAST),
+            ("Person on floor", m.person, s.panel, GRAPHIC_CONTRAST),
+            (
+                "Track outline on floor",
+                t.primary,
+                s.panel,
+                GRAPHIC_CONTRAST,
+            ),
+            (
+                "Room outline on canvas",
+                self.line.strong,
+                s.canvas,
+                GRAPHIC_CONTRAST,
+            ),
+            (
+                "Medium alarm icon on tint",
+                al.medium,
+                a.tint,
+                GRAPHIC_CONTRAST,
+            ),
+        ];
+        pairs
+            .into_iter()
+            .map(|(label, fg, bg, minimum)| ContrastCheck {
+                label,
+                ratio: contrast(fg, bg),
+                minimum,
+            })
+            .collect()
+    }
+
+    /// Text size of a type step, in points.
+    pub fn text_size(&self, step: TypeStep) -> f32 {
+        let ratio = match step {
+            TypeStep::Meta => 13.0 / 14.0,
+            TypeStep::Body => 1.0,
+            TypeStep::Panel => 20.0 / 14.0,
+            TypeStep::Card => 24.0 / 14.0,
+            TypeStep::Page => 28.0 / 14.0,
+        };
+        (self.size.body * ratio).round()
+    }
+
+    /// Regular Inter at a type step.
+    pub fn font(&self, step: TypeStep) -> egui::FontId {
+        egui::FontId::proportional(self.text_size(step))
+    }
+
+    /// Semibold Inter at a type step, for titles and values.
+    pub fn strong(&self, step: TypeStep) -> egui::FontId {
+        egui::FontId::new(
+            self.text_size(step),
+            egui::FontFamily::Name(STRONG_FAMILY.into()),
+        )
+    }
+
+    /// Monospace for live numbers, so digits do not jump.
+    pub fn mono(&self) -> egui::FontId {
+        egui::FontId::monospace((self.size.body * 0.95).round())
+    }
+
+    /// `steps` spacing units, in points.
+    pub fn space(&self, steps: f32) -> f32 {
+        self.size.spacing * steps
+    }
+
+    /// Corner radius of cards, buttons and windows.
+    pub fn radius(&self) -> egui::CornerRadius {
+        egui::CornerRadius::same(self.size.radius.round().clamp(0.0, 255.0) as u8)
+    }
+
+    /// Soft card shadow (Figma: 0 8 24, 8 % opacity).
+    pub fn card_shadow(&self) -> egui::Shadow {
+        egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: self.surface.shadow.egui_alpha(20),
+        }
+    }
+
+    /// Red shadow reserved for high-priority alerts (Figma: 0 4 12, 15 % opacity).
+    pub fn danger_shadow(&self) -> egui::Shadow {
+        egui::Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: self.alarm.high.egui_alpha(38),
+        }
+    }
+
