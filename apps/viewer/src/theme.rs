@@ -529,3 +529,164 @@ pub enum TypeStep {
     Page,
 }
 
+/// One contrast requirement and how the theme meets it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContrastCheck {
+    /// What is checked, for example "Body text on panel".
+    pub label: &'static str,
+    /// Measured contrast ratio.
+    pub ratio: f64,
+    /// Required ratio.
+    pub minimum: f64,
+}
+
+impl ContrastCheck {
+    /// Whether the ratio meets the requirement.
+    pub fn passes(&self) -> bool {
+        self.ratio >= self.minimum
+    }
+}
+
+/// Why a theme could not be read or written.
+#[derive(Debug)]
+pub enum ThemeError {
+    /// The file could not be read.
+    Read(io::Error),
+    /// The file is not a valid theme.
+    Parse(toml::de::Error),
+    /// A numeric token is outside its allowed range.
+    OutOfRange {
+        /// Token name.
+        token: &'static str,
+        /// Value found.
+        value: f64,
+        /// Allowed range.
+        range: RangeInclusive<f64>,
+    },
+    /// The theme could not be turned into TOML.
+    Serialize(toml::ser::Error),
+    /// The file could not be written.
+    Write(io::Error),
+}
+
+impl fmt::Display for ThemeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(err) => write!(f, "could not read the theme file: {err}"),
+            Self::Parse(err) => write!(f, "{}", err.message()),
+            Self::OutOfRange {
+                token,
+                value,
+                range,
+            } => write!(
+                f,
+                "{token} is {value}, outside {} to {}",
+                range.start(),
+                range.end()
+            ),
+            Self::Serialize(err) => write!(f, "could not write the theme as TOML: {err}"),
+            Self::Write(err) => write!(f, "could not save the theme file: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for ThemeError {}
+
+fn check<T: Into<f64> + Copy>(
+    token: &'static str,
+    value: T,
+    range: &RangeInclusive<T>,
+) -> Result<(), ThemeError> {
+    let (value, start, end) = (value.into(), (*range.start()).into(), (*range.end()).into());
+    if value.is_finite() && (start..=end).contains(&value) {
+        Ok(())
+    } else {
+        Err(ThemeError::OutOfRange {
+            token,
+            value,
+            range: start..=end,
+        })
+    }
+}
+
+impl Theme {
+    /// Parses a theme file. Missing tokens keep their defaults.
+    ///
+    /// # Errors
+    ///
+    /// Returns [ThemeError::Parse] for invalid TOML, unknown tokens or
+    /// malformed colours, and [ThemeError::OutOfRange] for values outside
+    /// [limits].
+    pub fn from_toml(text: &str) -> Result<Self, ThemeError> {
+        let theme: Self = toml::from_str(text).map_err(ThemeError::Parse)?;
+        theme.validate()?;
+        Ok(theme)
+    }
+
+    /// Writes the theme as TOML.
+    ///
+    /// # Errors
+    ///
+    /// Returns [ThemeError::Serialize] if the theme cannot be represented.
+    pub fn to_toml(&self) -> Result<String, ThemeError> {
+        toml::to_string_pretty(self).map_err(ThemeError::Serialize)
+    }
+
+    /// Checks every numeric token against [limits].
+    ///
+    /// # Errors
+    ///
+    /// Returns the first token outside its range.
+    pub fn validate(&self) -> Result<(), ThemeError> {
+        let (size, behaviour) = (&self.size, &self.behaviour);
+        check("size.body", size.body, &limits::BODY)?;
+        check("size.spacing", size.spacing, &limits::SPACING)?;
+        check("size.radius", size.radius, &limits::RADIUS)?;
+        check(
+            "size.left_panel_width",
+            size.left_panel_width,
+            &limits::LEFT_PANEL,
+        )?;
+        check(
+            "size.right_panel_width",
+            size.right_panel_width,
+            &limits::RIGHT_PANEL,
+        )?;
+        check("behaviour.flash_hz", behaviour.flash_hz, &limits::FLASH_HZ)?;
+        check(
+            "behaviour.trail_frames",
+            behaviour.trail_frames,
+            &limits::TRAIL_FRAMES,
+        )?;
+        check(
+            "behaviour.heatmap_window_s",
+            behaviour.heatmap_window_s,
+            &limits::HEATMAP_WINDOW_S,
+        )?;
+        check(
+            "behaviour.heatmap_opacity",
+            behaviour.heatmap_opacity,
+            &limits::HEATMAP_OPACITY,
+        )?;
+        check(
+            "behaviour.grid_every",
+            behaviour.grid_every,
+            &limits::GRID_EVERY,
+        )
+    }
+
+    /// Saves the theme to `path`. This is the only file the viewer writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the theme is invalid or the file cannot be written.
+    pub fn save(&self, path: &Path) -> Result<(), ThemeError> {
+        self.validate()?;
+        let text = format!(
+            "# Local viewer theme. Not committed; delete it to return to the defaults.\n\
+             # Written by the tuning panel (F12). See docs/VIEWER.md.\n\n{}",
+            self.to_toml()?
+        );
+        fs::write(path, text).map_err(ThemeError::Write)
+    }
+
