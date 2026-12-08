@@ -5,8 +5,7 @@ use crate::{Background, FrameBuffer, HampelConfig, WaveletConfig};
 /// Fixed CSI layout, processing settings, and frame history for one DSP session.
 #[derive(Debug)]
 pub struct SignalSession {
-    /// Tx, Rx, Subcarrier layout.
-    pub layout: CsiLayout,
+    layout: CsiLayout,
     /// Settings for the Hampel filter.
     pub hampel_config: HampelConfig,
     /// Settings for the wavelet denoiser.
@@ -46,6 +45,11 @@ impl SignalSession {
             background_removed: FrameBuffer::new(length),
         }
     }
+
+    /// Borrows the fixed CSI layout for this session.
+    pub fn layout(&self) -> &CsiLayout {
+        &self.layout
+    }
 }
 
 #[cfg(test)]
@@ -73,9 +77,13 @@ mod tests {
     fn owns_a_copy_of_the_session_layout() {
         let mut layout = layout();
         let session = SignalSession::new(&layout, 1);
+        layout.tx_count = 2;
+        layout.rx_count = 2;
         layout.subcarrier_indices.push(1);
 
-        assert_eq!(session.layout.subcarrier_indices, [0]);
+        let session_layout = session.layout();
+        assert_eq!((session_layout.tx_count, session_layout.rx_count), (1, 1));
+        assert_eq!(session_layout.subcarrier_indices, [0]);
         assert_eq!(session.background.amplitudes.len(), 1);
     }
 

@@ -5,7 +5,7 @@ use crate::{SignalFrame, SignalSession};
 /// Uses actual subcarrier indices and finite phases. Links with fewer than two
 /// usable tones keep their original phases.
 pub fn remove_linear_offset(frame: &mut SignalFrame, session: &SignalSession) {
-    let layout = &session.layout;
+    let layout = session.layout();
     let tones = &layout.subcarrier_indices;
     if tones.len() < 2 {
         return;

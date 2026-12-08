@@ -28,7 +28,7 @@ pub fn process_frame(
     // pushing to history is always one stage delayed
     // this is because the next stage may need the history of the previous stage without the newest frame
 
-    let mut frame = SignalFrame::from_csi_frame(&session.layout, &frame)?;
+    let mut frame = SignalFrame::from_csi_frame(session.layout(), &frame)?;
     session.inputs.push_copy(&frame);
 
     unwrap_over_subcarriers(&mut frame, session);
@@ -56,7 +56,7 @@ pub fn process_frame(
     session.background_removed.push_copy(&frame);
     session.wavelet_denoised.push_copy(&denoised);
 
-    ProcessedFrame::from_signal_frame(&session.layout, &frame, &denoised.amplitudes)
+    ProcessedFrame::from_signal_frame(session.layout(), &frame, &denoised.amplitudes)
 }
 
 /// A processing or PNG export failure from [`process_and_plot_frame`].
@@ -105,7 +105,8 @@ fn plot_stage_heatmaps(
     rx: usize,
     output_dir: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    if tx >= session.layout.tx_count || rx >= session.layout.rx_count {
+    let layout = session.layout();
+    if tx >= layout.tx_count || rx >= layout.rx_count {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "TX/RX link is outside the layout",
@@ -160,14 +161,7 @@ fn plot_stage_heatmaps(
     ];
     let mut plots = Vec::with_capacity(stages.len());
     for (name, title, buffer, wrapped) in stages {
-        let png = render_heatmap(
-            buffer.read_frames(),
-            &session.layout,
-            tx,
-            rx,
-            title,
-            wrapped,
-        )?;
+        let png = render_heatmap(buffer.read_frames(), layout, tx, rx, title, wrapped)?;
         plots.push((format!("{name}-tx{tx}-rx{rx}.png"), png));
     }
 

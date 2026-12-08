@@ -379,8 +379,9 @@ mod tests {
         tx: usize,
         rx: usize,
     ) {
-        let tones = session.layout.subcarrier_indices.len();
-        let first_sample = (tx * session.layout.rx_count + rx) * tones;
+        let layout = session.layout();
+        let tones = layout.subcarrier_indices.len();
+        let first_sample = (tx * layout.rx_count + rx) * tones;
         let link_samples = first_sample..first_sample + tones;
         let before = session.phase_residuals.read_frames();
         let after = session.hampel_filtered.read_frames();
@@ -460,7 +461,7 @@ mod tests {
         let latest = session.inputs.read_back().unwrap();
         let duplicate = CsiFrame {
             captured_at_ns: latest.captured_at_ns,
-            csi: CsiTensor::new(&session.layout, vec![None; latest.amplitudes.len()])?,
+            csi: CsiTensor::new(session.layout(), vec![None; latest.amplitudes.len()])?,
         };
         let result = process_and_plot_frame(duplicate, &mut session, tx, rx, &output);
         assert!(matches!(result, Err(ProcessAndPlotError::Plotting { .. })));

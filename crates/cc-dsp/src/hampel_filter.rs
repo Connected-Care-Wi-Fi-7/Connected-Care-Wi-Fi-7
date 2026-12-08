@@ -35,7 +35,7 @@ pub fn hampel_filter(frame: &mut SignalFrame, session: &SignalSession) {
     }
 
     // samples is a reusable buffer for sorting samples to calculate median and MAD
-    let layout = &session.layout;
+    let layout = session.layout();
     let sample_count = layout.tx_count * layout.rx_count * layout.subcarrier_indices.len();
     let mut samples = Vec::with_capacity(tone_history_length + 1);
 

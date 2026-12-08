@@ -9,7 +9,7 @@ use crate::{SignalFrame, SignalSession};
 /// including across missing tones or gaps in tone indices. Missing and
 /// non-finite values are skipped. Jumps of exactly ±π receive no correction.
 pub fn unwrap_over_subcarriers(frame: &mut SignalFrame, session: &SignalSession) {
-    let layout = &session.layout;
+    let layout = session.layout();
     let tone_count = layout.subcarrier_indices.len();
     if tone_count == 0 {
         return;
@@ -41,7 +41,7 @@ pub fn unwrap_over_subcarriers(frame: &mut SignalFrame, session: &SignalSession)
 /// The latest temporal snapshot supplies the turns accumulated so far.
 /// Links with no shared tone keep their current phases.
 pub fn unwrap_over_frames(frame: &mut SignalFrame, session: &SignalSession) {
-    let layout = &session.layout;
+    let layout = session.layout();
     let Some(previous_subcarriers) = session.unwrapped_subcarriers.read_back() else {
         return;
     };

@@ -13,7 +13,7 @@ pub fn process_frame(
 ) -> Result<ProcessedFrame, &'static str>;
 ```
 
-- `create_session` borrows and copies the layout. It returns an owned session containing the filter settings, per-tone background estimates, and bounded snapshot queues. `SignalSession::new` is equivalent.
+- `create_session` borrows and copies the layout. It returns an owned session containing the filter settings, per-tone background estimates, and bounded snapshot queues. `SignalSession::new` is equivalent. Use `session.layout()` to borrow the session's fixed layout as `&CsiLayout`.
 - `process_frame` **consumes** the `CsiFrame` by value. It borrows the session mutably to update histories and background estimates. Submit frames in capture order, reuse the session for a single CSI stream, and create a fresh session if the stream or layout changes.
 - On success, the function returns an **owned** `ProcessedFrame`. Its tensor does not borrow from the input or session. You can send it downstream and immediately reuse the session. A frame whose tensor does not match the session layout returns an error.
 
@@ -37,7 +37,7 @@ Each call consumes one `CsiFrame` and returns an owned `ProcessedFrame` on succe
 
 Each export writes seven PNGs for the selected link, covering input CSI, subcarrier unwrapping, temporal unwrapping, phase residuals, Hampel filtering, wavelet denoising, and background subtraction. Each PNG shows amplitude and phase against capture time and OFDM subcarrier index. The input phase uses a fixed −π to +π colour scale.
 
-Use a dedicated `output_dir`. Once all seven plots render, the function creates the directory as needed, removes its existing contents, and writes the new PNGs. For example, TX 0 / RX 1 exported to `imgs/` produces files from `imgs/01-input-tx0-rx1.png` through `imgs/07-background-tx0-rx1.png`. Use separate directories to retain plots for multiple links. Keep plots derived from real captures local.
+Once all seven plots render, the function creates `output_dir` as needed and overwrites PNG files with matching names. Other files and directories stay in place. For example, TX 0 / RX 1 exported to `imgs/` produces files from `imgs/01-input-tx0-rx1.png` through `imgs/07-background-tx0-rx1.png`, so plots for multiple links can share one directory. Keep plots derived from real captures local.
 
 If processing fails, the function returns `ProcessAndPlotError::Processing`. If exporting fails after processing, `ProcessAndPlotError::Plotting` still contains the owned processed frame. Use that frame downstream and continue with the next capture.
 

@@ -26,7 +26,7 @@ impl Background {
 /// Subtracts each tone's background estimate, then adapts it toward the sample.
 /// The first finite sample seeds the estimate and has a residual of zero.
 pub fn remove_background(frame: &mut SignalFrame, session: &mut SignalSession) {
-    let layout = &session.layout;
+    let layout = session.layout();
     let sample_count = layout.tx_count * layout.rx_count * layout.subcarrier_indices.len();
     let background = &mut session.background;
 

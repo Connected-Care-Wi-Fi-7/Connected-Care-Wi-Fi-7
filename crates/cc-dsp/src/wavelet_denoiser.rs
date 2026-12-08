@@ -45,7 +45,7 @@ pub fn wavelet_denoise(frame: &mut SignalFrame, session: &SignalSession) {
     }
 
     // samples is a reusable buffer for storing averages
-    let layout = &session.layout;
+    let layout = session.layout();
     let sample_count = layout.tx_count * layout.rx_count * layout.subcarrier_indices.len();
     let mut samples = Vec::with_capacity(window_size);
 
