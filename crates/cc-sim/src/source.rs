@@ -24,6 +24,7 @@ pub struct SimulatedSource {
     signal: SyntheticSignal,
     frame_rate_hz: u64,
     next_frame: u64,
+    frame_limit: Option<u64>,
 }
 
 impl SimulatedSource {
@@ -40,8 +41,20 @@ impl SimulatedSource {
             signal: SyntheticSignal::new(seed),
             frame_rate_hz,
             next_frame: 0,
+            frame_limit: None,
         })
     }
+    /// Returns the immutable scene shared by this source.
+    pub fn shared_scene(&self) -> Arc<Scene> {
+        Arc::clone(&self.scene)
+    }
+
+    /// Limits the stream to at most this many frames when set.
+    pub fn with_frame_limit(mut self, frame_limit: Option<u64>) -> Self {
+        self.frame_limit = frame_limit;
+        self
+    }
+
     /// Builds independent receiver streams on one immutable scene timeline.
     pub fn from_layout(
         scene: Scene,
@@ -70,6 +83,7 @@ impl SimulatedSource {
                         signal,
                         frame_rate_hz,
                         next_frame: 0,
+                        frame_limit: None,
                     },
                 )
             })
@@ -93,7 +107,11 @@ impl CsiSource for SimulatedSource {
         // Divide after multiplying to avoid accumulating rounding at rates like 30 Hz.
         let time_ns = u128::from(self.next_frame) * u128::from(NANOS_PER_SECOND)
             / u128::from(self.frame_rate_hz);
-        if time_ns >= u128::from(self.scene.duration_ns()) {
+        if time_ns >= u128::from(self.scene.duration_ns())
+            || self
+                .frame_limit
+                .is_some_and(|limit| self.next_frame >= limit)
+        {
             return Ok(CsiPoll::EndOfStream);
         }
         let captured_at_ns = time_ns as u64;
