@@ -419,6 +419,9 @@ mod tests {
         );
 
         let (tx, rx) = (0, 1);
+        let input_plot = format!("01-input-tx{tx}-rx{rx}.png");
+        let other_link_plot = "01-input-tx1-rx0.png";
+        let unrelated_file = "notes/readme.txt";
         let configured_output = env::var_os("CC_DSP_HEATMAP_OUTPUT_DIR");
         let temporary = configured_output.is_none();
         let output = if let Some(path) = configured_output {
@@ -427,8 +430,10 @@ mod tests {
             let run = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
             let directory = env::temp_dir().join(format!("cc-dsp-{}-{run}", std::process::id()));
             fs::create_dir(&directory)?;
-            fs::write(directory.join("01-input-tx1-rx0.png"), b"old plot")?;
-            fs::create_dir(directory.join("02-subcarriers-tx0-rx1.png"))?;
+            fs::write(directory.join(&input_plot), b"old input plot")?;
+            fs::write(directory.join(other_link_plot), b"other link plot")?;
+            fs::create_dir(directory.join("notes"))?;
+            fs::write(directory.join(unrelated_file), b"keep these notes")?;
             directory
         };
         let (mut session, spikes_by_capture) = synthetic_session(&output, tx, rx);
@@ -443,7 +448,6 @@ mod tests {
             ("07-background", &session.background_removed),
         ];
 
-        let stage_count = stages.len();
         for (name, buffer) in stages {
             assert_eq!(buffer.read_frames().len(), CAPTURES);
             let path = output.join(format!("{name}-tx{tx}-rx{rx}.png"));
@@ -451,9 +455,7 @@ mod tests {
             assert_eq!(png.format(), Some(image::ImageFormat::Png));
             assert_eq!(png.into_dimensions()?, SIZE);
         }
-        assert_eq!(fs::read_dir(&output)?.count(), stage_count);
-
-        let first_plot = output.join("01-input-tx0-rx1.png");
+        let first_plot = output.join(input_plot);
         let previous_png = fs::read(&first_plot)?;
         let latest = session.inputs.read_back().unwrap();
         let duplicate = CsiFrame {
@@ -463,9 +465,10 @@ mod tests {
         let result = process_and_plot_frame(duplicate, &mut session, tx, rx, &output);
         assert!(matches!(result, Err(ProcessAndPlotError::Plotting { .. })));
         assert_eq!(fs::read(&first_plot)?, previous_png);
-        assert_eq!(fs::read_dir(&output)?.count(), stage_count);
 
         if temporary {
+            assert_eq!(fs::read(output.join(other_link_plot))?, b"other link plot");
+            assert_eq!(fs::read(output.join(unrelated_file))?, b"keep these notes");
             fs::remove_dir_all(output)?;
         }
         Ok(())

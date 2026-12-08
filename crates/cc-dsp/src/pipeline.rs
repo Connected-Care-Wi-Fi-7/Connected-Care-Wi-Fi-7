@@ -1,13 +1,7 @@
 use cc_core::{CsiFrame, CsiLayout, ProcessedFrame};
 
 #[cfg(feature = "history-heatmap")]
-use std::{
-    env,
-    error::Error,
-    fs, io,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::{error::Error, fs, io, path::Path, sync::Mutex};
 
 #[cfg(feature = "history-heatmap")]
 use crate::history_heatmap::render_heatmap;
@@ -86,8 +80,8 @@ pub enum ProcessAndPlotError {
 /// Consumes a CSI frame and exports the retained stage history for a TX/RX link.
 ///
 /// Requires the `history-heatmap` feature and nonzero session history. Once all
-/// plots are rendered, clears `output_dir` and writes one PNG per stage.
-/// Use a dedicated output directory because existing contents are removed.
+/// plots are rendered, creates `output_dir` as needed and writes one PNG per
+/// stage, overwriting matching files and preserving other entries.
 /// The returned frame is owned. On an export failure it is available in the error.
 #[cfg(feature = "history-heatmap")]
 pub fn process_and_plot_frame(
@@ -180,39 +174,11 @@ fn plot_stage_heatmaps(
     let _update = HEATMAP_DIRECTORY_UPDATE
         .lock()
         .map_err(|_| io::Error::other("Heatmap directory update lock was poisoned"))?;
-    let output_dir = clear_heatmap_directory(output_dir)?;
+    fs::create_dir_all(output_dir)?;
     for (name, png) in plots {
         fs::write(output_dir.join(name), png)?;
     }
     Ok(())
-}
-
-#[cfg(feature = "history-heatmap")]
-fn clear_heatmap_directory(output_dir: &Path) -> io::Result<PathBuf> {
-    let output_dir: PathBuf = output_dir.components().collect();
-    fs::create_dir_all(&output_dir)?;
-    if output_dir.symlink_metadata()?.is_symlink() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Heatmap output path is a symbolic link",
-        ));
-    }
-    let output_dir = output_dir.canonicalize()?;
-    if env::current_dir()?.canonicalize()?.starts_with(&output_dir) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "The heatmap output path is the working directory or one of its ancestors",
-        ));
-    }
-    for entry in fs::read_dir(&output_dir)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(output_dir)
 }
 
 #[cfg(test)]
