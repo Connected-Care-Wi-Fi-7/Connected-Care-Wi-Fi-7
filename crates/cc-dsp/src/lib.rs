@@ -25,4 +25,4 @@ pub use pipeline::{create_session, process_frame};
 pub use processed_frame::ProcessedFrameExt;
 pub use signal_frame::SignalFrame;
 pub use signal_session::SignalSession;
-pub use wavelet_denoiser::{WaveletConfig, wavelet_denoise};
+pub use wavelet_denoiser::{InvalidHaarLevels, WaveletConfig, wavelet_denoise};

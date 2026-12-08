@@ -105,7 +105,7 @@ Read a tensor position with `output.signals.get(&layout, tx, rx, tone_offset)`. 
 
 The history length applies to each queue. Four prior frames are enough for the full default five-frame Hampel window, and three prior frames are enough for the default two-level Haar window. For a real capture, choose a larger history if you want to see more time in the plot. A zero-length history disables snapshot storage and the stages that need previous snapshots.
 
-Use at most two Haar levels when amplitude denoising is enabled. Soft-thresholded reconstruction at three or more levels can return a negative amplitude even when every input amplitude is non-negative.
+Use `WaveletConfig::new(levels)` to set the Haar level and `levels()` to read it. The constructor accepts zero through two levels and starts both thresholds at 0.1. Zero disables denoising. Higher levels are rejected because soft-thresholded reconstruction can produce negative amplitudes from non-negative inputs.
 
 ## Pending work
 

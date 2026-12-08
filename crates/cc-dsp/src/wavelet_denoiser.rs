@@ -2,28 +2,59 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::{SignalFrame, SignalSession};
 
+const MAX_HAAR_LEVELS: u32 = 2;
+
+/// The requested Haar level exceeds the supported maximum.
+#[derive(Debug, thiserror::Error)]
+#[error("Haar levels must be at most {}, got {levels}", MAX_HAAR_LEVELS)]
+pub struct InvalidHaarLevels {
+    levels: u32,
+}
+
 /// Settings for Haar wavelet denoising.
 #[derive(Clone, Debug)]
 pub struct WaveletConfig {
-    /// Number of Haar levels. The window is 2^levels frames, including the current frame.
-    /// The Hampel history must retain the other frames in the window.
-    /// Use at most two levels for amplitude denoising. Soft-thresholded
-    /// reconstruction at three or more levels can yield negative amplitudes.
-    /// Zero levels disable denoising.
-    pub levels: u32,
+    levels: u32,
     /// Soft threshold for amplitude detail coefficients, in linear amplitude units.
     pub amplitude_threshold: f64,
     /// Soft threshold for phase detail coefficients, in radians.
     pub phase_threshold: f64,
 }
 
-impl Default for WaveletConfig {
-    fn default() -> Self {
-        Self {
-            levels: 2,
+impl WaveletConfig {
+    /// The session's starting configuration, validated at compile time.
+    pub(crate) const TWO_LEVEL: Self = match Self::new(2) {
+        Ok(config) => config,
+        Err(_) => panic!("The session must start with a supported Haar level"),
+    };
+
+    /// Creates a configuration with the given Haar levels and thresholds of 0.1.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error above two levels, where reconstruction can yield negative amplitudes.
+    pub const fn new(levels: u32) -> Result<Self, InvalidHaarLevels> {
+        if levels > MAX_HAAR_LEVELS {
+            return Err(InvalidHaarLevels { levels });
+        }
+
+        Ok(Self {
+            levels,
             amplitude_threshold: 0.1,
             phase_threshold: 0.1,
-        }
+        })
+    }
+
+    /// Returns the number of Haar levels. Zero disables denoising.
+    /// The window is `2^levels` frames, including the current frame.
+    pub fn levels(&self) -> u32 {
+        self.levels
+    }
+}
+
+impl Default for WaveletConfig {
+    fn default() -> Self {
+        Self::TWO_LEVEL
     }
 }
 
@@ -33,10 +64,8 @@ impl Default for WaveletConfig {
 pub fn wavelet_denoise(frame: &mut SignalFrame, session: &SignalSession) {
     let config = &session.wavelet_config;
 
-    // window_size must fit in usize
-    let Some(window_size) = 1_usize.checked_shl(config.levels) else {
-        return;
-    };
+    let levels = config.levels();
+    let window_size = 1_usize << levels;
 
     let previous_count = window_size - 1;
     let previous = session.hampel_filtered.read_frames();
@@ -50,7 +79,7 @@ pub fn wavelet_denoise(frame: &mut SignalFrame, session: &SignalSession) {
     let mut samples = Vec::with_capacity(window_size);
 
     // each level stores the final detail in the window
-    let mut details = Vec::with_capacity(config.levels as usize);
+    let mut details = Vec::with_capacity(levels as usize);
 
     for tone in 0..sample_count {
         let recent = previous.iter().rev().take(previous_count);
@@ -161,6 +190,15 @@ mod tests {
     }
 
     #[test]
+    fn accepts_up_to_two_haar_levels() {
+        for levels in 0..=2 {
+            assert_eq!(WaveletConfig::new(levels).unwrap().levels(), levels);
+        }
+        assert!(WaveletConfig::new(3).is_err());
+        assert!(WaveletConfig::new(u32::MAX).is_err());
+    }
+
+    #[test]
     fn configures_levels_and_separate_thresholds() {
         let layout = layout();
         let mut session = SignalSession::new(&layout, 3);
@@ -171,11 +209,10 @@ mod tests {
         }
 
         for (levels, expected_shrinkage) in [(1, FRAC_1_SQRT_2), (2, FRAC_1_SQRT_2 + 0.5)] {
-            session.wavelet_config = WaveletConfig {
-                levels,
-                amplitude_threshold: 1.0,
-                phase_threshold: 0.5,
-            };
+            let mut config = WaveletConfig::new(levels).unwrap();
+            config.amplitude_threshold = 1.0;
+            config.phase_threshold = 0.5;
+            session.wavelet_config = config;
             let mut current = frame(3, Some(7.0), Some(7.0));
             wavelet_denoise(&mut current, &session);
             assert!((current.amplitudes[0].unwrap() - (7.0 - expected_shrinkage)).abs() < 1e-12);
@@ -191,25 +228,16 @@ mod tests {
     #[test]
     fn pads_the_odd_suffix_after_a_gap_and_preserves_missing_current_samples() {
         let layout = layout();
-        let mut session = SignalSession::new(&layout, 7);
-        session.wavelet_config.levels = 3;
+        let mut session = SignalSession::new(&layout, 4);
         session.wavelet_config.amplitude_threshold = 100.0;
-        let history_values = [
-            Some(400.0),
-            Some(300.0),
-            Some(200.0),
-            Some(100.0),
-            Some(f64::NAN),
-            Some(3.0),
-            Some(5.0),
-        ];
+        let history_values = [Some(100.0), Some(f64::NAN), Some(3.0), Some(5.0)];
         for (time, value) in (0..).zip(history_values) {
             session
                 .hampel_filtered
                 .push_copy(&frame(time, value, Some(1.0)));
         }
 
-        let mut current = frame(7, Some(7.0), None);
+        let mut current = frame(4, Some(7.0), None);
         wavelet_denoise(&mut current, &session);
 
         assert!((current.amplitudes[0].unwrap() - 5.5).abs() < 1e-12);

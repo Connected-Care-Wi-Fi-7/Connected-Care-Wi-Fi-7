@@ -34,7 +34,7 @@ impl SignalSession {
         Self {
             layout: layout.clone(),
             hampel_config: HampelConfig::default(),
-            wavelet_config: WaveletConfig::default(),
+            wavelet_config: WaveletConfig::TWO_LEVEL,
             background: Background::new(layout),
             inputs: FrameBuffer::new(length),
             unwrapped_subcarriers: FrameBuffer::new(length),
