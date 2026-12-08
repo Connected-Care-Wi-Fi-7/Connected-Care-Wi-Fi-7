@@ -1,6 +1,6 @@
 # cc-pipeline
 
-`cc-pipeline` connects the pipeline stages on separate threads joined by bounded channels, records how long each stage and the whole trip take, and prints those figures on shutdown. It is headless: it does not depend on Bevy. Every stage is a fake for now; real implementations replace them as their crates arrive.
+`cc-pipeline` connects the pipeline stages on separate threads joined by bounded channels, records how long each stage and the whole trip take, and prints those figures on shutdown. It is headless: it does not depend on Bevy. The default runner uses fake stages. A simulator mode provides scripted occupancy for tests.
 
 ## Stages
 
@@ -41,6 +41,27 @@ cargo run -p cc-pipeline -- config/plugins.example.toml [--frames N]
 ```
 
 With the default fakes, the source emits 300 frames at 100 Hz in real time, so a run ends by itself after about 3 s, with one possible-fall alert every 100 frames. The binary prints each alert, then the frame counts and the latency table. It does not handle Ctrl-C: an interrupted run prints no report.
+
+### Scripted occupancy
+
+```text
+cargo run -p cc-pipeline -- config/ground-truth.example.toml [--frames N]
+```
+
+The optional `[ground_truth]` table selects simulated CSI and scripted occupancy together.
+Set `scene` and `space` to local TOML paths relative to the pipeline config, and set
+`frame_rate_hz` and `seed` for the simulator. The simulator takes over the source in
+this mode; the other plug-in selections still apply. The run ends with the scene or
+at the optional `--frames` limit. The ground-truth pipeline queues at most two
+frames per channel and budgets 64 MiB for occupancy cells across queued and working
+grids. It rejects a grid before starting if it exceeds its share of that budget or
+the space configuration's own grid limit.
+
+At each CSI capture timestamp, mapping samples the same scene. Each occupant marks
+the voxel column from the floor at z = 0 up to their scripted height, with a centroid
+halfway up. The space must contain the full poses. This mode supplies no track IDs.
+It is a fake for integration and a reference for comparisons. It must not be used
+to claim localisation accuracy because the positions come directly from the script.
 
 ## Using the library
 
