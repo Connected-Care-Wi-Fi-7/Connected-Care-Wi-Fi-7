@@ -54,6 +54,21 @@ pub enum VoxelGridError {
 }
 
 impl VoxelGrid {
+    /// Returns the flat storage index of an in-bounds voxel, with x varying fastest.
+    ///
+    /// # Errors
+    /// Returns an error if any axis is outside the grid.
+    pub fn cell_index(&self, index: [u32; 3]) -> Result<usize, VoxelGridError> {
+        for (axis, coordinate) in index.into_iter().enumerate() {
+            if coordinate >= self.grid.dimensions[axis] {
+                return Err(VoxelGridError::InvalidIndex { axis });
+            }
+        }
+        let [x, y, z] = index.map(|coordinate| coordinate as usize);
+        let [width, depth, _] = self.grid.dimensions.map(|dimension| dimension as usize);
+        Ok((z * depth + y) * width + x)
+    }
+
     /// Creates an initially unknown grid covering the configured space.
     ///
     /// # Errors
