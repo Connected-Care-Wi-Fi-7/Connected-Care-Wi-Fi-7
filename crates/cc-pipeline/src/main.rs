@@ -6,24 +6,15 @@
 use std::{fs, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
-use cc_core::{AlertKind, PluginConfig};
+use cc_core::AlertKind;
 use cc_mapping::SpaceConfig;
 use cc_pipeline::{
-    FakeOptions, PipelineOptions, PipelineOutput, build_stages, spawn, spawn_ground_truth,
+    FakeOptions, PipelineOptions, PipelineOutput, build_stages, parse_pipeline_config, spawn,
+    spawn_ground_truth,
 };
 use cc_sim::{Scene, SimulatedSource};
-use serde::Deserialize;
 
 const USAGE: &str = "usage: cc-pipeline <plugins.toml> [--frames N]";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GroundTruthConfig {
-    scene: PathBuf,
-    space: PathBuf,
-    frame_rate_hz: u64,
-    seed: u64,
-}
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<(PathBuf, Option<u64>)> {
     let mut path = None;
@@ -49,15 +40,8 @@ fn main() -> Result<()> {
     let (path, frames) = parse_args(std::env::args().skip(1))?;
     let contents = fs::read_to_string(&path)
         .with_context(|| format!("failed to load plug-in config {}", path.display()))?;
-    let mut table: toml::Table = toml::from_str(&contents)
+    let (config, ground_truth) = parse_pipeline_config(&contents)
         .with_context(|| format!("invalid pipeline config {}", path.display()))?;
-    let ground_truth: Option<GroundTruthConfig> = table
-        .remove("ground_truth")
-        .map(toml::Value::try_into)
-        .transpose()
-        .context("invalid [ground_truth] configuration")?;
-    let config = PluginConfig::from_toml(&toml::to_string(&table)?)
-        .with_context(|| format!("invalid plug-in config {}", path.display()))?;
     let mut fakes = FakeOptions::default();
     if let Some(frames) = frames {
         fakes.frame_count = frames;
@@ -74,7 +58,7 @@ fn main() -> Result<()> {
             .with_frame_limit(frames);
         (
             spawn_ground_truth(&config, &fakes, source, &space)?,
-            "Scripted occupancy from simulated CSI timestamps; figures are simulator-verified.",
+            "Scripted occupancy is simulator-verified. Latency is measured during unpaced replay and does not represent a real-time run.",
         )
     } else {
         (

@@ -1,7 +1,10 @@
 #![doc = include_str!("../../../docs/PIPELINE.md")]
 #![forbid(unsafe_code)]
 
+mod config;
 pub mod factory;
+
+pub use config::{GroundTruthConfig, PipelineConfigError, parse_pipeline_config};
 pub mod fakes;
 mod ground_truth;
 pub mod metrics;

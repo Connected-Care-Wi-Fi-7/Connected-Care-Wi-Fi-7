@@ -30,7 +30,8 @@ pub enum GroundTruthError {
 /// Builds reference occupancy from a scripted scene at a CSI capture timestamp.
 ///
 /// Each occupant fills a vertical column from the floor at z = 0 up to their
-/// scripted height. The centroid is halfway up that column. Unoccupied cells
+/// scripted full body height. The centroid's z is height above the floor at
+/// the column midpoint, half the scripted body height. Unoccupied cells
 /// are empty because the script describes every occupant. This is a test fake.
 ///
 /// # Errors
@@ -52,7 +53,6 @@ pub fn ground_truth_occupancy(
         voxel_size: template.voxel_size,
         cells: vec![OccupancyState::Empty; template.cells.len()],
     };
-    let [width, depth, _] = template.dimensions.map(|dimension| dimension as usize);
     let mut centroids = Vec::new();
 
     for pose in poses {
@@ -67,9 +67,15 @@ pub fn ground_truth_occupancy(
         let [x, y, bottom] = cell_at(0.0)?;
         // The top of the body is exclusive, including at a voxel or room boundary.
         let [_, _, top] = cell_at(pose.height_m.next_down())?;
-        let column = y as usize * width + x as usize;
         for z in bottom..=top {
-            occupancy.cells[z as usize * width * depth + column] = OccupancyState::Occupied;
+            let index =
+                grid.cell_index([x, y, z])
+                    .map_err(|source| GroundTruthError::OutsideGrid {
+                        id: pose.id,
+                        timestamp_ns,
+                        source,
+                    })?;
+            occupancy.cells[index] = OccupancyState::Occupied;
         }
         centroids.push(Position {
             x: pose.x_m,

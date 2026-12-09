@@ -1,4 +1,6 @@
+# The plug-in config requires csi_source. [ground_truth] selects the simulator instead.
 csi_source = "fake"
+# This fake emits a timer-based fall even during a walking scene.
 fall_classifier = "fake"
 aux_sensor = "fake"
 alert_sink = "fake"

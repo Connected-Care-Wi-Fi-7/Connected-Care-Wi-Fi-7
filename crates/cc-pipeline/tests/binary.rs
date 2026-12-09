@@ -60,4 +60,5 @@ fn ground_truth_config_selects_simulator_mode_and_honours_the_frame_limit() {
     assert!(output.status.success(), "{output:?}");
     assert!(stdout.contains("frames: 3"), "{stdout}");
     assert!(stdout.contains("simulator-verified"), "{stdout}");
+    assert!(stdout.contains("unpaced replay"), "{stdout}");
 }

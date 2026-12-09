@@ -55,11 +55,14 @@ this mode; the other plug-in selections still apply. The run ends with the scene
 at the optional `--frames` limit. The ground-truth pipeline queues at most two
 frames per channel and budgets 64 MiB for occupancy cells across queued and working
 grids. It rejects a grid before starting if it exceeds its share of that budget or
-the space configuration's own grid limit.
+the space configuration's own grid limit. Replay is unpaced. The latency table
+measures processing during that replay and should not be interpreted as latency
+at the configured real-time capture rate.
 
 At each CSI capture timestamp, mapping samples the same scene. Each occupant marks
 the voxel column from the floor at z = 0 up to their scripted height, with a centroid
-halfway up. The space must contain the full poses. This mode supplies no track IDs.
+halfway up. Its z coordinate is height above the floor at the centroid, equal to
+half the scripted full body height. The space must contain the full poses. This mode supplies no track IDs.
 It is a fake for integration and a reference for comparisons. It must not be used
 to claim localisation accuracy because the positions come directly from the script.
 

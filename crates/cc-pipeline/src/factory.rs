@@ -79,6 +79,8 @@ pub fn spawn_ground_truth(
 ) -> Result<(RunningPipeline, Receiver<PipelineOutput>), SpawnGroundTruthError> {
     const OCCUPANCY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
     // Mapping, classifier and output queues carry full occupancy grids.
+    // Check these counts against the channels and stage bodies in pipeline::spawn.
+    // The space limit covers one grid; this budget covers all copies in flight.
     const OCCUPANCY_QUEUES: usize = 3;
     // Template, mapping/classifier/alerts working frames, and one consumed frame.
     const WORKING_GRIDS: usize = 5;

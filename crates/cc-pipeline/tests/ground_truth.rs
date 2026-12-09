@@ -22,10 +22,15 @@ fn marks_only_the_scripted_columns() {
     let grid = VoxelGrid::new(&example_space()).unwrap();
     let frame = ground_truth_occupancy(&scene, &grid, 0).unwrap();
 
-    // The example grid is 10 by 8 cells per layer, x-fastest.
-    // The two occupants fill four and three layers respectively.
+    let occupied: Vec<_> = (0..4)
+        .map(|z| [1, 2, z])
+        .chain((0..3).map(|z| [7, 7, z]))
+        .map(|voxel| grid.cell_index(voxel).unwrap())
+        .collect();
+    // Independently pin the x-fastest storage order in the 10 × 8 grid.
+    assert_eq!(grid.cell_index([1, 2, 1]).unwrap(), 101);
     for (index, cell) in frame.grid.cells.iter().enumerate() {
-        let expected = if [21, 77, 101, 157, 181, 237, 261].contains(&index) {
+        let expected = if occupied.contains(&index) {
             OccupancyState::Occupied
         } else {
             OccupancyState::Empty
@@ -116,6 +121,7 @@ fn produces_the_scripted_centroids_at_simulator_capture_times() {
 
     for (name, check_at, expected) in cases {
         let scene = example_scene(name);
+        let truth = example_scene(name);
         let frame_count = scene.duration_ns() / 250_000_000;
         let source = SimulatedSource::new(scene, 4, 42).unwrap();
         let (running, outputs) =
@@ -134,12 +140,18 @@ fn produces_the_scripted_centroids_at_simulator_capture_times() {
             };
             assert_eq!(occupancy.timestamp, seq * 250_000_000, "{name}");
             assert!(tracks.is_empty(), "{name}");
+            let actual: Vec<_> = occupancy
+                .centroids
+                .iter()
+                .map(|point| [point.x, point.y, point.z.unwrap()])
+                .collect();
+            let scripted: Vec<_> = truth
+                .sample_at_ns(occupancy.timestamp)
+                .unwrap()
+                .map(|pose| [pose.x_m, pose.y_m, pose.height_m / 2.0])
+                .collect();
+            assert_eq!(actual, scripted, "{name} at {} ns", occupancy.timestamp);
             if occupancy.timestamp == check_at {
-                let actual: Vec<_> = occupancy
-                    .centroids
-                    .iter()
-                    .map(|point| [point.x, point.y, point.z.unwrap()])
-                    .collect();
                 assert_eq!(actual, expected, "{name}");
                 checked_pose = true;
             }
