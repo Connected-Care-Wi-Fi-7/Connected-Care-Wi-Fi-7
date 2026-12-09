@@ -113,6 +113,30 @@ fn builds_unknown_grid_including_partial_edge_cells() {
 }
 
 #[test]
+fn cell_index_uses_x_fastest_order_and_rejects_invalid_indices() {
+    let mut space = config();
+    space.height = 1.0;
+    let grid = VoxelGrid::new(&space).unwrap();
+
+    for (voxel, index) in [
+        ([0, 0, 0], 0),
+        ([1, 0, 0], 1),
+        ([0, 1, 0], 3),
+        ([0, 0, 1], 6),
+        ([2, 1, 1], 11),
+    ] {
+        assert_eq!(grid.cell_index(voxel).unwrap(), index);
+    }
+
+    for (voxel, expected_axis) in [([3, 0, 0], 0), ([0, 2, 0], 1), ([0, 0, 2], 2)] {
+        assert!(matches!(
+            grid.cell_index(voxel),
+            Err(VoxelGridError::InvalidIndex { axis }) if axis == expected_axis
+        ));
+    }
+}
+
+#[test]
 fn maps_shifted_origin_and_half_open_boundaries() {
     let grid = VoxelGrid::new(&config()).unwrap();
     assert_eq!(grid.world_to_voxel([2.0, -1.0, 0.0]).unwrap(), [0, 0, 0]);
