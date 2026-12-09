@@ -135,10 +135,14 @@ pub struct ProcessedSample {
 pub struct ReflectionObservation {
     /// Zero-based transmit stream index in the active CSI layout.
     pub tx: usize,
-    /// Ordered pair of distinct receive chain indices in the same layout.
-    /// The first chain is the reference for both distance and bearing.
+    /// Ordered pair of distinct receive chain indices in the active CSI layout.
+    ///
+    /// With one configured pair, DSP uses the phase difference between the two
+    /// receive chains to estimate bearing. Mapping uses `receivers[0]` as the
+    /// receiver focus of the ellipse and the origin of the bearing ray.
     pub receivers: [usize; 2],
-    /// Finite, positive total path length from transmitter via reflector to reference receiver, in metres.
+    /// Finite, positive total path length in metres from the transmitter via
+    /// the reflector to the reference antenna.
     pub path_length_m: f64,
     /// Finite horizontal bearing from reference receiver to reflector in floor-plan radians.
     /// Zero points along +x and positive rotation is towards +y.
@@ -150,7 +154,10 @@ pub struct ReflectionObservation {
 pub struct ProcessedFrame {
     /// Capture time in nanoseconds since the session origin, not processing time.
     pub captured_at_ns: u64,
-    /// Processed values; unavailable positions contain `None`.
+    /// Processed CSI samples provided to the fall classifier.
+    ///
+    /// Unavailable samples are `None`. The initial ellipse-and-ray mapper
+    /// uses `reflections` and the configured antenna positions.
     pub signals: CsiTensor<ProcessedSample>,
     /// Aggregate motion feature, if available; formula and units need agreement.
     pub motion_energy: Option<f64>,
