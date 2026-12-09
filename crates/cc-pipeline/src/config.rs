@@ -8,13 +8,13 @@ use thiserror::Error;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroundTruthConfig {
-    /// Simulator scene setting.
+    /// Path to the simulator scene TOML, relative to the pipeline config file.
     pub scene: PathBuf,
-    /// Simulator space setting.
+    /// Path to the mapped space TOML, relative to the pipeline config file.
     pub space: PathBuf,
-    /// Simulator frame rate hz setting.
+    /// Simulated captures per second, in hertz.
     pub frame_rate_hz: u64,
-    /// Simulator seed setting.
+    /// Seed for reproducible simulated CSI noise.
     pub seed: u64,
 }
 

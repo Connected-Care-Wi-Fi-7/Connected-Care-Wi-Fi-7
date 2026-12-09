@@ -3,14 +3,13 @@
 
 mod config;
 pub mod factory;
-
-pub use config::{GroundTruthConfig, PipelineConfigError, parse_pipeline_config};
 pub mod fakes;
 mod ground_truth;
 pub mod metrics;
 pub mod pipeline;
 mod stages;
 
+pub use config::{GroundTruthConfig, PipelineConfigError, parse_pipeline_config};
 pub use factory::{BuildStagesError, SpawnGroundTruthError, build_stages, spawn_ground_truth};
 pub use fakes::{
     FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeFallClassifier, FakeOptions,
