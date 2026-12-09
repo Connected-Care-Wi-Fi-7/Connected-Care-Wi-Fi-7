@@ -54,23 +54,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The fixed session has one transmit stream, one receive chain, and eight sampled OFDM tone indices (`-48, -32, -16, -1, 1, 16, 32, 48`). The metadata describes a 20 MHz channel centred at 5.955 GHz with 78.125 kHz tone spacing. Every tone has a complex coefficient in arbitrary linear amplitude units. Its real and imaginary components encode the length and angle of the same complex value.
 
-For each tone, the simulator starts with a fixed complex baseline, adds one complex contribution per occupant, and adds noise to each component. Position and height change the angle of an occupant contribution, while height also changes its magnitude. The angle is scaled slightly differently for each tone. As an occupant moves, their contribution can reinforce or cancel part of the baseline or another occupant's contribution, changing the combined amplitude and phase.
+The direct path joins the router to the receiver. Each occupant contributes one additional path through the point halfway up their height. Its length is the sum of both legs. For path length L in metres and tone frequency f in hertz, the phase is −2πfL / 299792458 radians. Sum the complex path contributions before adding noise.
 
-The following expressions describe the model for tone index `k` and one sampled pose.
+The direct path has base amplitude 1. A reflection has base amplitude 0.10 + 0.15h/(1+h), with height h in metres. When distance attenuation is enabled each path amplitude is divided by (1 + L/1 m). A zero-length path retains its full weight. Disabling attenuation preserves the distance-dependent phase and interference.
 
-```text
-s = k / 48
-b(v) = v / (1 + abs(v))
-baseline = (1 + 0.10 × s, 0.15 × s)
-amplitude = 0.10 + 0.15 × b(height_m)
-phase = 2π × (0.6 × b(x_m) + 0.4 × b(y_m) + 0.5 × b(height_m)) × (1 + 0.25 × s)
-occupant contribution = (amplitude × cos(phase), amplitude × sin(phase))
+## Radio layout and replay
+
+Run the one-receiver example from the repository root. It prints the receiver ID, simulated timestamp and first sampled tone at 2 Hz.
+
+```sh
+cargo run -p cc-sim --example radio_layout -- crates/cc-sim/scenes/walk.toml crates/cc-sim/layouts/one-receiver.toml
 ```
 
-The noise generator starts from `seed ^ captured_at_ns` for each frame, where `^` is bitwise XOR. SplitMix64 supplies a sample in `[-0.01, 0.01)` for each real and imaginary component. The same scene, frame rate, and seed repeat bit for bit in the same build. The tests compare complete streams for all four example scenes. Floating-point trigonometry can vary across platforms.
+```toml
+router = [0.0, 0.0, 1.0]
+distance_attenuation_enabled = true
+noise_enabled = true
+
+[[receivers]]
+id = "rx1"
+position = [3.0, 0.0, 1.0]
+```
+
+Coordinates are finite metres from the designated floor corner, with x and y along the floor edges and z upwards. Add one receiver table per link, with a unique non-empty string ID. Both switches default to true. The single-source constructor uses the example geometry. Existing scenes use the v2 model when replayed.
+
+Each ID maps to an independently polled source sharing the scene and frame schedule. Enabled noise uses SplitMix64 and adds samples in [-0.01, 0.01) to each component. Configured links mix the run seed with the SplitMix64 finalizer before XOR with the receiver ID’s FNV-1a hash. Each frame mixes the resulting seed again before XOR with its timestamp. Each radio therefore has a repeatable receiver-specific noise sequence. Moving a radio or reordering the layout preserves its noise sequence. Renaming a receiver changes its noise seed. Disable noise for seed-independent geometric comparisons. Replay is bitwise reproducible within the same build.
 
 ## Model limits
 
-The weights are chosen to exercise downstream algorithms. The model omits physical path lengths, wall and furniture materials, antenna geometry, and device-specific radio impairments. The eight synthetic tones provide a compact test input for the CSI interface and its consumers.
-
-Every tone uses the same weighted combination of the x and y coordinates. Distinct floor positions at the same height can therefore produce effectively identical CSI at the same timestamp and seed. For example, `(0.5, 0.0)` and `(0.0, 1.0)` metres give the same horizontal phase term in the model. This limits what the scenes can establish about localisation accuracy. Results measured with these scenes should be reported as simulator-verified.
+The attenuation and reflection weights are synthetic. Reflected amplitude decays with total path length as 1/(1 + d1 + d2), while a simple bistatic spreading model scales it approximately as 1/(d1 × d2) for leg lengths d1 and d2 in metres. Walls, furniture, antenna patterns, shared interference, hardware calibration and physical clock synchronisation are outside the model. Report results as simulator-verified.
