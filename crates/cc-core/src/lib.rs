@@ -127,6 +127,24 @@ pub struct ProcessedSample {
     pub variance: Option<f64>,
 }
 
+/// Path length and bearing of the same reflection at the enclosing frame's capture time.
+///
+/// DSP supplies valid observations. Mapping checks the channel indices against
+/// the active layout before looking up antenna positions.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ReflectionObservation {
+    /// Zero-based transmit stream index in the active CSI layout.
+    pub tx: usize,
+    /// Ordered pair of distinct receive chain indices in the same layout.
+    /// The first chain is the reference for both distance and bearing.
+    pub receivers: [usize; 2],
+    /// Finite, positive total path length from transmitter via reflector to reference receiver, in metres.
+    pub path_length_m: f64,
+    /// Finite horizontal bearing from reference receiver to reflector in floor-plan radians.
+    /// Zero points along +x and positive rotation is towards +y.
+    pub bearing_rad: f64,
+}
+
 /// DSP output for one capture, using the active session layout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessedFrame {
@@ -136,6 +154,9 @@ pub struct ProcessedFrame {
     pub signals: CsiTensor<ProcessedSample>,
     /// Aggregate motion feature, if available; formula and units need agreement.
     pub motion_energy: Option<f64>,
+    /// Usable reflections at this capture. An empty list does not establish an empty room.
+    #[serde(default)]
+    pub reflections: Vec<ReflectionObservation>,
 }
 
 /// Provisional occupancy state; a continuous estimate may be needed instead.

@@ -87,6 +87,7 @@ fn loads_and_uses_all_four_fake_plugins() {
         captured_at_ns: frame.captured_at_ns,
         signals: CsiTensor::new(&source.session().layout, vec![None]).unwrap(),
         motion_energy: None,
+        reflections: Vec::new(),
     };
     let events = classifier.classify(&processed, &[]).unwrap();
     let [event] = events.as_slice() else {
