@@ -54,17 +54,18 @@ impl CsiSource for ScriptedSource {
 }
 
 #[test]
-fn writes_one_header_line_then_one_line_per_frame() {
+fn writes_a_header_one_line_per_frame_and_a_footer() {
     let mut writer = writer();
     writer.write_frame(&frame(0, 1.0)).unwrap();
     writer.write_frame(&frame(100, 2.0)).unwrap();
     assert_eq!(writer.frames_written(), 2);
     let text = String::from_utf8(writer.finish().unwrap()).unwrap();
     let lines: Vec<_> = text.lines().collect();
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 4);
     RecordingHeader::from_json_line(lines[0]).unwrap();
     assert!(lines[1].contains(r#""captured_at_ns":0"#));
     assert!(lines[2].contains("null"), "unavailable values are kept");
+    assert_eq!(lines[3], r#"{"end_of_recording":{"frame_count":2}}"#);
     assert!(text.ends_with('\n'));
 }
 
@@ -101,7 +102,9 @@ fn rejects_non_finite_values_and_wrong_layouts() {
         Err(RecordingError::LayoutMismatch { line: 2, .. })
     ));
     let text = String::from_utf8(writer.finish().unwrap()).unwrap();
-    assert_eq!(text.lines().count(), 1, "rejected frames are not written");
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "rejected frames are not written");
+    assert_eq!(lines[1], r#"{"end_of_recording":{"frame_count":0}}"#);
 }
 
 #[test]
@@ -115,7 +118,7 @@ fn record_drains_a_source_until_end_of_stream() {
     };
     let (sink, count) = record(&mut source, Vec::new(), 10, origin()).unwrap();
     assert_eq!(count, 3);
-    assert_eq!(String::from_utf8(sink).unwrap().lines().count(), 4);
+    assert_eq!(String::from_utf8(sink).unwrap().lines().count(), 5);
 }
 
 #[test]

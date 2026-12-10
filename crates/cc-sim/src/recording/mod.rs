@@ -1,7 +1,8 @@
 //! Versioned JSON Lines recordings of CSI frame streams.
 //!
-//! A recording's first line is a [`RecordingHeader`]; each later line is one
-//! [`cc_core::CsiFrame`] in capture order.
+//! A recording's first line is a [`RecordingHeader`], each following line is
+//! one [`cc_core::CsiFrame`] in capture order, and the last line is a footer
+//! holding the frame count, so a cut-off file can be detected.
 
 mod format;
 mod pacing;

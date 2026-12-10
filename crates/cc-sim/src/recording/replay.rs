@@ -7,7 +7,10 @@ use std::{
 
 use cc_core::{CsiFrame, CsiPoll, CsiSession, CsiSource, CsiSourceError};
 
-use super::{Pacing, RecordingError, RecordingHeader, ReplayClock, SystemClock};
+use super::{
+    Pacing, RecordingError, RecordingHeader, ReplayClock, SystemClock,
+    format::{FOOTER_KEY, FooterLine},
+};
 
 /// A [`CsiSource`] that replays a recording's frames with their recorded timestamps.
 ///
@@ -19,12 +22,15 @@ use super::{Pacing, RecordingError, RecordingHeader, ReplayClock, SystemClock};
 /// the session layout and have a timestamp after the previous frame's.
 /// A malformed or cut-off line is reported as a
 /// [`CsiSourceError::ReadFailed`] wrapping a [`RecordingError`] with its line
-/// number, after every complete frame before it has been returned.
+/// number, after every complete frame before it has been returned. The stream
+/// must close with the footer written by [`super::RecordingWriter::finish`];
+/// reaching end of file without it is [`RecordingError::Truncated`].
 pub struct ReplaySource<R> {
     reader: R,
     header: RecordingHeader,
     line: usize,
     previous_ns: Option<u64>,
+    frames_read: u64,
     ended: bool,
     pacing: Pacing,
     clock: Box<dyn ReplayClock>,
@@ -60,6 +66,7 @@ impl<R: BufRead> ReplaySource<R> {
             header,
             line: 1,
             previous_ns: None,
+            frames_read: 0,
             ended: false,
             pacing: Pacing::default(),
             clock: Box::new(SystemClock::new()),
@@ -94,11 +101,14 @@ impl<R: BufRead> ReplaySource<R> {
         }
         let mut text = String::new();
         if self.reader.read_line(&mut text)? == 0 {
-            self.ended = true;
-            return Ok(None);
+            return Err(RecordingError::Truncated { line: self.line });
         }
         self.line += 1;
         let line = self.line;
+        if text.contains(&format!("\"{FOOTER_KEY}\"")) {
+            self.read_footer(&text)?;
+            return Ok(None);
+        }
         let frame: CsiFrame =
             serde_json::from_str(&text).map_err(|source| RecordingError::Json { line, source })?;
         frame
@@ -115,7 +125,29 @@ impl<R: BufRead> ReplaySource<R> {
             });
         }
         self.previous_ns = Some(frame.captured_at_ns);
+        self.frames_read += 1;
         Ok(Some(frame))
+    }
+
+    /// Checks the footer's count and that nothing follows it, then ends the stream.
+    fn read_footer(&mut self, text: &str) -> Result<(), RecordingError> {
+        let line = self.line;
+        let footer: FooterLine =
+            serde_json::from_str(text).map_err(|source| RecordingError::Json { line, source })?;
+        let expected = footer.end_of_recording.frame_count;
+        if expected != self.frames_read {
+            return Err(RecordingError::FrameCountMismatch {
+                line,
+                expected,
+                found: self.frames_read,
+            });
+        }
+        let mut rest = String::new();
+        if self.reader.read_line(&mut rest)? != 0 {
+            return Err(RecordingError::TrailingContent { line: line + 1 });
+        }
+        self.ended = true;
+        Ok(())
     }
 }
 

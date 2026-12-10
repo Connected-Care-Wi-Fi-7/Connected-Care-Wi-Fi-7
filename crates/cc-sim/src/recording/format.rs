@@ -103,6 +103,28 @@ pub enum RecordingError {
     /// The source returned `Pending`; `record` only drains sources that never wait.
     #[error("source returned Pending; drive live sources with RecordingWriter instead")]
     SourcePending,
+    /// The file ends without the footer line, so it was cut off or never finished.
+    #[error("line {line}: recording ends without its end_of_recording footer")]
+    Truncated {
+        /// One-based number of the last line read.
+        line: usize,
+    },
+    /// The footer's frame count differs from the number of frames read.
+    #[error("line {line}: footer counts {expected} frames but {found} were read")]
+    FrameCountMismatch {
+        /// One-based line number of the footer.
+        line: usize,
+        /// The count stated in the footer.
+        expected: u64,
+        /// The number of frames read.
+        found: u64,
+    },
+    /// Content follows the footer line.
+    #[error("line {line}: unexpected content after the footer")]
+    TrailingContent {
+        /// One-based line number of the extra content.
+        line: usize,
+    },
     /// The source failed to produce a frame.
     #[error("source failed: {0}")]
     Source(#[from] cc_core::CsiSourceError),
@@ -166,6 +188,23 @@ impl RecordingHeader {
         validate_frame_rate(header.frame_rate_hz)?;
         Ok(header)
     }
+}
+
+/// The key that marks a recording's final line.
+pub(crate) const FOOTER_KEY: &str = "end_of_recording";
+
+/// The last line of a recording: `{"end_of_recording":{"frame_count":N}}`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FooterLine {
+    pub end_of_recording: Footer,
+}
+
+/// The footer's contents.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Footer {
+    pub frame_count: u64,
 }
 
 fn validate_frame_rate(frame_rate_hz: u64) -> Result<(), RecordingError> {

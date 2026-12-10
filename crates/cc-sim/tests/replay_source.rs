@@ -73,9 +73,10 @@ fn a_header_only_recording_is_an_empty_stream() {
 
 #[test]
 fn a_cut_off_last_line_fails_after_the_complete_frames() {
-    let mut text = recording(&[0, 100]);
-    text.truncate(text.len() - 20);
-    let mut source = replay(text);
+    let text = recording(&[0, 100]);
+    let lines: Vec<&str> = text.lines().collect();
+    let cut = &lines[2][..lines[2].len() / 2];
+    let mut source = replay(format!("{}\n{}\n{cut}", lines[0], lines[1]));
     assert_eq!(timestamp(source.poll_frame().unwrap()), 0);
     assert!(matches!(
         recording_error(source.poll_frame()),

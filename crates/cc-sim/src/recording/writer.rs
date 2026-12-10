@@ -2,13 +2,17 @@ use std::io::Write;
 
 use cc_core::{CsiFrame, CsiPoll, CsiSource};
 
-use super::{RecordingError, RecordingHeader, RecordingSource};
+use super::{
+    RecordingError, RecordingHeader, RecordingSource,
+    format::{Footer, FooterLine},
+};
 
 /// Writes a header and then frames to any [`Write`] sink as JSON Lines.
 ///
 /// Frames are checked against the header's session layout, must have strictly
 /// increasing timestamps and must hold only finite values. Wrap files in a
-/// [`std::io::BufWriter`]; call [`RecordingWriter::finish`] to flush.
+/// [`std::io::BufWriter`]. Call [`RecordingWriter::finish`] to write the
+/// footer and flush: without the footer, replay reports the file as truncated.
 pub struct RecordingWriter<W: Write> {
     sink: W,
     header: RecordingHeader,
@@ -71,11 +75,20 @@ impl<W: Write> RecordingWriter<W> {
         self.frames_written
     }
 
-    /// Flushes the sink and returns it.
+    /// Writes the footer with the frame count, flushes the sink and returns it.
     ///
     /// # Errors
-    /// Returns an error if flushing fails.
+    /// Returns an error if the footer cannot be written or flushing fails.
     pub fn finish(mut self) -> Result<W, RecordingError> {
+        let footer = FooterLine {
+            end_of_recording: Footer {
+                frame_count: self.frames_written as u64,
+            },
+        };
+        let line = self.frames_written + 2;
+        let json = serde_json::to_string(&footer)
+            .map_err(|source| RecordingError::Json { line, source })?;
+        writeln!(self.sink, "{json}")?;
         self.sink.flush()?;
         Ok(self.sink)
     }
