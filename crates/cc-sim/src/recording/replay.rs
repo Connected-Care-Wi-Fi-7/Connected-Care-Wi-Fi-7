@@ -2,13 +2,17 @@ use std::{
     fs::File,
     io::{BufRead, BufReader},
     path::Path,
+    time::Duration,
 };
 
 use cc_core::{CsiFrame, CsiPoll, CsiSession, CsiSource, CsiSourceError};
 
-use super::{RecordingError, RecordingHeader};
+use super::{Pacing, RecordingError, RecordingHeader, ReplayClock, SystemClock};
 
 /// A [`CsiSource`] that replays a recording's frames with their recorded timestamps.
+///
+/// Frames are released as fast as possible by default; see [`Pacing`] for
+/// real-time replay. Polling never blocks.
 ///
 /// The header is read and validated on construction, so the session is known
 /// before the first poll. Each frame is checked as it is read: it must match
@@ -22,6 +26,11 @@ pub struct ReplaySource<R> {
     line: usize,
     previous_ns: Option<u64>,
     ended: bool,
+    pacing: Pacing,
+    clock: Box<dyn ReplayClock>,
+    started_at: Option<Duration>,
+    first_ns: Option<u64>,
+    held: Option<CsiFrame>,
 }
 
 impl ReplaySource<BufReader<File>> {
@@ -52,7 +61,25 @@ impl<R: BufRead> ReplaySource<R> {
             line: 1,
             previous_ns: None,
             ended: false,
+            pacing: Pacing::default(),
+            clock: Box::new(SystemClock::new()),
+            started_at: None,
+            first_ns: None,
+            held: None,
         })
+    }
+
+    /// Sets how quickly frames are released. Call before the first poll.
+    pub fn with_pacing(mut self, pacing: Pacing) -> Self {
+        self.pacing = pacing;
+        self
+    }
+
+    /// Replaces the system clock used for real-time pacing, for example with
+    /// a manually advanced clock in tests. Call before the first poll.
+    pub fn with_clock(mut self, clock: impl ReplayClock + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
     }
 
     /// The recording's header.
@@ -98,12 +125,29 @@ impl<R: BufRead + Send> CsiSource for ReplaySource<R> {
     }
 
     fn poll_frame(&mut self) -> Result<CsiPoll, CsiSourceError> {
-        match self.read_frame() {
-            Ok(Some(frame)) => Ok(CsiPoll::Frame(frame)),
-            Ok(None) => Ok(CsiPoll::EndOfStream),
-            Err(error) => Err(CsiSourceError::ReadFailed {
-                source: Box::new(error),
-            }),
+        let frame = match self.held.take() {
+            Some(frame) => frame,
+            None => match self.read_frame() {
+                Ok(Some(frame)) => frame,
+                Ok(None) => return Ok(CsiPoll::EndOfStream),
+                Err(error) => {
+                    return Err(CsiSourceError::ReadFailed {
+                        source: Box::new(error),
+                    });
+                }
+            },
+        };
+        if self.pacing == Pacing::RealTime {
+            let now = self.clock.now();
+            let started_at = *self.started_at.get_or_insert(now);
+            let first_ns = *self.first_ns.get_or_insert(frame.captured_at_ns);
+            // Timestamps increase, so the offset from the first frame cannot underflow.
+            let due = Duration::from_nanos(frame.captured_at_ns - first_ns);
+            if now.saturating_sub(started_at) < due {
+                self.held = Some(frame);
+                return Ok(CsiPoll::Pending);
+            }
         }
+        Ok(CsiPoll::Frame(frame))
     }
 }
