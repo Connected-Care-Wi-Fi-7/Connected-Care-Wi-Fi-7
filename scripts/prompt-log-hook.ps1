@@ -4,6 +4,12 @@
 param([string]$Agent = '')
 $ErrorActionPreference = 'Stop'
 
+# UTF-8 without BOM both ways, so non-ASCII prompts survive the pipe.
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
+
 function Write-Continue {
     switch ($Agent) {
         'cursor' { [Console]::Out.Write('{"continue":true}' + "`n") }

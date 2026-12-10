@@ -1,6 +1,8 @@
 #!/bin/sh
 # Tests scripts/prompt-log-hook with stub binaries in a throwaway repository
 # whose path contains a space. Run from anywhere: scripts/test-prompt-log-hook
+# prompt-log-hook.ps1 has no automated test; it is verified manually (see the
+# task 5 report).
 
 wrapper=$(cd "$(dirname "$0")" && pwd)/prompt-log-hook
 real_sh=$(command -v sh)
@@ -10,6 +12,9 @@ tmp="$base/sp ace"
 mkdir -p "$tmp/repo" "$tmp/bin"
 git init -q "$tmp/repo"
 failures=0
+
+# CI exports GITHUB_ACTIONS=true, which makes the wrapper skip. Tests opt in.
+unset GITHUB_ACTIONS
 
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; failures=$((failures + 1)); }
@@ -66,7 +71,7 @@ check "no binary, no cargo: gemini output" out_is '{}'
 
 # 3. GITHUB_ACTIONS skips.
 rm -f "$STUB_OUT"
-GITHUB_ACTIONS=true run cursor "$tmp/bin:$tmp/tools"
+(GITHUB_ACTIONS=true; export GITHUB_ACTIONS; run cursor "$tmp/bin:$tmp/tools")
 check "GITHUB_ACTIONS: exit 0" code_is_zero
 check "GITHUB_ACTIONS: continue output" out_is '{"continue":true}'
 check "GITHUB_ACTIONS: stub not called" test ! -e "$STUB_OUT"
