@@ -135,3 +135,61 @@ fn opens_a_recording_file_from_disk() {
         Err(RecordingError::Io(_))
     ));
 }
+
+/// The recording's lines with the footer replaced by `footer`, if given.
+fn with_footer(timestamps: &[u64], footer: Option<&str>) -> String {
+    let text = recording(timestamps);
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.pop();
+    lines.extend(footer);
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+fn drain_to_error(mut source: ReplaySource<Cursor<Vec<u8>>>) -> (Vec<u64>, RecordingError) {
+    let mut timestamps = Vec::new();
+    loop {
+        match source.poll_frame() {
+            Ok(poll) => timestamps.push(timestamp(poll)),
+            Err(error) => return (timestamps, recording_error(Err(error))),
+        }
+    }
+}
+
+#[test]
+fn a_recording_without_its_footer_is_truncated() {
+    let (frames, error) = drain_to_error(replay(with_footer(&[0, 100], None)));
+    assert_eq!(frames, [0, 100], "complete frames come first");
+    assert!(matches!(error, RecordingError::Truncated { line: 3 }));
+
+    let (frames, error) = drain_to_error(replay(with_footer(&[], None)));
+    assert!(frames.is_empty());
+    assert!(matches!(error, RecordingError::Truncated { line: 1 }));
+}
+
+#[test]
+fn the_footer_count_must_match_the_frames_read() {
+    let footer = r#"{"end_of_recording":{"frame_count":3}}"#;
+    let (frames, error) = drain_to_error(replay(with_footer(&[0, 100], Some(footer))));
+    assert_eq!(frames, [0, 100]);
+    assert!(matches!(
+        error,
+        RecordingError::FrameCountMismatch {
+            line: 4,
+            expected: 3,
+            found: 2
+        }
+    ));
+}
+
+#[test]
+fn rejects_a_malformed_footer_and_content_after_it() {
+    let footer = r#"{"end_of_recording":{"frames":1}}"#;
+    let (_, error) = drain_to_error(replay(with_footer(&[0], Some(footer))));
+    assert!(matches!(error, RecordingError::Json { line: 3, .. }));
+
+    let mut text = recording(&[0]);
+    text.push_str("{}\n");
+    let (frames, error) = drain_to_error(replay(text));
+    assert_eq!(frames, [0]);
+    assert!(matches!(error, RecordingError::TrailingContent { line: 4 }));
+}
