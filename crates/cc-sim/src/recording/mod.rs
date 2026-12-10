@@ -4,7 +4,9 @@
 //! [`cc_core::CsiFrame`] in capture order.
 
 mod format;
+mod writer;
 
 pub use format::{
     FORMAT_NAME, FORMAT_VERSION, RecordingError, RecordingHeader, RecordingSource, SourceKind,
 };
+pub use writer::{RecordingWriter, record};

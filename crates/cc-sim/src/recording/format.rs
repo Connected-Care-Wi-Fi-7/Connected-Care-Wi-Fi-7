@@ -76,6 +76,36 @@ pub enum RecordingError {
     /// The header's frame rate is outside 1 Hz to 1 GHz.
     #[error("frame rate must be between 1 and {MAX_FRAME_RATE_HZ} Hz, got {0} Hz")]
     InvalidFrameRate(u64),
+    /// A frame's tensor does not match the session layout.
+    #[error("line {line}: {reason}")]
+    LayoutMismatch {
+        /// One-based line number of the frame.
+        line: usize,
+        /// Why the tensor does not match.
+        reason: &'static str,
+    },
+    /// A frame's timestamp is not after the previous frame's timestamp.
+    #[error("line {line}: timestamp {found} ns is not after the previous {previous} ns")]
+    NonIncreasingTimestamp {
+        /// One-based line number of the frame.
+        line: usize,
+        /// The previous frame's timestamp in nanoseconds.
+        previous: u64,
+        /// This frame's timestamp in nanoseconds.
+        found: u64,
+    },
+    /// A frame holds NaN or an infinity, which JSON cannot represent.
+    #[error("frame at {captured_at_ns} ns holds a non-finite CSI value")]
+    NonFiniteValue {
+        /// The frame's timestamp in nanoseconds.
+        captured_at_ns: u64,
+    },
+    /// The source returned `Pending`; `record` only drains sources that never wait.
+    #[error("source returned Pending; drive live sources with RecordingWriter instead")]
+    SourcePending,
+    /// The source failed to produce a frame.
+    #[error("source failed: {0}")]
+    Source(#[from] cc_core::CsiSourceError),
 }
 
 impl RecordingHeader {
