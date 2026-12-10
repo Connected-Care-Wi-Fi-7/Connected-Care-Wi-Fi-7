@@ -118,14 +118,6 @@ pub fn append_once(path: &Path, entry: &LogEntry, window_secs: u64) -> std::io::
     Ok(true)
 }
 
-/// Appends an entry as one JSON line to `path`, creating the file if needed.
-pub fn append(path: &Path, entry: &LogEntry) -> std::io::Result<()> {
-    let mut line = serde_json::to_string(entry)?;
-    line.push('\n');
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(line.as_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,19 +207,6 @@ mod tests {
         assert!(append_once(&path, &at(&big, 0), DEDUPE_WINDOW_SECS).unwrap());
         assert!(append_once(&path, &at("a", 1), DEDUPE_WINDOW_SECS).unwrap());
         assert!(!append_once(&path, &at("a", 2), DEDUPE_WINDOW_SECS).unwrap());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn appends_lines() {
-        let dir = std::env::temp_dir().join(format!("cc-prompt-log-entry-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("m.jsonl");
-        let _ = std::fs::remove_file(&path);
-        append(&path, &entry("a")).unwrap();
-        append(&path, &entry("b")).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text.lines().count(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

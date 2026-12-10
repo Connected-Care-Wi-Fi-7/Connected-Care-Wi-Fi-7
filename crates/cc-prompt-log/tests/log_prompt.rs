@@ -128,16 +128,18 @@ fn rejects_a_payload_that_is_not_json() {
 fn two_configs_one_entry() {
     let dir = repo("twice", true);
     let body = payload(Agent::Cursor, &dir);
-    for hint in [Agent::Claude, Agent::Cursor] {
-        let _ = log_prompt(
+    let results = [Agent::Claude, Agent::Cursor].map(|hint| {
+        log_prompt(
             hint,
             &body,
             Path::new("/"),
             "2026-12-02T11:24:03Z".into(),
             None,
         )
-        .unwrap();
-    }
+        .unwrap()
+    });
+    assert!(results[0].is_some());
+    assert_eq!(results[1], None);
     let text = std::fs::read_to_string(dir.join("ai-logs/ada-lovelace.jsonl")).unwrap();
     assert_eq!(text.lines().count(), 1);
     let e: LogEntry = serde_json::from_str(text.lines().next().unwrap()).unwrap();
