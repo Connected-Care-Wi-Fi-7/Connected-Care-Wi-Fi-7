@@ -40,6 +40,7 @@ Intel, Intel Capital, IBM, Dell and HP are partner organisations in the Connecte
 | Contact Name | Job Title | Email | Phone Number |
 | ------------ | --------- | ----- | ------------ |
 | Christian A. Buerger | Director Portfolio Growth | <christian.a.buerger@intel.com> | N/A |
+| Professor Dean Mohamedally | UCL Professor | <d.mohamedally@ucl.ac.uk> | N/A |
 | John McNamara | IBM Master Inventor | <j0nnymac@uk.ibm.com> | N/A |
 | Dr. Atia Rafiq | NHS GP | <atia.rafiq@nhs.net> | N/A |
 
