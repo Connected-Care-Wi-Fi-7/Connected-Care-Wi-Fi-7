@@ -74,6 +74,128 @@ pub fn remove_legacy(root: &Path) -> std::io::Result<usize> {
     Ok(total)
 }
 
+/// The committed hook configs, one per agent, relative to the repository root.
+pub const SHARED_CONFIGS: [&str; 5] = [
+    ".claude/settings.json",
+    ".codex/hooks.json",
+    ".cursor/hooks.json",
+    ".gemini/settings.json",
+    ".github/hooks/prompt-log.json",
+];
+
+/// The result of one `doctor` check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    /// Short name of what was checked.
+    pub name: &'static str,
+    /// Whether the check passed.
+    pub ok: bool,
+    /// What was found, and how to fix it when the check failed.
+    pub detail: String,
+}
+
+impl Check {
+    fn new(name: &'static str, ok: bool, detail: impl Into<String>) -> Self {
+        Self {
+            name,
+            ok,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// Checks that prompt logging will work in the clone at `root`. Checks,
+/// in this order: the binary on `PATH`, git hooks, agent configs and the
+/// log file.
+///
+/// `path_binary_version` is the version printed by the `cc-prompt-log` found
+/// on `PATH`, or `None` when there is none. `name_override` is passed to
+/// [`crate::member_slug`].
+pub fn doctor(
+    root: &Path,
+    path_binary_version: Option<&str>,
+    name_override: Option<&str>,
+) -> Vec<Check> {
+    vec![
+        binary_check(path_binary_version),
+        hooks_path_check(root),
+        configs_check(root),
+        log_file_check(root, name_override),
+    ]
+}
+
+/// The text a failed check gives as its fix.
+const RUN_SETUP: &str = "run `cargo run -p cc-prompt-log -- setup`";
+
+fn binary_check(version: Option<&str>) -> Check {
+    let want = env!("CARGO_PKG_VERSION");
+    match version.map(str::trim) {
+        Some(v) if v == want => Check::new("binary", true, format!("cc-prompt-log {v} is on PATH")),
+        Some(v) => Check::new(
+            "binary",
+            false,
+            format!("cc-prompt-log on PATH is {v}, this checkout is {want}; {RUN_SETUP}"),
+        ),
+        None => Check::new(
+            "binary",
+            false,
+            format!("cc-prompt-log is not on PATH; {RUN_SETUP}"),
+        ),
+    }
+}
+
+fn hooks_path_check(root: &Path) -> Check {
+    match crate::git::git(root, &["config", "core.hooksPath"]) {
+        Some(p) if p == ".githooks" => Check::new("git hooks", true, "core.hooksPath is .githooks"),
+        found => Check::new(
+            "git hooks",
+            false,
+            format!(
+                "core.hooksPath is {}; run `git config core.hooksPath .githooks`",
+                found.unwrap_or_else(|| "not set".into())
+            ),
+        ),
+    }
+}
+
+fn configs_check(root: &Path) -> Check {
+    let problems: Vec<String> = SHARED_CONFIGS
+        .iter()
+        .filter_map(|rel| match std::fs::read_to_string(root.join(rel)) {
+            Ok(text) if text.contains(WRAPPER) => None,
+            Ok(_) => Some(format!("{rel} does not call {WRAPPER}")),
+            Err(_) => Some(format!("{rel} is missing")),
+        })
+        .collect();
+    if problems.is_empty() {
+        Check::new(
+            "agent configs",
+            true,
+            format!("all {} call {WRAPPER}", SHARED_CONFIGS.len()),
+        )
+    } else {
+        Check::new(
+            "agent configs",
+            false,
+            format!("{}; run `git pull`", problems.join("; ")),
+        )
+    }
+}
+
+fn log_file_check(root: &Path, name_override: Option<&str>) -> Check {
+    let slug = crate::member_slug(root, name_override);
+    let path = crate::entry::log_path(root, &slug).display().to_string();
+    if slug == "unknown" {
+        Check::new(
+            "log file",
+            false,
+            format!("{path}; set `git config user.name` or CC_PROMPT_LOG_NAME"),
+        )
+    } else {
+        Check::new("log file", true, path)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +264,14 @@ mod tests {
     fn remove_legacy_skips_a_missing_file() {
         let root = temp_dir("missing");
         assert_eq!(remove_legacy(&root).unwrap(), 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn doctor_flags_version_mismatch() {
+        let root = temp_dir("doctor-version");
+        assert!(!doctor(&root, Some("0.0.0"), None)[0].ok);
+        assert!(doctor(&root, Some(env!("CARGO_PKG_VERSION")), None)[0].ok);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
