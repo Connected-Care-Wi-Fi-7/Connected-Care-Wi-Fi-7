@@ -1,7 +1,7 @@
 //! Strips the markup that apps wrap around a member's prompt.
 
 /// Turns that agents inject as user prompts but a member did not type.
-const INJECTED: [&str; 3] = ["<task-notification>", "<relay", "<local-command-caveat>"];
+const INJECTED: [&str; 2] = ["<task-notification>", "<local-command-caveat>"];
 
 /// Returns the text the member wrote, or `None` when the prompt is not theirs.
 ///
@@ -11,7 +11,15 @@ const INJECTED: [&str; 3] = ["<task-notification>", "<relay", "<local-command-ca
 /// else is returned trimmed. Only a wrapper at the start of the prompt counts.
 pub fn member_text(prompt: &str) -> Option<String> {
     let t = prompt.trim();
-    if INJECTED.iter().any(|tag| t.starts_with(tag)) {
+    if t.is_empty() || INJECTED.iter().any(|tag| t.starts_with(tag)) {
+        return None;
+    }
+    if let Some(after) = t.strip_prefix("<relay")
+        && after
+            .chars()
+            .next()
+            .is_some_and(|c| c == '>' || c.is_whitespace())
+    {
         return None;
     }
     if let Some(after) = t.strip_prefix("<wake")
@@ -157,6 +165,18 @@ mod tests {
             member_text(&wake(&trigger("&amp;lt; & x"))),
             Some("&lt; & x".into())
         );
+    }
+
+    #[test]
+    fn relay_needs_a_tag_boundary() {
+        assert_eq!(member_text("<relayfoo> x"), Some("<relayfoo> x".into()));
+        assert_eq!(member_text("<relay>x</relay>"), None);
+    }
+
+    #[test]
+    fn blank_prompts_are_not_text() {
+        assert_eq!(member_text("  \n\t "), None);
+        assert_eq!(member_text(""), None);
     }
 
     #[test]
