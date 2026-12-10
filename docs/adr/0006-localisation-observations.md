@@ -16,7 +16,7 @@ Ellipse-and-ray mapping (#23) needs the path length and bearing of the same refl
 
 We will add `reflections: Vec<ReflectionObservation>` to `ProcessedFrame` in `cc-core` (#86). All observations share the frame's `captured_at_ns` and active CSI layout.
 
-Each observation identifies a transmit stream and an ordered pair of distinct receive chains by their zero-based indices. The first chain is the reference receiver. Path length is the total distance in metres from transmitter to reflector to reference receiver. DSP applies mounting orientation so the horizontal bearing points from that receiver to the reflector in floor-plan radians, measured from +x towards +y.
+Each observation identifies a transmit stream and an ordered pair of distinct receive chains by their zero-based indices. The `rxs` field holds the pair, and `rxs[0]` is the reference receiver. Path length is the total distance in metres from transmitter to reflector to reference receiver. DSP applies mounting orientation so the horizontal bearing points from that receiver to the reflector in floor-plan radians, measured from +x towards +y.
 
 DSP supplies observations with a finite, positive path length, a finite bearing, and valid channel indices in the active layout. Mapping checks the indices against that layout before looking up antenna positions and skips observations with invalid indices.
 
