@@ -230,7 +230,7 @@ The project's source code will be released under the MIT Licence, with the copyr
 
 > What happens to the GitHub repo, who has access, and what gets handed over at the end (code, documentation, deployment).
 
-Add content here
+The repository is owned by UCL, and no code will be handed over to Intel. UCL expects students to build on the project next year, possibly undergraduate, Master's or PhD students. The repository, documentation and MIT Licence are set up so that new contributors can pick the work up and extend it.
 
 ## Any Other Information
 
