@@ -248,3 +248,4 @@ Note: All project requirements are subject to discussions and changes can be mad
 | 1.0.5   | 18/11/2026 | Matej Pechoucek   | Fixed repo URL, filled team roles, clarified FR-02 and FR-8, removed cloud (Webex) alert option, noted hardware availability |
 | 1.0.6   | 24/11/2026 | Daniel Harrington | Updated partner organisations, contacts, meeting arrangements and target users. Aligned milestones with GitHub, removed the 2D mapping requirement, made 3D mapping Must and multi-occupant tracking Should, and documented hardware, data and lab access risks and the technical skills needed. |
 | 1.0.7   | 25/11/2026 | Matej Pechoucek   | Renumbered requirements FR-01 to FR-14 in document order |
+| 1.0.8   | 10/12/2026 | Daniel Harrington | Added Professor Dean Mohamedally as a partner contact, and filled in existing systems and integration, IP and licensing, and code hosting and hand-over |
