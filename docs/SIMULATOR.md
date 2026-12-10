@@ -86,10 +86,11 @@ The `cc_sim::recording` module saves any `CsiSource` stream to a file and plays 
 
 ### Format, version 1
 
-A recording is a UTF-8 JSON Lines file with the extension `.ccrec.jsonl`. Every line, including the last, ends with a newline.
+A recording is a UTF-8 JSON Lines file with the extension `.ccrec.jsonl`. The recorder ends every line with a newline.
 
 - **Line 1, the header:** `format` is always `"cc-csi-recording"` and `version` is `1`. `frame_rate_hz` is the required nominal rate, from 1 to 1,000,000,000 Hz. `source` has a `kind` (`"simulator"`, `"hardware"` or `"dataset"`) and a free-text `description`. `session` is the `CsiSession`, which holds the bandwidth, centre frequency, tone spacing, amplitude convention and subcarrier layout.
-- **Each later line, one frame:** a `CsiFrame` serialised with serde. Tensor values are listed transmit stream, receive chain and then subcarrier, with `null` for an unavailable value.
+- **Each following line, one frame:** a `CsiFrame` serialised with serde. Tensor values are listed transmit stream, receive chain and then subcarrier, with `null` for an unavailable value.
+- **Last line, the footer:** `{"end_of_recording":{"frame_count":N}}`, where `N` is the number of frame lines. `RecordingWriter::finish` writes it. A file without the footer was cut off or never finished, so replay reports `Truncated` after returning every complete frame. Replay also rejects a footer whose count differs from the frames read, and any content after the footer.
 
 Frame timestamps must strictly increase and every tensor must match the session layout. Replay is timed by the timestamps alone; the header rate is descriptive. JSON cannot hold NaN or infinities, so the recorder rejects frames that contain them. Values are written and parsed with serde_json's `float_roundtrip` feature, so every coefficient replays bit for bit.
 
@@ -97,7 +98,7 @@ The reader checks `format` and `version` before any other field. A file with ano
 
 ### Record and replay in code
 
-`record` drains a source that never returns `Pending`, such as `SimulatedSource`, and returns an error if it does. For a live source, poll it in your own loop and pass each frame to `RecordingWriter::write_frame`.
+`record` drains a source that never returns `Pending`, such as `SimulatedSource`, and returns an error if it does. For a live source, poll it in your own loop, pass each frame to `RecordingWriter::write_frame`, and call `RecordingWriter::finish` when you stop, which writes the footer.
 
 ```rust
 use std::{io::Cursor, path::Path};
@@ -127,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Use `ReplaySource::open(path)` to read a file. A malformed, cut-off or out-of-order line fails with `CsiSourceError::ReadFailed`, wrapping a `RecordingError` that gives the line number. Every complete frame before that line has already been returned.
+Use `ReplaySource::open(path)` to read a file. A malformed, cut-off or out-of-order line fails with `CsiSourceError::ReadFailed`, wrapping a `RecordingError` that gives the line number. Every complete frame before that line has already been returned. The error ends the stream: later polls return `EndOfStream`, and no frames after the bad line are replayed.
 
 ### Pacing
 
@@ -143,7 +144,7 @@ The arguments are the scene file, rate in hertz, seed and output path. Only the 
 
 ### Recordings in the repository
 
-`crates/cc-sim/recordings/walk-2hz.ccrec.jsonl` is a synthetic sample of eight frames, made with the command above. Committed recordings must come from the simulator, contain no personal data and stay small. Real captures belong under the ignored `/data/` directory and must never be committed. A converted public dataset needs an entry in `docs/DATA_PROVENANCE.md` first.
+`crates/cc-sim/recordings/walk-2hz.ccrec.jsonl` is a synthetic sample of eight frames and a footer, made with the command above. Committed recordings must come from the simulator, contain no personal data and stay small. Real captures belong under the ignored `/data/` directory and must never be committed. A converted public dataset needs an entry in `docs/DATA_PROVENANCE.md` first.
 
 ## Model limits
 
