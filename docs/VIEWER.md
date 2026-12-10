@@ -9,7 +9,10 @@ The viewer (`apps/viewer`, package `cc-viewer`) is the Bevy desktop app. It is s
 | `bridge.rs` | `BridgePlugin` | Receives pipeline output and exposes it to Bevy | `cc-pipeline` integration (#5) |
 | `fake_source.rs` | `FakeSourcePlugin` | Sends a synthetic walking scene until `cc-pipeline` exists | Removed once #5 lands |
 | `scene.rs` | `ScenePlugin` | Top-down camera, room outline and position markers | Room view (#27) |
-| `ui.rs` | `UiPlugin` | 2D panels drawn with egui ([ADR 0004](adr/0004-viewer-ui-toolkit.md)) | Alert panel (#30), zone editor (#29), heatmap (#31) |
+| `alert_log.rs` | `AlertLogPlugin` | The session's alerts, newest first, capped at 1000, with acknowledgement state | `cc-alerts` integration (#28) |
+| `dashboard_sink.rs` | (none) | `DashboardSink`, the `AlertSink` whose `Ok(())` means the alert panel has drawn the alert's row | Built by the viewer and handed to `cc-pipeline`, which wraps it in `cc_alerts::RetryingSink` (#42) |
+| `telemetry.rs` | `TelemetryPlugin` | Input and render frame rates; the 250 ms latency target | Pipeline latency metrics (#5) |
+| `ui.rs` | `UiPlugin` | 2D panels drawn with egui ([ADR 0004](adr/0004-viewer-ui-toolkit.md)): the floor plan legend with telemetry, and the alert feed (#30) | Zone editor (#29), heatmap (#31) |
 
 From the repository root, run `cargo run -p cc-viewer` to render the room from
 `config/space.example.toml`. Pass a different file with
@@ -36,11 +39,25 @@ PipelineSender --[state: bounded channel]--+--> drain_pipeline --> LatestOccupan
 - Occupancy and tracks keep only the latest value. Every alert is delivered as an `AlertReceived` message: alerts are never dropped by the bridge, and if more arrive than one frame handles, the rest wait for the next frame.
 - Other plugins read only these resources and messages. They do not know about threads or channels.
 
+## Latency
+
+Pipeline timestamps count nanoseconds from the session's first capture, not wall-clock time. The producer calls `PipelineSender::start_session` with the `Instant` of that first capture, and the bridge then measures end-to-end latency as the time from an item's timestamp to its arrival in the viewer:
+
+- `BridgeStats::state_latency` for the most recent occupancy or track update.
+- `AlertReceived::latency` for each alert, kept on its entry in the alert log.
+
+Until `start_session` is called, latency shows as unknown. The fake source sends each tick at its scheduled time, so its latency does not drift. Latency measured with the fake source is simulator-verified only; the real end-to-end figure comes with `cc-pipeline` (#5).
+
+`cc-pipeline` already stamps each frame with `ingested_at`, the `Instant` its source received the frame, and measures its own latency from it (see `docs/PIPELINE.md`). When `cc-pipeline` feeds the viewer, the viewer measures from `ingested_at` too, so the viewer and the pipeline report one latency figure, not two that disagree. `start_session` stays only for the fake source and is removed with it.
+
+The telemetry shows each latency in green with "(within target)" or in amber with "(over target)", so the result does not depend on colour alone. Red is used only for possible falls.
+
 ## Adding a feature
 
 - New visuals: add a plugin (or systems in `ScenePlugin`) that reads `LatestOccupancy` or `LatestTracks`.
 - New panels: add a system to `UiPlugin` in the `EguiPrimaryContextPass` schedule.
-- Reacting to alerts: read `MessageReader<AlertReceived>`.
+- Delivering alerts: the viewer builds a `DashboardSink` (it needs the viewer's end of the bridge) and hands it to the pipeline, which publishes through it from a pipeline thread. `publish` returns `Ok(())` only once the alert panel has drawn the alert's row: the window open and not collapsed, the row scrolled into view and not hidden by the "Unacknowledged only" filter. If the panel is collapsed, `publish` fails at once without waiting, so it adds no latency, but the alert is still logged for when the panel is opened. If the panel is open but does not draw the row in time (100 ms by default), `publish` fails so the caller can retry. A resent alert is not shown twice.
+- Reacting to alerts: read `MessageReader<AlertReceived>`, or read the `AlertLog` resource for the session's history.
 
 ## Coordinates
 
