@@ -134,13 +134,21 @@ Use `ReplaySource::open(path)` to read a file. A malformed, cut-off or out-of-or
 
 `Pacing::AsFastAsPossible` is the default and returns each frame as soon as it is polled. `Pacing::RealTime` releases each frame once its offset from the first recorded frame has passed on the clock. The clock starts at the first poll, so a slow start does not cause a burst of frames. Polls before a frame is due return `Pending`, and polling never blocks. A consumer that falls behind gets every due frame in order, one per poll, with none dropped. Tests can replace the system clock with `with_clock` and any `ReplayClock`.
 
-### Record a scene from the command line
+### Record and replay from the command line
 
 ```sh
 cargo run -p cc-sim --example record_scene -- crates/cc-sim/scenes/walk.toml 2 42 walk-2hz.ccrec.jsonl
 ```
 
 The arguments are the scene file, rate in hertz, seed and output path. Only the scene's file name goes in the header, so no local path is recorded.
+
+Replay a recording and print each frame's recorded time next to the time elapsed since replay started:
+
+```sh
+cargo run -p cc-sim --example replay_recording -- crates/cc-sim/recordings/walk-2hz.ccrec.jsonl --real-time
+```
+
+With `--real-time` the eight frames appear half a second apart, and the elapsed times track the recorded ones. Without it they all appear at once. A damaged recording prints the error with its line number and exits with status 1.
 
 ### Recordings in the repository
 
