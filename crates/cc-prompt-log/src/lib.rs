@@ -10,7 +10,6 @@
 pub mod entry;
 pub mod git;
 pub mod hook;
-pub mod install;
 pub mod summary;
 pub mod time;
 
