@@ -1,0 +1,101 @@
+#!/bin/sh
+# Tests scripts/prompt-log-hook with stub binaries in a throwaway repository
+# whose path contains a space. Run from anywhere: scripts/test-prompt-log-hook
+
+wrapper=$(cd "$(dirname "$0")" && pwd)/prompt-log-hook
+real_sh=$(command -v sh)
+base=$(mktemp -d)
+trap 'rm -rf "$base"' EXIT
+tmp="$base/sp ace"
+mkdir -p "$tmp/repo" "$tmp/bin"
+git init -q "$tmp/repo"
+failures=0
+
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; failures=$((failures + 1)); }
+
+check() { # check <description> <command...>: passes when the command succeeds
+    desc=$1
+    shift
+    if "$@"; then ok "$desc"; else bad "$desc"; fi
+}
+
+# A PATH directory holding only the named tools, as shims to the real ones.
+tooldir() { # tooldir <dir> <tool...>
+    d=$1
+    shift
+    mkdir -p "$d"
+    for t in "$@"; do
+        real=$(command -v "$t")
+        printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" >"$d/$t"
+        chmod +x "$d/$t"
+    done
+}
+
+run() { # run <agent> <path> [stdin]: wrapper in the throwaway repo
+    (cd "$tmp/repo" && printf '%s' "${3:-payload}" | PATH=$2 "$real_sh" "$wrapper" "$1" >"$tmp/out" 2>"$tmp/err")
+    echo $? >"$tmp/code"
+}
+code_is_zero() { [ "$(cat "$tmp/code")" = 0 ]; }
+out_is() { [ "$(cat "$tmp/out")" = "$1" ]; }
+err_has() { grep -q "$1" "$tmp/err"; }
+
+tooldir "$tmp/tools" git cat mktemp rm mkdir chmod
+
+# 1. Stub binary on PATH gets the arguments and the payload.
+cat >"$tmp/bin/cc-prompt-log" <<'EOF'
+#!/bin/sh
+{ echo "args: $*"; cat; } >"$STUB_OUT"
+EOF
+chmod +x "$tmp/bin/cc-prompt-log"
+STUB_OUT=$tmp/stub.out
+export STUB_OUT
+run claude "$tmp/bin:$tmp/tools" "hello"
+check "stub on PATH: exit 0" code_is_zero
+check "stub on PATH: args" grep -q "args: hook claude" "$STUB_OUT"
+check "stub on PATH: stdin" grep -q hello "$STUB_OUT"
+check "stub on PATH: wrapper prints nothing" out_is ""
+
+# 2. No binary, no cargo.
+run cursor "$tmp/tools"
+check "no binary, no cargo: exit 0" code_is_zero
+check "no binary, no cargo: continue output" out_is '{"continue":true}'
+check "no binary, no cargo: stderr note" err_has "prompt not logged"
+run gemini "$tmp/tools"
+check "no binary, no cargo: gemini output" out_is '{}'
+
+# 3. GITHUB_ACTIONS skips.
+rm -f "$STUB_OUT"
+GITHUB_ACTIONS=true run cursor "$tmp/bin:$tmp/tools"
+check "GITHUB_ACTIONS: exit 0" code_is_zero
+check "GITHUB_ACTIONS: continue output" out_is '{"continue":true}'
+check "GITHUB_ACTIONS: stub not called" test ! -e "$STUB_OUT"
+
+# 4. Fallback build uses the private target dir and keeps stdin.
+mkdir -p "$tmp/fake"
+cat >"$tmp/fake/cargo" <<'EOF'
+#!/bin/sh
+echo "$*" >"$CARGO_ARGS"
+while [ $# -gt 0 ]; do
+    [ "$1" = "--target-dir" ] && target=$2
+    shift
+done
+mkdir -p "$target/release"
+printf '#!/bin/sh\n{ echo "built: $*"; cat; } >"$STUB_OUT"\n' >"$target/release/cc-prompt-log"
+chmod +x "$target/release/cc-prompt-log"
+EOF
+chmod +x "$tmp/fake/cargo"
+CARGO_ARGS=$tmp/cargo.args
+export CARGO_ARGS
+run codex "$tmp/fake:$tmp/tools" "saved input"
+check "fallback: exit 0" code_is_zero
+check "fallback: private target dir" grep -q -- "--target-dir .*target/prompt-log" "$CARGO_ARGS"
+check "fallback: release and locked" grep -q -- "--release --locked" "$CARGO_ARGS"
+check "fallback: built binary got args" grep -q "built: hook codex" "$STUB_OUT"
+check "fallback: built binary got stdin" grep -q "saved input" "$STUB_OUT"
+
+if [ "$failures" -gt 0 ]; then
+    echo "$failures failure(s)"
+    exit 1
+fi
+echo "all passed"
