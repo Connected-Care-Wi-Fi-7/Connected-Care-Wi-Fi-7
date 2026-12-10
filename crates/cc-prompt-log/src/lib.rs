@@ -12,6 +12,7 @@ pub mod git;
 pub mod hook;
 pub mod install;
 pub mod markup;
+pub mod setup;
 pub mod summary;
 pub mod time;
 
