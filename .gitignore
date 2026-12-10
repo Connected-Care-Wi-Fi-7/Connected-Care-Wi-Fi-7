@@ -44,8 +44,12 @@ tarpaulin-report.*
 Thumbs.db
 Desktop.ini
 
-# --- AI coding tools (local state only; shared rules live in AGENTS.md) ---
-# The prompt-log hook is registered in these per clone (docs/PROMPT_LOGGING.md).
-.claude/
-.codex/
-.cursor/
+# --- AI coding tools: local state is ignored, shared hook configs are committed (docs/PROMPT_LOGGING.md) ---
+.claude/*
+!.claude/settings.json
+.codex/*
+!.codex/hooks.json
+.cursor/*
+!.cursor/hooks.json
+.gemini/*
+!.gemini/settings.json

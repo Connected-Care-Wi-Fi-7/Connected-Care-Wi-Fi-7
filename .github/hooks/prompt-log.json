@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "sh scripts/prompt-log-hook copilot",
+        "powershell": "& ./scripts/prompt-log-hook.ps1 copilot",
+        "cwd": ".",
+        "timeoutSec": 60
+      }
+    ]
+  }
+}

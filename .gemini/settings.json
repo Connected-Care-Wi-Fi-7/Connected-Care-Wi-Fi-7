@@ -1,0 +1,22 @@
+{
+  "context": {
+    "fileName": [
+      "AGENTS.md"
+    ]
+  },
+  "hooks": {
+    "BeforeAgent": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "cc-prompt-log",
+            "type": "command",
+            "command": "sh \"$GEMINI_PROJECT_DIR/scripts/prompt-log-hook\" gemini",
+            "timeout": 60000
+          }
+        ]
+      }
+    ]
+  }
+}

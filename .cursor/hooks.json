@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "sh scripts/prompt-log-hook cursor"
+      }
+    ]
+  }
+}
