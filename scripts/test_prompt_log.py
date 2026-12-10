@@ -116,7 +116,7 @@ class Repo(unittest.TestCase):
 
 
 class Unit(unittest.TestCase):
-    def test_slug_matches_the_rust_slug(self):
+    def test_slugs_names(self):
         self.assertEqual(pl.slug("Ada Lovelace"), "ada-lovelace")
         self.assertEqual(pl.slug("  O'Brien__Jr. "), "o-brien-jr")
         self.assertEqual(pl.slug("Šárka Nováková"), "šárka-nováková")

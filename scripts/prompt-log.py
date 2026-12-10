@@ -115,7 +115,7 @@ def git(cwd, *args):
 def slug(name):
     """Lower-case letters and digits, each run of anything else one hyphen.
 
-    Keeps non-ASCII letters such as "š", like slug() in cc-prompt-log.
+    Keeps non-ASCII letters such as "š". Empty input gives "unknown".
     """
     out = "".join(c if c.isalnum() else "-" for c in name.lower())
     return re.sub(r"-+", "-", out).strip("-") or "unknown"
