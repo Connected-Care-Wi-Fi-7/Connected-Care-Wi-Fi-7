@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(python3 -c '' 2>/dev/null && echo python3 || echo python)\" \"$CLAUDE_PROJECT_DIR/scripts/prompt-log.py\" claude"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(python3 -c '' 2>/dev/null && echo python3 || echo python)\" \"$CLAUDE_PROJECT_DIR/scripts/prompt-log.py\" claude"
+          }
+        ]
+      }
+    ]
+  }
+}
