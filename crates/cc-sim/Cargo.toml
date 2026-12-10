@@ -9,5 +9,7 @@ publish.workspace = true
 [dependencies]
 cc-core.workspace = true
 serde.workspace = true
+# float_roundtrip makes parsed f64 values bit-identical to the recorded ones.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
 toml.workspace = true

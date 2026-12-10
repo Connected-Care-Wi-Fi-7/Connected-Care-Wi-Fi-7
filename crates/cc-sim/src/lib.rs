@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod layout;
+pub mod recording;
 mod scene;
 mod signal;
 mod source;
