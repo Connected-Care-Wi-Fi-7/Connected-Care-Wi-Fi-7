@@ -83,9 +83,16 @@ pub const SHARED_CONFIGS: [&str; 5] = [
     ".github/hooks/prompt-log.json",
 ];
 
-/// Configs the old `install` wrote per clone that are committed now. An
-/// untracked copy is left over from the old install and blocks `git pull`.
-const NOW_TRACKED: [&str; 2] = [".codex/hooks.json", ".cursor/hooks.json"];
+/// Configs that were per clone before and are committed now: the old
+/// `install` wrote the Codex and Cursor ones, and `.claude/settings.json` and
+/// `.gemini/settings.json` were gitignored, so a member may hold a personal
+/// copy. An untracked copy blocks `git pull` and could be committed by mistake.
+const NOW_TRACKED: [&str; 4] = [
+    ".claude/settings.json",
+    ".codex/hooks.json",
+    ".cursor/hooks.json",
+    ".gemini/settings.json",
+];
 
 /// The result of one `doctor` check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +220,7 @@ fn legacy_check(root: &Path) -> Check {
     for rel in NOW_TRACKED {
         if crate::git::git(root, &["ls-files", "--error-unmatch", rel]).is_none() {
             problems.push(format!(
-                "{rel} is not tracked by git; if the old install left it, delete it and run `git pull`"
+                "{rel} is not tracked by git; move any personal settings out of it, delete it and run `git pull`"
             ));
         }
     }
@@ -349,7 +356,13 @@ mod tests {
         let ok: Vec<bool> = checks.iter().map(|c| c.ok).collect();
         assert_eq!(ok, [false, false, false, false, false, true]);
         assert!(checks[2].detail.contains(".cursor/hooks.json"));
-        assert!(checks[3].detail.contains(".cursor/hooks.json"));
+        for rel in [
+            ".claude/settings.json",
+            ".gemini/settings.json",
+            ".cursor/hooks.json",
+        ] {
+            assert!(checks[3].detail.contains(rel), "{}", checks[3].detail);
+        }
         assert!(checks[5].detail.contains("ada-lovelace.jsonl"));
         std::fs::remove_dir_all(&root).unwrap();
     }
