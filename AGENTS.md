@@ -16,7 +16,7 @@ Connected Care Wi-Fi 7 is a UCL COMP0016 team project with Intel. It is a Rust a
 - `crates/cc-pipeline`: the headless stage wiring, latency metrics and runner, with fake stages for now (see `docs/PIPELINE.md`).
 - `crates/cc-sim`: the scripted scene loader and synthetic CSI source (see `docs/SIMULATOR.md`).
 - `crates/cc-fall`: the temporary stub threshold fall classifier, to be replaced by the external collaborator's model (see `docs/FALL_CLASSIFIER.md`).
-- `crates/cc-prompt-log`: developer tooling, not part of the pipeline. Logs AI agent prompts to `ai-logs/` and writes the PR prompt summary (see `docs/PROMPT_LOGGING.md`).
+- `crates/cc-prompt-log`: developer tooling, not part of the pipeline. Logs AI agent prompts to `ai-logs/` from the hook configs shared in the repository, checks the set-up (`setup`, `doctor`) and writes the PR prompt summary (see `docs/PROMPT_LOGGING.md`).
 
 The target architecture includes two future crates (`cc-dsp` and `cc-alerts`). See `docs/ARCHITECTURE.md` for their planned responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
 
@@ -81,7 +81,7 @@ These are hard requirements (FR-05 local edge processing, FR-06 privacy-first te
 - Any listener binds to `127.0.0.1` only, never `0.0.0.0`.
 - Before adding a dependency, check that it does not pull in network clients. Mention every new dependency in the PR description.
 - Never commit real CSI captures (`*.pcap`, `*.pcapng`, anything under `/data/`), recordings of real people, names, room numbers or anything else that could identify a person.
-- Never commit large data files, `.env` files, secrets, or local tool folders such as `.claude/`.
+- Never commit large data files, `.env` files, secrets, or local tool folders such as `.claude/`, except the shared hook configs `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json` and `.github/hooks/prompt-log.json`. Change those only for prompt logging.
 - Use simulated data by default. A public dataset may only be used after it has an entry in `docs/DATA_PROVENANCE.md`.
 - Results measured on the simulator must be described as "simulator-verified", never as "hardware-verified".
 
@@ -101,7 +101,7 @@ These are hard requirements (FR-05 local edge processing, FR-06 privacy-first te
 
 The full rule is in "AI-assisted work" in `CONTRIBUTING.md`. In short: the human who submits the work is its author. Never act under an AI tool's own GitHub account, do not add `Co-Authored-By` trailers for AI tools to commits, do not add "Generated with ..." footers to pull requests, and never add links to AI tool sessions or chat threads, or hidden attribution comments. Every issue and pull request you draft must end with a short, plain one-line disclosure, for example "This was drafted by Claude and reviewed by me before being submitted."
 
-Prompts are logged to `ai-logs/<member>.jsonl` by the `cc-prompt-log` hook (see `docs/PROMPT_LOGGING.md`). Do not edit or delete other members' log files. Commit log changes in their own `chore(ai-logs): update prompt log (#<issue>)` commit, never mixed with other work, and never edit anything between the `<!-- ai-prompts:start -->` and `<!-- ai-prompts:end -->` markers in a PR body: CI writes it.
+Prompts are logged to `ai-logs/<member>.jsonl` by the `cc-prompt-log` hook (see `docs/PROMPT_LOGGING.md`). Do not edit or delete other members' log files. Commit log changes in their own `chore(ai-logs): update prompt log (#<issue>)` commit, never mixed with other work, and never edit anything between the `<!-- ai-prompts:start -->` and `<!-- ai-prompts:end -->` markers in a PR body: CI writes it. Before you end a session that changed `ai-logs/<member>.jsonl`, commit it on its own as `chore(ai-logs): update prompt log (#<issue>)`, after checking it for personal data.
 
 ## Reviews
 
