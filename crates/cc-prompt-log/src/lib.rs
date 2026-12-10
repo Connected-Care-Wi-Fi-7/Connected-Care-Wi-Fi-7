@@ -9,6 +9,5 @@
 
 pub mod entry;
 pub mod git;
-pub mod hook;
 pub mod summary;
 pub mod time;
