@@ -63,6 +63,7 @@ fn logs_every_agent_to_the_member_file() {
             &payload(agent, &dir),
             Path::new("/"),
             "2026-12-02T11:24:03Z".into(),
+            None,
         )
         .unwrap()
         .unwrap();
@@ -94,6 +95,7 @@ fn does_nothing_without_an_ai_logs_folder() {
         &payload(Agent::Claude, &dir),
         Path::new("/"),
         "t".into(),
+        None,
     )
     .unwrap();
     assert_eq!(got, None);
@@ -102,5 +104,24 @@ fn does_nothing_without_an_ai_logs_folder() {
 
 #[test]
 fn rejects_a_payload_that_is_not_json() {
-    assert!(log_prompt(Agent::Codex, "not json", Path::new("/"), "t".into()).is_err());
+    assert!(log_prompt(Agent::Codex, "not json", Path::new("/"), "t".into(), None).is_err());
+}
+
+#[test]
+fn name_override_picks_the_file() {
+    let dir = repo("name", true);
+    let run = |name: Option<&str>| {
+        log_prompt(
+            Agent::Claude,
+            &payload(Agent::Claude, &dir),
+            Path::new("/"),
+            "t".into(),
+            name,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert!(run(Some("Grace Hopper")).ends_with("ai-logs/grace-hopper.jsonl"));
+    assert!(run(Some("  ")).ends_with("ai-logs/ada-lovelace.jsonl"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

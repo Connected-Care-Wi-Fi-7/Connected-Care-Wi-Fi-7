@@ -29,14 +29,26 @@ pub enum LogError {
     Io(#[from] std::io::Error),
 }
 
+/// Picks the log-file name for this clone: `name_override` when it is not blank,
+/// otherwise `git config user.name`, slugged either way.
+pub fn member_slug(root: &Path, name_override: Option<&str>) -> String {
+    let name = match name_override.map(str::trim) {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => git::git(root, &["config", "user.name"]).unwrap_or_default(),
+    };
+    entry::slug(&name)
+}
+
 /// Logs one hook payload. Returns the log file written, or `None` when there
 /// was nothing to log: no prompt in the payload, not in a git repository, or
-/// a repository without an `ai-logs/` folder.
+/// a repository without an `ai-logs/` folder. `name_override` replaces the
+/// git user name in the file name (see [`member_slug`]).
 pub fn log_prompt(
     agent: Agent,
     payload: &str,
     fallback_cwd: &Path,
     ts: String,
+    name_override: Option<&str>,
 ) -> Result<Option<PathBuf>, LogError> {
     let value: serde_json::Value = serde_json::from_str(payload)?;
     let Some(event) = hook::parse(agent, &value) else {
@@ -53,7 +65,7 @@ pub fn log_prompt(
     if !root.join(entry::LOG_DIR).is_dir() {
         return Ok(None);
     }
-    let member = entry::slug(&git::git(&root, &["config", "user.name"]).unwrap_or_default());
+    let member = member_slug(&root, name_override);
     let ctx = git::context(&root);
     let path = entry::log_path(&root, &member);
     let line = LogEntry {

@@ -46,6 +46,7 @@ fn hook(agent: Option<&str>) {
                 &payload,
                 &cwd,
                 time::now(),
+                std::env::var("CC_PROMPT_LOG_NAME").ok().as_deref(),
             )?)
         });
     if let Err(e) = result {
