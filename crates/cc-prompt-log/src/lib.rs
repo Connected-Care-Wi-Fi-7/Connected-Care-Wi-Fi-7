@@ -19,6 +19,15 @@ use entry::LogEntry;
 use hook::Agent;
 use std::path::{Path, PathBuf};
 
+/// This build's version: the package version, `+`, and a fingerprint of the
+/// crate's sources set by `build.rs`. Two builds of the same sources agree;
+/// a build from older sources does not.
+pub const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "+",
+    env!("CC_PROMPT_LOG_FINGERPRINT")
+);
+
 /// Why a prompt could not be logged.
 #[derive(Debug, thiserror::Error)]
 pub enum LogError {
@@ -84,4 +93,15 @@ pub fn log_prompt(
         prompt: event.prompt,
     };
     Ok(entry::append_once(&path, &line, entry::DEDUPE_WINDOW_SECS)?.then_some(path))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_carries_a_source_fingerprint() {
+        let (pkg, fingerprint) = super::VERSION.split_once('+').unwrap();
+        assert_eq!(pkg, env!("CARGO_PKG_VERSION"));
+        assert_eq!(fingerprint.len(), 16);
+        assert!(fingerprint.chars().all(|c| c.is_ascii_hexdigit()));
+    }
 }

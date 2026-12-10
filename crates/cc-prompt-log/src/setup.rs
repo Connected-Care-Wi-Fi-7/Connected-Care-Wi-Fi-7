@@ -113,7 +113,8 @@ impl Check {
 /// agent configs, old install leftovers, `ai-logs/` and the log file.
 ///
 /// `path_binary_version` is the version printed by the `cc-prompt-log` found
-/// on `PATH`, or `None` when there is none. `name_override` is passed to
+/// on `PATH`, or `None` when there is none. It must equal [`crate::VERSION`],
+/// which includes a fingerprint of the sources, so a stale build fails. `name_override` is passed to
 /// [`crate::member_slug`].
 pub fn doctor(
     root: &Path,
@@ -134,13 +135,15 @@ pub fn doctor(
 const RUN_SETUP: &str = "run `cargo run -p cc-prompt-log -- setup`";
 
 fn binary_check(version: Option<&str>) -> Check {
-    let want = env!("CARGO_PKG_VERSION");
+    let want = crate::VERSION;
     match version.map(str::trim) {
         Some(v) if v == want => Check::new("binary", true, format!("cc-prompt-log {v} is on PATH")),
         Some(v) => Check::new(
             "binary",
             false,
-            format!("cc-prompt-log on PATH is {v}, this checkout is {want}; {RUN_SETUP}"),
+            format!(
+                "cc-prompt-log on PATH is {v}, this checkout is {want}; stale: rerun `cargo run -p cc-prompt-log -- setup`"
+            ),
         ),
         None => Check::new(
             "binary",
@@ -355,7 +358,18 @@ mod tests {
     fn doctor_flags_version_mismatch() {
         let root = temp_dir("doctor-version");
         assert!(!doctor(&root, Some("0.0.0"), None)[0].ok);
-        assert!(doctor(&root, Some(env!("CARGO_PKG_VERSION")), None)[0].ok);
+        assert!(doctor(&root, Some(crate::VERSION), None)[0].ok);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn doctor_flags_a_stale_build_of_the_same_version() {
+        let root = temp_dir("doctor-stale");
+        let stale = format!("{}+0000000000000000", env!("CARGO_PKG_VERSION"));
+        let check = &doctor(&root, Some(&stale), None)[0];
+        assert!(!check.ok);
+        assert!(check.detail.contains("stale"), "{}", check.detail);
+        assert!(!doctor(&root, Some(env!("CARGO_PKG_VERSION")), None)[0].ok);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -371,7 +385,7 @@ mod tests {
         git(&root, &["commit", "-q", "-m", "chore(x): configs (#1)"]);
         git(&root, &["config", "core.hooksPath", ".githooks"]);
         std::fs::create_dir(root.join("ai-logs")).unwrap();
-        let checks = doctor(&root, Some(env!("CARGO_PKG_VERSION")), Some("Grace Hopper"));
+        let checks = doctor(&root, Some(crate::VERSION), Some("Grace Hopper"));
         assert!(checks.iter().all(|c| c.ok), "{checks:?}");
         assert!(checks[5].detail.contains("grace-hopper.jsonl"));
 

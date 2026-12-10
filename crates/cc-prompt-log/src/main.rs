@@ -14,7 +14,7 @@ const USAGE: &str = "usage:
   cc-prompt-log doctor                        check that prompts will be logged in this clone
   cc-prompt-log pr-summary <base> <head> [body-file]
                                               print the PR prompt summary, or the body with it spliced in
-  cc-prompt-log --version                     print the version";
+  cc-prompt-log --version                     print the version and source fingerprint";
 
 /// Manual steps `setup` cannot do, printed at its end.
 const TRUST_STEPS: &str = "manual steps, once per clone:
@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<ExitCode> {
             eprintln!("install was replaced by: cargo run -p cc-prompt-log -- setup");
             return Ok(ExitCode::FAILURE);
         }
-        Some("--version") => println!("cc-prompt-log {}", env!("CARGO_PKG_VERSION")),
+        Some("--version") => println!("cc-prompt-log {}", cc_prompt_log::VERSION),
         Some("pr-summary") if args.len() >= 3 => pr_summary(&args[1], &args[2], args.get(3))?,
         _ => println!("{USAGE}"),
     }
