@@ -40,6 +40,7 @@ Intel, Intel Capital, IBM, Dell and HP are partner organisations in the Connecte
 | Contact Name | Job Title | Email | Phone Number |
 | ------------ | --------- | ----- | ------------ |
 | Christian A. Buerger | Director Portfolio Growth | <christian.a.buerger@intel.com> | N/A |
+| Professor Dean Mohamedally | UCL Professor | <d.mohamedally@ucl.ac.uk> | N/A |
 | John McNamara | IBM Master Inventor | <j0nnymac@uk.ibm.com> | N/A |
 | Dr. Atia Rafiq | NHS GP | <atia.rafiq@nhs.net> | N/A |
 
@@ -132,7 +133,10 @@ Won't Have Requirements:
 
 > Any existing codebase, APIs, databases or platforms the project must work with, and whether or when the team will get access to them.
 
-Add content here
+- Intel CSI extraction tool: Via Intel UK, we have access to Intel's CSI tool, tested on the Wi-Fi 6 AX201/AX211 NICs and used by other universities, and it will be delivered through a UCL-owned repo. It will plug in as a CsiSource driver crate, so no other part of the pipeline changes.
+- Fall-detection model (FR-03): Our collaborator's model will plug in through the FallClassifier trait. Until then, a simple threshold classifier will stand in.
+- Care alerting systems (FR-04): Alerts go to a local log and the app's alert panel for now. MQTT or nurse-call systems can be added later as AlertSink implementations, kept on the local network.
+- Complementary sensors (FR-11): PIR and pressure-pad readings are simulated behind the AuxSensor trait. Real sensors can replace them without changes elsewhere.
 
 ## Constraints and Risks
 
@@ -220,13 +224,13 @@ Connected Care with WiFi 7 is engineered as a decoupled, edge-first architecture
 
 > Who owns the code the team writes, and what licence it will be released under (open source, proprietary, partner-owned)?
 
-Add content here
+The project's source code will be released under the MIT Licence, with the copyright held by UCL. The project team contributes its work to UCL on that basis, and the repository has a [LICENSE.md] file naming UCL as the copyright holder. Intel's CSI tool remains under Intel's own terms and is kept separate from the MIT-licensed code, as an optional driver crate.
 
 ## Code Hosting and Hand-over
 
 > What happens to the GitHub repo, who has access, and what gets handed over at the end (code, documentation, deployment).
 
-Add content here
+The repository is owned by UCL, and no code will be handed over to Intel. UCL expects students to build on the project next year, possibly undergraduate, Master's or PhD students. The repository, documentation and MIT Licence are set up so that new contributors can pick the work up and extend it.
 
 ## Any Other Information
 
@@ -244,3 +248,4 @@ Note: All project requirements are subject to discussions and changes can be mad
 | 1.0.5   | 18/11/2026 | Matej Pechoucek   | Fixed repo URL, filled team roles, clarified FR-02 and FR-8, removed cloud (Webex) alert option, noted hardware availability |
 | 1.0.6   | 24/11/2026 | Daniel Harrington | Updated partner organisations, contacts, meeting arrangements and target users. Aligned milestones with GitHub, removed the 2D mapping requirement, made 3D mapping Must and multi-occupant tracking Should, and documented hardware, data and lab access risks and the technical skills needed. |
 | 1.0.7   | 25/11/2026 | Matej Pechoucek   | Renumbered requirements FR-01 to FR-14 in document order |
+| 1.0.8   | 10/12/2026 | Daniel Harrington | Added Professor Dean Mohamedally as a partner contact, and filled in existing systems and integration, IP and licensing, and code hosting and hand-over |
