@@ -17,7 +17,7 @@ cargo run -p cc-prompt-log -- setup
 3. Removes entries left in `.claude/settings.local.json` by the old `install` command.
 4. Checks the result. It exits with status 1 if a check fails.
 
-Use `cargo run`, not an installed `cc-prompt-log`. On Windows a running program cannot replace its own file, so the installed binary cannot update itself. Run `setup` again after `git pull` changes the crate.
+Use `cargo run`, not an installed `cc-prompt-log`. On Windows a running program cannot replace its own file, so the installed binary cannot update itself. Run `setup` again after `git pull` changes the crate; `doctor` reports the installed binary as stale until you do.
 
 The hook configs are committed to the repository, so there is nothing else to register. Restart any agent that was already open, then do the trust step for your agent:
 
@@ -46,7 +46,8 @@ The configs for agents marked "not verified yet" follow the vendors' documentati
 Every config calls `scripts/prompt-log-hook` (sh) or `scripts/prompt-log-hook.ps1`. The wrapper:
 
 - uses `cc-prompt-log` from your PATH if there is one;
-- otherwise builds a private copy into `target/prompt-log`. The first prompt can take a minute, and the agent may time out that once;
+- otherwise, when `cargo` is on PATH, builds a private copy into `target/prompt-log` on every prompt and runs it. The build is incremental, so it only recompiles after the crate changed. The first prompt can take a minute, and the agent may time out that once. If the build fails, the previous private copy is used;
+- otherwise runs the previous private copy, if there is one;
 - otherwise prints `cc-prompt-log: prompt not logged (...)` on stderr;
 - never blocks or changes your prompt, and always exits 0;
 - does nothing when `GITHUB_ACTIONS=true`, which is how the Copilot cloud agent runs.
@@ -57,14 +58,14 @@ Every config calls `scripts/prompt-log-hook` (sh) or `scripts/prompt-log-hook.ps
 cargo run -p cc-prompt-log -- doctor
 ```
 
-`doctor` runs six checks and exits with status 1 if one fails. `cc-prompt-log --version` shows which build is on your PATH.
+`doctor` runs six checks and exits with status 1 if one fails. `cc-prompt-log --version` shows which build is on your PATH: the package version, `+`, and a fingerprint of the crate's sources, for example `cc-prompt-log 0.1.0+40e6a12b2758ed95`.
 
 | Check | Passes when |
 | --- | --- |
-| `binary` | `cc-prompt-log` is on PATH and has this checkout's version |
+| `binary` | `cc-prompt-log` is on PATH and was built from this checkout's sources (same version and fingerprint). Otherwise it reports the binary as stale |
 | `git hooks` | `core.hooksPath` is `.githooks` |
 | `agent configs` | All five shared configs exist and call the wrapper |
-| `old install` | No old `install` entries are left in `.claude/settings.local.json`, and no untracked old config files |
+| `old install` | No old `install` entries are left in `.claude/settings.local.json`, and git tracks `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json` and `.gemini/settings.json` (no untracked personal copies) |
 | `ai-logs` | The `ai-logs/` folder exists |
 | `log file` | Your log file name is known (see "Log file name") |
 
@@ -78,9 +79,14 @@ The last line should hold `"prompt":"ping"`.
 
 ## Upgrading from `install`
 
-The old `cc-prompt-log install` command is gone: it now stops with an error that points to `setup`. Older installs wrote `.codex/hooks.json` and `.cursor/hooks.json` locally, and the repository now tracks both.
+The old `cc-prompt-log install` command is gone: it now stops with an error that points to `setup`. Older installs wrote `.codex/hooks.json` and `.cursor/hooks.json` locally, and `.claude/settings.json` and `.gemini/settings.json` used to be ignored by git, so you may have personal copies. The repository now tracks all four.
 
-1. Before `git pull`, run `rm .cursor/hooks.json .codex/hooks.json`. Do this only if they hold nothing but the old entry; otherwise move your other hooks to the user-level file first. Without this, `git pull` fails with "untracked working tree files would be overwritten".
+1. Before `git pull`, clear any of the four that you have:
+   - `.claude/settings.json`: move your personal settings to `.claude/settings.local.json`, then delete the file.
+   - `.gemini/settings.json`: move your personal settings to `~/.gemini/settings.json`, then delete the file.
+   - `.codex/hooks.json` and `.cursor/hooks.json`: delete them if they hold nothing but the old entry; otherwise move your other hooks to the user-level file first.
+
+   Without this, `git pull` fails with "untracked working tree files would be overwritten", and a personal copy left behind could later be committed by mistake.
 2. Run `git pull`.
 3. Run `cargo run -p cc-prompt-log -- setup`. It also removes the old entries from `.claude/settings.local.json`.
 
@@ -110,9 +116,9 @@ Claude Code desktop app threads wrap messages in markup. Only your own message i
 | `agent` | `claude`, `codex`, `cursor`, `gemini` or `copilot` |
 | `kind` | `prompt` if you typed it, `subagent` if an agent wrote it for one of its subagents |
 | `session` | The agent's session or conversation id |
-| `model` | The model, when the agent reports it. Codex and Cursor do; Claude Code only does for subagents given a model |
+| `model` | The model, when the agent reports it. Codex and Cursor do; Claude Code only does for subagents given a model; Gemini CLI and Copilot do not |
 | `branch`, `last_commit`, `dirty_files` | Git context: current branch, last commit subject, uncommitted files (not counting the logs) |
-| `prompt` | The prompt exactly as sent |
+| `prompt` | The prompt you sent, trimmed, with app thread markup removed (see "Exactly once") |
 
 AI responses and tool output are not logged.
 
