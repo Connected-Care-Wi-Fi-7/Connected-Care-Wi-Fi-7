@@ -6,7 +6,9 @@ const INJECTED: [&str; 2] = ["<task-notification>", "<local-command-caveat>"];
 /// Returns the text the member wrote, or `None` when the prompt is not theirs.
 ///
 /// Apps wrap the typed text in thread markup (`<wake>` holding `<message>`
-/// elements); only messages with `from="human"` and `trigger="true"` count.
+/// elements); only messages with `from="human"`, `trust="principal"` and
+/// `trigger="true"` count, so another person's message in a shared thread is
+/// not logged as this member's.
 /// Injected turns such as task notifications and relays give `None`. Anything
 /// else is returned trimmed. Only a wrapper at the start of the prompt counts.
 pub fn member_text(prompt: &str) -> Option<String> {
@@ -33,7 +35,7 @@ pub fn member_text(prompt: &str) -> Option<String> {
     Some(t.to_string())
 }
 
-/// Joins the text of every human trigger message in `wake`.
+/// Joins the text of every trigger message from the principal in `wake`.
 fn trigger_messages(wake: &str) -> Option<String> {
     let mut parts = Vec::new();
     let mut rest = wake;
@@ -46,7 +48,11 @@ fn trigger_messages(wake: &str) -> Option<String> {
         let Some(close) = body.find("</message>") else {
             break;
         };
-        if boundary && has_attr(tag, "from", "human") && has_attr(tag, "trigger", "true") {
+        if boundary
+            && has_attr(tag, "from", "human")
+            && has_attr(tag, "trust", "principal")
+            && has_attr(tag, "trigger", "true")
+        {
             parts.push(unescape(&body[..close]));
         }
         rest = &body[close + "</message>".len()..];
@@ -133,7 +139,9 @@ mod tests {
             member_text(&wake(&trigger("ping 1"))),
             Some("ping 1".into())
         );
-        let swapped = wake("<message from=\"human\" id=\"m\" trigger=\"true\">ping 1</message>");
+        let swapped = wake(
+            "<message from=\"human\" id=\"m\" trust=\"principal\" trigger=\"true\">ping 1</message>",
+        );
         assert_eq!(member_text(&swapped), Some("ping 1".into()));
     }
 
@@ -145,6 +153,19 @@ mod tests {
             Some("new".into())
         );
         assert_eq!(member_text(&wake(earlier)), None);
+    }
+
+    #[test]
+    fn ignores_trigger_messages_from_other_humans() {
+        let other =
+            "<message trigger=\"true\" from=\"human\" trust=\"member\" id=\"o\">theirs</message>";
+        assert_eq!(member_text(&wake(other)), None);
+        let untrusted = "<message trigger=\"true\" from=\"human\" id=\"u\">no trust</message>";
+        assert_eq!(member_text(&wake(untrusted)), None);
+        assert_eq!(
+            member_text(&wake(&format!("{other}\n{}", trigger("mine")))),
+            Some("mine".into())
+        );
     }
 
     #[test]
