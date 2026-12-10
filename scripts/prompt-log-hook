@@ -1,0 +1,55 @@
+#!/bin/sh
+# Agent hook wrapper: logs the prompt on stdin with cc-prompt-log.
+# Usage: prompt-log-hook <claude|codex|cursor|gemini|copilot>
+# Always exits 0 and never blocks or changes the prompt.
+
+agent=${1:-}
+
+continue_output() {
+    case $agent in
+        cursor) printf '{"continue":true}\n' ;;
+        gemini) printf '{}\n' ;;
+    esac
+}
+
+skip() { # skip <reason>: report on stderr, let the prompt through
+    echo "cc-prompt-log: prompt not logged ($1). Run: cargo run -p cc-prompt-log -- setup" >&2
+    continue_output
+    exit 0
+}
+
+# Copilot cloud agent jobs: nothing to log there.
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    continue_output
+    exit 0
+fi
+
+# The binary prints the continue output itself.
+if command -v cc-prompt-log >/dev/null 2>&1; then
+    exec cc-prompt-log hook "$agent"
+fi
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || skip "not inside a git repository"
+dir=$root/target/prompt-log
+bin=$dir/release/cc-prompt-log
+[ -f "$bin.exe" ] && bin=$bin.exe
+
+tmp=
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+
+if [ ! -f "$bin" ]; then
+    command -v cargo >/dev/null 2>&1 || skip "no cc-prompt-log binary and no cargo"
+    # Save stdin first so the build cannot consume it.
+    tmp=$(mktemp) || skip "cannot create a temp file"
+    cat >"$tmp"
+    cargo build --quiet --release --locked -p cc-prompt-log \
+        --manifest-path "$root/Cargo.toml" --target-dir "$dir" </dev/null >&2 \
+        || skip "build failed"
+    [ -f "$bin.exe" ] && bin=$bin.exe
+    [ -f "$bin" ] || skip "build produced no binary"
+    "$bin" hook "$agent" <"$tmp"
+    exit 0
+fi
+
+"$bin" hook "$agent"
+exit 0
