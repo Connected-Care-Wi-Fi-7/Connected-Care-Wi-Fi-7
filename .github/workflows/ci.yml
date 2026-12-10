@@ -37,6 +37,8 @@ jobs:
       - run: cargo test --workspace
       - name: Test git hooks
         run: .githooks/test-hooks
+      - name: Test the prompt logger
+        run: python3 -m unittest discover -s scripts -p "test_prompt_log.py" -v
 
   deny:
     runs-on: ubuntu-latest
