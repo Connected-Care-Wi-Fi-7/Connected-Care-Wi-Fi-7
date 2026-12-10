@@ -37,6 +37,8 @@ jobs:
       - run: cargo test --workspace
       - name: Test git hooks
         run: .githooks/test-hooks
+      - name: Test prompt-log hook wrapper
+        run: scripts/test-prompt-log-hook
 
   deny:
     runs-on: ubuntu-latest
