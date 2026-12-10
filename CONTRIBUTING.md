@@ -149,7 +149,7 @@ AI tools may be used. The person who submits the work is its author and is respo
 
 ### Prompt logging
 
-Every member logs their AI prompts to their own file in `ai-logs/`, and each pull request lists the prompts it added. There is nothing to set up beyond Python 3: the hook configs for Claude Code, Codex and Cursor are committed and run `scripts/prompt-log.py`. Commit your log in its own `chore(ai-logs): update prompt log (#<issue>)` commit, after checking it for personal data. See `docs/PROMPT_LOGGING.md`.
+Every member logs their AI prompts to their own file in `ai-logs/`, and each pull request lists the prompts it added. The hook configs for Claude Code, Codex and Cursor are committed and run `scripts/prompt-log.py`. Turn logging on once per device by following "Turn on logging on your device" in `docs/PROMPT_LOGGING.md`. Commit your log in its own `chore(ai-logs): update prompt log (#<issue>)` commit, after checking it for personal data. See `docs/PROMPT_LOGGING.md`.
 
 ## Labels
 
