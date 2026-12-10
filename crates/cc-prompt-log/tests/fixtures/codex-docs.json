@@ -1,0 +1,10 @@
+{
+  "session_id": "s1",
+  "transcript_path": "/home/u/.codex/sessions/s1.jsonl",
+  "cwd": "/repo",
+  "hook_event_name": "UserPromptSubmit",
+  "model": "gpt-5",
+  "permission_mode": "default",
+  "turn_id": "t1",
+  "prompt": "ping 1"
+}

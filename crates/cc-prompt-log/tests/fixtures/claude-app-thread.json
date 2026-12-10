@@ -1,0 +1,9 @@
+{
+  "session_id": "s1",
+  "transcript_path": "/home/u/.claude/projects/repo/s1.jsonl",
+  "cwd": "/repo",
+  "prompt_id": "p1",
+  "permission_mode": "default",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "<wake reason=\"mention\" current-time=\"2026-12-10T15:46:18Z\">\n  <project id=\"chan_x\" type=\"project\">\n    <thread ts=\"cmsg_t\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author-id=\"user_x\" id=\"cmsg_m\" sent-at=\"2026-12-10T15:46:01Z\" mention=\"true\">ping 1</message>\n    </thread>\n  </project>\n</wake>\n"
+}

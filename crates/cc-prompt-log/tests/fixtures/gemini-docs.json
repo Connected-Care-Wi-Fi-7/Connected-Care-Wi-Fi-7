@@ -1,0 +1,8 @@
+{
+  "session_id": "s1",
+  "transcript_path": "/home/u/.gemini/tmp/s1.json",
+  "cwd": "/repo",
+  "hook_event_name": "BeforeAgent",
+  "timestamp": "2026-12-10T15:46:01Z",
+  "prompt": "ping 1"
+}

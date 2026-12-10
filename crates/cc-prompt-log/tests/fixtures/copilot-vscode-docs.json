@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "s1",
+  "timestamp": "2026-12-10T15:46:01Z",
+  "cwd": "/repo",
+  "prompt": "ping 1"
+}
