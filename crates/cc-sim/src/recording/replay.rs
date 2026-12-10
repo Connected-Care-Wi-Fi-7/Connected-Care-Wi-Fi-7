@@ -22,7 +22,8 @@ use super::{
 /// the session layout and have a timestamp after the previous frame's.
 /// A malformed or cut-off line is reported as a
 /// [`CsiSourceError::ReadFailed`] wrapping a [`RecordingError`] with its line
-/// number, after every complete frame before it has been returned. The stream
+/// number, after every complete frame before it has been returned. The error
+/// ends the stream: later polls return `EndOfStream`. The stream
 /// must close with the footer written by [`super::RecordingWriter::finish`];
 /// reaching end of file without it is [`RecordingError::Truncated`].
 pub struct ReplaySource<R> {
@@ -94,11 +95,21 @@ impl<R: BufRead> ReplaySource<R> {
         &self.header
     }
 
-    /// Reads and validates the next frame, or returns `None` at end of file.
-    pub(crate) fn read_frame(&mut self) -> Result<Option<CsiFrame>, RecordingError> {
+    /// Reads and validates the next frame, or returns `None` once the footer
+    /// has been read. After any error the stream is over and later calls
+    /// return `None`.
+    fn read_frame(&mut self) -> Result<Option<CsiFrame>, RecordingError> {
         if self.ended {
             return Ok(None);
         }
+        let result = self.read_next();
+        if result.is_err() {
+            self.ended = true;
+        }
+        result
+    }
+
+    fn read_next(&mut self) -> Result<Option<CsiFrame>, RecordingError> {
         let mut text = String::new();
         if self.reader.read_line(&mut text)? == 0 {
             return Err(RecordingError::Truncated { line: self.line });

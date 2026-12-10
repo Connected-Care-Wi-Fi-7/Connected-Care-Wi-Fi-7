@@ -193,3 +193,21 @@ fn rejects_a_malformed_footer_and_content_after_it() {
     assert_eq!(frames, [0]);
     assert!(matches!(error, RecordingError::TrailingContent { line: 4 }));
 }
+
+#[test]
+fn replay_ends_after_the_first_error() {
+    let text =
+        recording(&[0, 100, 200]).replace(r#""captured_at_ns":100"#, r#""captured_at_ns":0"#);
+    let mut source = replay(text);
+    assert_eq!(timestamp(source.poll_frame().unwrap()), 0);
+    assert!(matches!(
+        recording_error(source.poll_frame()),
+        RecordingError::NonIncreasingTimestamp { line: 3, .. }
+    ));
+    for _ in 0..2 {
+        assert!(
+            matches!(source.poll_frame().unwrap(), CsiPoll::EndOfStream),
+            "the valid frame after the error is not replayed"
+        );
+    }
+}
