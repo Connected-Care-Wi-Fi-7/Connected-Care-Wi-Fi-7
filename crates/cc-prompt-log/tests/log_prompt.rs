@@ -125,6 +125,54 @@ fn rejects_a_payload_that_is_not_json() {
 }
 
 #[test]
+fn two_configs_one_entry() {
+    let dir = repo("twice", true);
+    let body = payload(Agent::Cursor, &dir);
+    for hint in [Agent::Claude, Agent::Cursor] {
+        let _ = log_prompt(
+            hint,
+            &body,
+            Path::new("/"),
+            "2026-12-02T11:24:03Z".into(),
+            None,
+        )
+        .unwrap();
+    }
+    let text = std::fs::read_to_string(dir.join("ai-logs/ada-lovelace.jsonl")).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    let e: LogEntry = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(e.agent, "cursor");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn concurrent_hooks_one_entry() {
+    let dir = repo("race", true);
+    let body = payload(Agent::Claude, &dir);
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let body = body.clone();
+            std::thread::spawn(move || {
+                log_prompt(
+                    Agent::Claude,
+                    &body,
+                    Path::new("/"),
+                    "2026-12-02T11:24:03Z".into(),
+                    None,
+                )
+                .unwrap()
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let text = std::fs::read_to_string(dir.join("ai-logs/ada-lovelace.jsonl")).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn name_override_picks_the_file() {
     let dir = repo("name", true);
     let run = |name: Option<&str>| {

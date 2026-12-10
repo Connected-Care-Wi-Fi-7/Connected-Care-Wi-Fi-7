@@ -42,7 +42,8 @@ pub fn member_slug(root: &Path, name_override: Option<&str>) -> String {
 
 /// Logs one hook payload. Returns the log file written, or `None` when there
 /// was nothing to log: no prompt in the payload, not in a git repository, or
-/// a repository without an `ai-logs/` folder. `name_override` replaces the
+/// a repository without an `ai-logs/` folder, or a repeat of a prompt logged
+/// in the last [`entry::DEDUPE_WINDOW_SECS`] seconds. `name_override` replaces the
 /// git user name in the file name (see [`member_slug`]).
 pub fn log_prompt(
     agent: Agent,
@@ -82,6 +83,5 @@ pub fn log_prompt(
         dirty_files: ctx.dirty_files,
         prompt: event.prompt,
     };
-    entry::append(&path, &line)?;
-    Ok(Some(path))
+    Ok(entry::append_once(&path, &line, entry::DEDUPE_WINDOW_SECS)?.then_some(path))
 }
