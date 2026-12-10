@@ -1,6 +1,7 @@
 //! Reads the JSON each agent sends to its prompt hook.
 
 use crate::entry::Kind;
+use crate::markup;
 use serde_json::Value;
 
 /// An agent whose prompt hook this tool understands.
@@ -55,10 +56,6 @@ impl Agent {
     }
 }
 
-/// Claude Code also runs its prompt hook for events it injects as user
-/// turns, such as background task results. Those are not member prompts.
-const CLAUDE_SYSTEM_TAGS: [&str; 1] = ["<task-notification>"];
-
 /// The parts of a hook payload that go into the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptEvent {
@@ -107,6 +104,14 @@ pub fn detect(hint: Agent, payload: &Value) -> Agent {
 /// Extracts a prompt event from a hook payload. Returns `None` when the
 /// payload has no prompt, for example a `PreToolUse` call for another tool.
 pub fn parse(agent: Agent, payload: &Value) -> Option<PromptEvent> {
+    let mut event = parse_raw(agent, payload)?;
+    if event.kind == Kind::Prompt {
+        event.prompt = markup::member_text(&event.prompt)?;
+    }
+    Some(event)
+}
+
+fn parse_raw(agent: Agent, payload: &Value) -> Option<PromptEvent> {
     match agent {
         Agent::Claude => {
             let session = text(payload, "session_id");
@@ -126,12 +131,6 @@ pub fn parse(agent: Agent, payload: &Value) -> Option<PromptEvent> {
                 });
             }
             let prompt = text(payload, "prompt")?;
-            if CLAUDE_SYSTEM_TAGS
-                .iter()
-                .any(|t| prompt.trim_start().starts_with(t))
-            {
-                return None;
-            }
             Some(PromptEvent {
                 kind: Kind::Prompt,
                 prompt,

@@ -10,10 +10,6 @@ fn every_fixture_parses() {
     for item in std::fs::read_dir(dir).unwrap() {
         let path = item.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        // App thread markup is unwrapped in Task 3 of the issue #93 plan.
-        if name.contains("-app-") {
-            continue;
-        }
         let expected = Agent::from_name(name.split('-').next().unwrap()).unwrap();
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
