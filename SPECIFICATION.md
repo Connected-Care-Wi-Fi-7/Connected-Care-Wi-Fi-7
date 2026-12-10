@@ -133,7 +133,10 @@ Won't Have Requirements:
 
 > Any existing codebase, APIs, databases or platforms the project must work with, and whether or when the team will get access to them.
 
-Add content here
+- Intel CSI extraction tool: Via Intel UK, we have access to Intel's CSI tool, tested on the Wi-Fi 6 AX201/AX211 NICs and used by other universities, and it will be delivered through a UCL-owned repo. It will plug in as a CsiSource driver crate, so no other part of the pipeline changes.
+- Fall-detection model (FR-03): Our collaborator's model will plug in through the FallClassifier trait. Until then, a simple threshold classifier will stand in.
+- Care alerting systems (FR-04): Alerts go to a local log and the app's alert panel for now. MQTT or nurse-call systems can be added later as AlertSink implementations, kept on the local network.
+- Complementary sensors (FR-11): PIR and pressure-pad readings are simulated behind the AuxSensor trait. Real sensors can replace them without changes elsewhere.
 
 ## Constraints and Risks
 
