@@ -2,7 +2,7 @@
 # Tests scripts/prompt-log-hook with stub binaries in a throwaway repository
 # whose path contains a space. Run from anywhere: scripts/test-prompt-log-hook
 # prompt-log-hook.ps1 has no automated test; it is verified manually (see the
-# task 5 report).
+# task 5 and final fix reports).
 
 wrapper=$(cd "$(dirname "$0")" && pwd)/prompt-log-hook
 real_sh=$(command -v sh)
@@ -98,6 +98,32 @@ check "fallback: private target dir" grep -q -- "--target-dir .*target/prompt-lo
 check "fallback: release and locked" grep -q -- "--release --locked" "$CARGO_ARGS"
 check "fallback: built binary got args" grep -q "built: hook codex" "$STUB_OUT"
 check "fallback: built binary got stdin" grep -q "saved input" "$STUB_OUT"
+
+# 5. With the private binary already built, cargo still runs so a changed
+#    crate is rebuilt (a no-op build when nothing changed).
+rm -f "$CARGO_ARGS" "$STUB_OUT"
+run claude "$tmp/fake:$tmp/tools" "second"
+check "rebuild: exit 0" code_is_zero
+check "rebuild: cargo called with binary present" test -s "$CARGO_ARGS"
+check "rebuild: binary got stdin" grep -q "second" "$STUB_OUT"
+
+# 6. Binary present, no cargo: the binary runs without a build.
+rm -f "$STUB_OUT"
+run claude "$tmp/tools" "no cargo"
+check "no cargo: exit 0" code_is_zero
+check "no cargo: binary got stdin" grep -q "no cargo" "$STUB_OUT"
+
+# 7. Build fails, binary present: the old binary still logs, with a note.
+mkdir -p "$tmp/broken"
+printf '#!/bin/sh
+exit 101
+' >"$tmp/broken/cargo"
+chmod +x "$tmp/broken/cargo"
+rm -f "$STUB_OUT"
+run cursor "$tmp/broken:$tmp/tools" "old build"
+check "build failed: exit 0" code_is_zero
+check "build failed: old binary got stdin" grep -q "old build" "$STUB_OUT"
+check "build failed: stderr note" err_has "build failed"
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures failure(s)"

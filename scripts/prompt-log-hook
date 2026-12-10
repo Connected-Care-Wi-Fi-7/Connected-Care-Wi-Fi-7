@@ -37,19 +37,23 @@ bin=$dir/release/cc-prompt-log
 tmp=
 trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
 
-if [ ! -f "$bin" ]; then
-    command -v cargo >/dev/null 2>&1 || skip "no cc-prompt-log binary and no cargo"
+# Build whenever cargo is there, so a changed crate is never run stale. The
+# build is incremental: a no-op when nothing changed.
+if command -v cargo >/dev/null 2>&1; then
     # Save stdin first so the build cannot consume it.
     tmp=$(mktemp) || skip "cannot create a temp file"
     cat >"$tmp"
-    cargo build --quiet --release --locked -p cc-prompt-log \
-        --manifest-path "$root/Cargo.toml" --target-dir "$dir" </dev/null >&2 \
-        || skip "build failed"
+    if ! cargo build --quiet --release --locked -p cc-prompt-log \
+        --manifest-path "$root/Cargo.toml" --target-dir "$dir" </dev/null >&2; then
+        # Log with the previous build, if there is one, rather than lose the prompt.
+        echo "cc-prompt-log: build failed; using the previous build if there is one" >&2
+    fi
     [ -f "$bin.exe" ] && bin=$bin.exe
-    [ -f "$bin" ] || skip "build produced no binary"
+    [ -f "$bin" ] || skip "build failed or produced no binary"
     "$bin" hook "$agent" <"$tmp"
     exit 0
 fi
 
+[ -f "$bin" ] || skip "no cc-prompt-log binary and no cargo"
 "$bin" hook "$agent"
 exit 0

@@ -40,12 +40,18 @@ try {
     $dir = Join-Path $root 'target/prompt-log'
     $bin = Join-Path $dir 'release/cc-prompt-log.exe'
 
-    if (-not (Test-Path $bin)) {
-        if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Skip 'no cc-prompt-log binary and no cargo' }
+    # Build whenever cargo is there, so a changed crate is never run stale.
+    # The build is incremental: a no-op when nothing changed.
+    if (Get-Command cargo -ErrorAction SilentlyContinue) {
         & cargo build --quiet --release --locked -p cc-prompt-log --manifest-path (Join-Path $root 'Cargo.toml') --target-dir $dir | Out-Null
-        if ($LASTEXITCODE -ne 0) { Skip 'build failed' }
+        if ($LASTEXITCODE -ne 0) {
+            # Log with the previous build, if there is one, rather than lose the prompt.
+            [Console]::Error.WriteLine('cc-prompt-log: build failed; using the previous build if there is one')
+        }
+        if (-not (Test-Path $bin)) { Skip 'build failed or produced no binary' }
+    } elseif (-not (Test-Path $bin)) {
+        Skip 'no cc-prompt-log binary and no cargo'
     }
-    if (-not (Test-Path $bin)) { Skip 'build produced no binary' }
 
     $payload | & $bin hook $Agent
 } catch {
