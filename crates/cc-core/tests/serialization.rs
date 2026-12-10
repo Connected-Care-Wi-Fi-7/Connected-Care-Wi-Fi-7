@@ -102,20 +102,20 @@ fn processed_frame_round_trips_reflections_with_their_link_indices() {
     let reflections = [
         ReflectionObservation {
             tx: 1,
-            receivers: [1, 0],
+            rxs: [1, 0],
             path_length_m: 5.25,
             bearing_rad: 0.5,
         },
         ReflectionObservation {
             tx: 0,
-            receivers: [0, 1],
+            rxs: [0, 1],
             path_length_m: 7.5,
             bearing_rad: 2.0,
         },
     ];
     let expected = [
-        json!({"tx": 1, "receivers": [1, 0], "path_length_m": 5.25, "bearing_rad": 0.5}),
-        json!({"tx": 0, "receivers": [0, 1], "path_length_m": 7.5, "bearing_rad": 2.0}),
+        json!({"tx": 1, "rxs": [1, 0], "path_length_m": 5.25, "bearing_rad": 0.5}),
+        json!({"tx": 0, "rxs": [0, 1], "path_length_m": 7.5, "bearing_rad": 2.0}),
     ];
 
     for count in [1, 2] {

@@ -138,9 +138,9 @@ pub struct ReflectionObservation {
     /// Ordered pair of distinct receive chain indices in the active CSI layout.
     ///
     /// With one configured pair, DSP uses the phase difference between the two
-    /// receive chains to estimate bearing. Mapping uses `receivers[0]` as the
+    /// receive chains to estimate bearing. Mapping uses `rxs[0]` as the
     /// receiver focus of the ellipse and the origin of the bearing ray.
-    pub receivers: [usize; 2],
+    pub rxs: [usize; 2],
     /// Finite, positive total path length in metres from the transmitter via
     /// the reflector to the reference antenna.
     pub path_length_m: f64,
