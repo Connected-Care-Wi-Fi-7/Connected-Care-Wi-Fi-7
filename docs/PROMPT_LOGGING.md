@@ -4,9 +4,72 @@ Every prompt a team member sends to an AI coding agent is saved to that member's
 
 The hook is `scripts/prompt-log.py`. It reads the hook input, asks git for some context and appends one line. It uses only the Python standard library, makes no network calls and no model calls, so it costs no tokens.
 
-## Set up
+## Turn on logging on your device
 
-Nothing to install beyond Python 3. The hook configs are committed, so every clone and worktree logs prompts as soon as an agent opens it:
+Do this once on every computer you use for this project. There is nothing to build or install from this repository: the hook configs are committed, so every clone and worktree is already wired up. Each agent just has to be allowed to run them.
+
+### 1. Check Python 3
+
+Run this in a terminal:
+
+```sh
+python3 --version || python --version
+```
+
+It must print `Python 3.x`. If it does not, install Python 3 from <https://www.python.org/downloads/>. On Windows, tick "Add python.exe to PATH" in the installer.
+
+### 2. Get the configs
+
+```sh
+git switch main
+git pull
+```
+
+If `git pull` stops with "untracked working tree files would be overwritten" for `.claude/settings.json`, `.codex/hooks.json` or `.cursor/hooks.json`, you have a personal copy from before. Move any settings you want to keep into `.claude/settings.local.json` (Claude Code) or your user-level config, delete the file and pull again.
+
+### 3. Remove the old set-up, if you had it
+
+If you ever ran `cc-prompt-log install`, open `.claude/settings.local.json` and delete the two hook entries whose command contains `cc-prompt-log`. Delete the file if nothing else is left in it. Otherwise every Claude Code prompt is logged twice.
+
+### 4. Allow the hooks in each agent you use
+
+| Agent | Where it works | What to do |
+| --- | --- | --- |
+| Claude Code | CLI, Claude desktop app (Code), VS Code and JetBrains extensions | Open the repository folder. Approve the project hooks if asked |
+| Codex | CLI; the Codex app and IDE extension run the same hooks but are not tested yet | Trust the project when asked. Then run `/hooks` and trust the prompt-log hook. Codex runs no project hooks until both are done |
+| Cursor | Cursor editor (not tested yet) | `python` (not only `python3`) must run Python 3. On macOS and Linux, check with `python --version` |
+
+Then quit and restart any agent that was already open, so it reads the configs again.
+
+### 5. Check that it logs
+
+Send the prompt `ping` to your agent from inside the repository, then run:
+
+```sh
+tail -n 1 ai-logs/*.jsonl                 # macOS, Linux, Git Bash
+```
+
+```powershell
+Get-Content ai-logs\*.jsonl -Tail 1     # Windows PowerShell
+```
+
+The last line of your file must hold `"prompt":"ping"`. Your file is `ai-logs/<your-git-user-name>.jsonl`, for example `ai-logs/ada-lovelace.jsonl`. Do this check once per agent.
+
+### If nothing is logged
+
+| Symptom | Fix |
+| --- | --- |
+| The agent shows a hook error mentioning `python` | Python 3 is missing from PATH. Go back to step 1 |
+| No error and no line, in Codex | The project or the hook is not trusted. Run `/hooks` |
+| No error and no line, in any agent | Restart the agent. Check you opened the repository itself: logging only happens in a repository with an `ai-logs/` folder |
+| Every prompt appears twice | The old `cc-prompt-log` entries are still in `.claude/settings.local.json`. See step 3 |
+| The line goes to the wrong file | Set `git config user.name` to your name, or set the `CC_PROMPT_LOG_NAME` environment variable |
+
+### What cannot be logged
+
+Only agents that run project hooks can log. Chats on claude.ai, the chat tab of the Claude desktop app, ChatGPT and other chat apps never see the repository, so their prompts are not logged. Declare that use yourself, as "AI-assisted work" in `CONTRIBUTING.md` asks.
+
+### How the hooks are wired
 
 | Agent | File | Hook | Runs |
 | --- | --- | --- | --- |
@@ -14,15 +77,7 @@ Nothing to install beyond Python 3. The hook configs are committed, so every clo
 | Codex | `.codex/hooks.json` | `UserPromptSubmit` | Same as Claude Code; on Windows, `python` through PowerShell |
 | Cursor | `.cursor/hooks.json` | `beforeSubmitPrompt` | `python`, from the workspace root |
 
-Agent-specific steps:
-
-- **Claude Code:** approve the project hooks if asked. If you set up logging with the old `cc-prompt-log install`, delete its two `cc-prompt-log` entries from `.claude/settings.local.json`, or every prompt is logged twice.
-- **Codex:** trust the project, then run `/hooks` and trust the hook. Codex runs no project hooks until both are done.
-- **Cursor:** `python` must be on PATH and run Python 3. On macOS and Linux that is often only `python3`. Cursor also runs the hooks in `.claude/settings.json`; the script ignores those calls, so Cursor prompts are logged once.
-
-Restart an agent that was already open. If Python is missing, the agent shows a hook error and the prompt is not logged, but it still goes through.
-
-Logging only happens inside a repository that has an `ai-logs/` folder, so the hook does nothing in other projects.
+Cursor also runs the hooks in `.claude/settings.json`; the script ignores those calls, so Cursor prompts are logged once. If the script fails, the agent shows a hook error, but your prompt still goes through.
 
 To test the script:
 
