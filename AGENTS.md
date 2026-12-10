@@ -101,7 +101,7 @@ These are hard requirements (FR-05 local edge processing, FR-06 privacy-first te
 
 The full rule is in "AI-assisted work" in `CONTRIBUTING.md`. In short: the human who submits the work is its author. Never act under an AI tool's own GitHub account, do not add `Co-Authored-By` trailers for AI tools to commits, do not add "Generated with ..." footers to pull requests, and never add links to AI tool sessions or chat threads, or hidden attribution comments. Every issue and pull request you draft must end with a short, plain one-line disclosure, for example "This was drafted by Claude and reviewed by me before being submitted."
 
-Prompts are logged to `ai-logs/<member>.jsonl` by `scripts/prompt-log.py`, which the committed hook configs run (see `docs/PROMPT_LOGGING.md`). Do not edit or delete other members' log files. Commit log changes in their own `chore(ai-logs): update prompt log (#<issue>)` commit, never mixed with other work, and never edit anything between the `<!-- ai-prompts:start -->` and `<!-- ai-prompts:end -->` markers in a PR body: CI writes it.
+Prompts are logged to `ai-logs/<member>.jsonl` by `scripts/prompt-log.py`, which the committed hook configs run. If a member asks how to turn logging on, point them to "Turn on logging on your device" in `docs/PROMPT_LOGGING.md`. Do not edit or delete other members' log files. Commit log changes in their own `chore(ai-logs): update prompt log (#<issue>)` commit, never mixed with other work, and never edit anything between the `<!-- ai-prompts:start -->` and `<!-- ai-prompts:end -->` markers in a PR body: CI writes it.
 
 ## Reviews
 
