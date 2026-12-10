@@ -12,11 +12,21 @@ pub enum Agent {
     Codex,
     /// Cursor: `beforeSubmitPrompt`.
     Cursor,
+    /// Gemini CLI: `BeforeAgent`.
+    Gemini,
+    /// GitHub Copilot: the CLI's `userPromptSubmitted` and VS Code's `UserPromptSubmit`.
+    Copilot,
 }
 
 impl Agent {
     /// Every supported agent.
-    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Cursor];
+    pub const ALL: [Agent; 5] = [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::Cursor,
+        Agent::Gemini,
+        Agent::Copilot,
+    ];
 
     /// The name used on the command line and in the log.
     pub fn name(self) -> &'static str {
@@ -24,6 +34,8 @@ impl Agent {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::Cursor => "cursor",
+            Agent::Gemini => "gemini",
+            Agent::Copilot => "copilot",
         }
     }
 
@@ -35,9 +47,10 @@ impl Agent {
     /// What the hook must print on stdout so the agent carries on unchanged.
     pub fn continue_output(self) -> &'static str {
         match self {
-            // Claude Code and Codex add any stdout to the model's context.
-            Agent::Claude | Agent::Codex => "",
+            // Claude Code, Codex and Copilot add or read any stdout.
+            Agent::Claude | Agent::Codex | Agent::Copilot => "",
             Agent::Cursor => "{\"continue\":true}",
+            Agent::Gemini => "{}",
         }
     }
 }
@@ -66,6 +79,29 @@ fn text(v: &Value, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// Works out which agent really sent a payload. Several agents can be pointed
+/// at one hook command (for example VS Code reads Claude's settings), so the
+/// command-line `hint` is only used when the payload shape says nothing.
+pub fn detect(hint: Agent, payload: &Value) -> Agent {
+    let has = |k: &str| payload.get(k).is_some();
+    let event = payload.get("hook_event_name").and_then(Value::as_str);
+    if has("cursor_version") || has("conversation_id") {
+        Agent::Cursor
+    } else if event == Some("BeforeAgent") {
+        Agent::Gemini
+    } else if has("sessionId") {
+        Agent::Copilot
+    } else if has("turn_id") {
+        Agent::Codex
+    } else if payload.get("timestamp").is_some_and(Value::is_string)
+        && event == Some("UserPromptSubmit")
+    {
+        Agent::Copilot
+    } else {
+        hint
+    }
 }
 
 /// Extracts a prompt event from a hook payload. Returns `None` when the
@@ -109,6 +145,26 @@ pub fn parse(agent: Agent, payload: &Value) -> Option<PromptEvent> {
             prompt: text(payload, "prompt")?,
             session: text(payload, "session_id"),
             model: text(payload, "model"),
+            cwd: text(payload, "cwd"),
+        }),
+        Agent::Gemini => {
+            let event = text(payload, "hook_event_name");
+            if event.is_some_and(|e| e != "BeforeAgent") {
+                return None;
+            }
+            Some(PromptEvent {
+                kind: Kind::Prompt,
+                prompt: text(payload, "prompt")?,
+                session: text(payload, "session_id"),
+                model: None,
+                cwd: text(payload, "cwd"),
+            })
+        }
+        Agent::Copilot => Some(PromptEvent {
+            kind: Kind::Prompt,
+            prompt: text(payload, "prompt")?,
+            session: text(payload, "sessionId").or_else(|| text(payload, "session_id")),
+            model: None,
             cwd: text(payload, "cwd"),
         }),
         Agent::Cursor => Some(PromptEvent {
@@ -187,6 +243,40 @@ mod tests {
         for a in Agent::ALL {
             assert_eq!(Agent::from_name(a.name()), Some(a));
         }
-        assert_eq!(Agent::from_name("copilot"), None);
+        assert_eq!(Agent::from_name("vim"), None);
+    }
+
+    #[test]
+    fn detects_the_real_sender() {
+        let cursor = json!({ "cursor_version": "2", "prompt": "x" });
+        assert_eq!(detect(Agent::Claude, &cursor), Agent::Cursor);
+        let copilot = json!({ "sessionId": "s", "prompt": "x" });
+        assert_eq!(detect(Agent::Claude, &copilot), Agent::Copilot);
+        let claude =
+            json!({ "session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "x" });
+        assert_eq!(detect(Agent::Claude, &claude), Agent::Claude);
+    }
+
+    #[test]
+    fn reads_gemini_and_copilot_prompts() {
+        let g = json!({ "hook_event_name": "BeforeAgent", "session_id": "g", "cwd": "/r", "prompt": "hi" });
+        let e = parse(Agent::Gemini, &g).unwrap();
+        assert_eq!(
+            (e.prompt.as_str(), e.session.as_deref(), e.cwd.as_deref()),
+            ("hi", Some("g"), Some("/r"))
+        );
+        let other = json!({ "hook_event_name": "AfterAgent", "prompt": "hi" });
+        assert_eq!(parse(Agent::Gemini, &other), None);
+        let c = json!({ "sessionId": "c", "cwd": "/w", "prompt": "yo" });
+        let e = parse(Agent::Copilot, &c).unwrap();
+        assert_eq!(
+            (e.session.as_deref(), e.cwd.as_deref()),
+            (Some("c"), Some("/w"))
+        );
+        let v = json!({ "session_id": "v", "prompt": "yo" });
+        assert_eq!(
+            parse(Agent::Copilot, &v).unwrap().session.as_deref(),
+            Some("v")
+        );
     }
 }

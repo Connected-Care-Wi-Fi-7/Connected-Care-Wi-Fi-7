@@ -50,6 +50,12 @@ fn payload(agent: Agent, cwd: &Path) -> String {
         Agent::Cursor => {
             serde_json::json!({ "conversation_id": "s", "workspace_roots": [cwd], "prompt": "hello cursor" })
         }
+        Agent::Gemini => {
+            serde_json::json!({ "hook_event_name": "BeforeAgent", "session_id": "s", "cwd": cwd, "prompt": "hello gemini" })
+        }
+        Agent::Copilot => {
+            serde_json::json!({ "sessionId": "s", "cwd": cwd, "prompt": "hello copilot" })
+        }
     };
     v.to_string()
 }
@@ -74,7 +80,7 @@ fn logs_every_agent_to_the_member_file() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 5);
     let e = &entries[0];
     assert_eq!(
         (e.agent.as_str(), e.kind, e.prompt.as_str()),
@@ -84,6 +90,17 @@ fn logs_every_agent_to_the_member_file() {
     assert_eq!(e.last_commit.as_deref(), Some("chore(x): start (#1)"));
     // work.txt is dirty; the log file itself does not count.
     assert_eq!(entries[2].dirty_files, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn parses_a_payload_with_a_bom() {
+    let dir = repo("bom", true);
+    let text = format!("\u{feff}{}", payload(Agent::Claude, &dir));
+    let path = log_prompt(Agent::Claude, &text, Path::new("/"), "t".into(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

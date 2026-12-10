@@ -50,7 +50,9 @@ pub fn log_prompt(
     ts: String,
     name_override: Option<&str>,
 ) -> Result<Option<PathBuf>, LogError> {
-    let value: serde_json::Value = serde_json::from_str(payload)?;
+    // Windows PowerShell pipes add a byte order mark.
+    let value: serde_json::Value = serde_json::from_str(payload.trim_start_matches('\u{feff}'))?;
+    let agent = hook::detect(agent, &value);
     let Some(event) = hook::parse(agent, &value) else {
         return Ok(None);
     };

@@ -16,6 +16,11 @@ pub fn config_path(root: &Path, agent: Agent) -> PathBuf {
         Agent::Claude => root.join(".claude").join("settings.local.json"),
         Agent::Codex => root.join(".codex").join("hooks.json"),
         Agent::Cursor => root.join(".cursor").join("hooks.json"),
+        Agent::Gemini => root.join(".gemini").join("settings.json"),
+        Agent::Copilot => root
+            .join(".github")
+            .join("hooks")
+            .join("cc-prompt-log.json"),
     }
 }
 
@@ -68,6 +73,8 @@ pub fn register(mut config: Value, agent: Agent, command: &str) -> Value {
             json!({ "hooks": [{ "type": "command", "command": command, "timeout": 10 }] }),
         ),
         Agent::Cursor => add("beforeSubmitPrompt", json!({ "command": command })),
+        // Registering these two is a later task; `install` refuses them for now.
+        Agent::Gemini | Agent::Copilot => {}
     }
     config
 }
@@ -75,6 +82,12 @@ pub fn register(mut config: Value, agent: Agent, command: &str) -> Value {
 /// Reads an agent's config under `root`, registers the hook and writes it back.
 /// Returns the path written.
 pub fn install(root: &Path, exe: &Path, agent: Agent) -> std::io::Result<PathBuf> {
+    if matches!(agent, Agent::Gemini | Agent::Copilot) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!("installing the {} hook is not supported yet", agent.name()),
+        ));
+    }
     let path = config_path(root, agent);
     let current = match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text).map_err(std::io::Error::other)?,
@@ -141,7 +154,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("cc-prompt-log-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for agent in Agent::ALL {
+        for agent in [Agent::Claude, Agent::Codex, Agent::Cursor] {
             let path = install(&root, Path::new("/bin/cc-prompt-log"), agent).unwrap();
             install(&root, Path::new("/bin/cc-prompt-log"), agent).unwrap();
             let text = std::fs::read_to_string(path).unwrap();

@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 const USAGE: &str = "usage:
-  cc-prompt-log hook <claude|codex|cursor>    log the prompt read from stdin (called by the agent)
+  cc-prompt-log hook <claude|codex|cursor|gemini|copilot> log the prompt read from stdin (called by the agent)
   cc-prompt-log install [agent...]            register the hook for this clone (default: all agents)
   cc-prompt-log pr-summary <base> <head> [body-file]
                                               print the PR prompt summary, or the body with it spliced in";
@@ -57,7 +57,8 @@ fn hook(agent: Option<&str>) {
 
 fn install_cmd(names: &[String]) -> anyhow::Result<()> {
     let agents: Vec<Agent> = if names.is_empty() {
-        Agent::ALL.to_vec()
+        // Gemini and Copilot hooks are not installable yet.
+        vec![Agent::Claude, Agent::Codex, Agent::Cursor]
     } else {
         names
             .iter()
