@@ -224,7 +224,7 @@ Connected Care with WiFi 7 is engineered as a decoupled, edge-first architecture
 
 > Who owns the code the team writes, and what licence it will be released under (open source, proprietary, partner-owned)?
 
-Add content here
+The project's source code will be released under the MIT Licence, with the copyright held by UCL. The project team contributes its work to UCL on that basis, and the repository has a [LICENSE.md] file naming UCL as the copyright holder. Intel's CSI tool remains under Intel's own terms and is kept separate from the MIT-licensed code, as an optional driver crate.
 
 ## Code Hosting and Hand-over
 
