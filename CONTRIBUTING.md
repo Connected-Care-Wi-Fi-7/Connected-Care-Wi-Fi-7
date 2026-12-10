@@ -149,7 +149,7 @@ AI tools may be used. The person who submits the work is its author and is respo
 
 ### Prompt logging
 
-Every member logs their AI prompts to their own file in `ai-logs/`, and each pull request lists the prompts it added. Set it up once per clone with `cargo install --locked --path crates/cc-prompt-log` and `cc-prompt-log install`. Commit your log in its own `chore(ai-logs): update prompt log (#<issue>)` commit, after checking it for personal data. See `docs/PROMPT_LOGGING.md`.
+Every member logs their AI prompts to their own file in `ai-logs/`, and each pull request lists the prompts it added. Set it up once per machine with `cargo run -p cc-prompt-log -- setup`. The hook configs for Claude Code, Codex, Cursor, Gemini CLI and Copilot are shared in the repository (`.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, `.github/hooks/prompt-log.json`), so they are the only agent tool-folder files you may commit, and only to change prompt logging. Commit your log in its own `chore(ai-logs): update prompt log (#<issue>)` commit, after checking it for personal data. See `docs/PROMPT_LOGGING.md`.
 
 ## Labels
 
