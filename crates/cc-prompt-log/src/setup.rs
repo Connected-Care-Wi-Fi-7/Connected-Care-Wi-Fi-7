@@ -83,6 +83,10 @@ pub const SHARED_CONFIGS: [&str; 5] = [
     ".github/hooks/prompt-log.json",
 ];
 
+/// Configs the old `install` wrote per clone that are committed now. An
+/// untracked copy is left over from the old install and blocks `git pull`.
+const NOW_TRACKED: [&str; 2] = [".codex/hooks.json", ".cursor/hooks.json"];
+
 /// The result of one `doctor` check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
@@ -104,9 +108,9 @@ impl Check {
     }
 }
 
-/// Checks that prompt logging will work in the clone at `root`. Checks,
-/// in this order: the binary on `PATH`, git hooks, agent configs and the
-/// log file.
+/// Checks that prompt logging will work in the clone at `root`. Always
+/// returns six checks, in this order: the binary on `PATH`, git hooks,
+/// agent configs, old install leftovers, `ai-logs/` and the log file.
 ///
 /// `path_binary_version` is the version printed by the `cc-prompt-log` found
 /// on `PATH`, or `None` when there is none. `name_override` is passed to
@@ -120,6 +124,8 @@ pub fn doctor(
         binary_check(path_binary_version),
         hooks_path_check(root),
         configs_check(root),
+        legacy_check(root),
+        logs_check(root),
         log_file_check(root, name_override),
     ]
 }
@@ -178,6 +184,52 @@ fn configs_check(root: &Path) -> Check {
             "agent configs",
             false,
             format!("{}; run `git pull`", problems.join("; ")),
+        )
+    }
+}
+
+fn legacy_check(root: &Path) -> Check {
+    let mut problems = Vec::new();
+    for path in legacy_paths(root) {
+        let shown = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        match read_json(&path) {
+            Ok(Some(config)) => {
+                let (_, n) = strip_legacy(config);
+                if n > 0 {
+                    problems.push(format!("{n} old install entries in {shown}; {RUN_SETUP}"));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => problems.push(format!("cannot read {shown}: {e}")),
+        }
+    }
+    for rel in NOW_TRACKED {
+        if crate::git::git(root, &["ls-files", "--error-unmatch", rel]).is_none() {
+            problems.push(format!(
+                "{rel} is not tracked by git; if the old install left it, delete it and run `git pull`"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Check::new("old install", true, "no leftovers")
+    } else {
+        Check::new("old install", false, problems.join("; "))
+    }
+}
+
+fn logs_check(root: &Path) -> Check {
+    let dir = crate::entry::LOG_DIR;
+    if root.join(dir).is_dir() {
+        Check::new("ai-logs", true, format!("{dir}/ exists"))
+    } else {
+        Check::new(
+            "ai-logs",
+            false,
+            format!("{dir}/ is missing, so nothing is logged in this clone"),
         )
     }
 }
@@ -267,11 +319,68 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    fn repo(name: &str) -> PathBuf {
+        let dir = temp_dir(name);
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["config", "user.name", "Ada Lovelace"]);
+        git(&dir, &["config", "user.email", "ada@example.invalid"]);
+        dir
+    }
+
+    #[test]
+    fn doctor_reports_each_failure() {
+        let root = repo("doctor-fail");
+        let checks = doctor(&root, None, None);
+        assert_eq!(checks.len(), 6);
+        let ok: Vec<bool> = checks.iter().map(|c| c.ok).collect();
+        assert_eq!(ok, [false, false, false, false, false, true]);
+        assert!(checks[2].detail.contains(".cursor/hooks.json"));
+        assert!(checks[3].detail.contains(".cursor/hooks.json"));
+        assert!(checks[5].detail.contains("ada-lovelace.jsonl"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn doctor_flags_version_mismatch() {
         let root = temp_dir("doctor-version");
         assert!(!doctor(&root, Some("0.0.0"), None)[0].ok);
         assert!(doctor(&root, Some(env!("CARGO_PKG_VERSION")), None)[0].ok);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn doctor_passes_in_a_set_up_clone() {
+        let root = repo("doctor-pass");
+        for rel in SHARED_CONFIGS {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("{{\"command\": \"sh {WRAPPER} x\"}}")).unwrap();
+        }
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "chore(x): configs (#1)"]);
+        git(&root, &["config", "core.hooksPath", ".githooks"]);
+        std::fs::create_dir(root.join("ai-logs")).unwrap();
+        let checks = doctor(&root, Some(env!("CARGO_PKG_VERSION")), Some("Grace Hopper"));
+        assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+        assert!(checks[5].detail.contains("grace-hopper.jsonl"));
+
+        let [legacy] = legacy_paths(&root);
+        let config = serde_json::json!({ "hooks": { "UserPromptSubmit": [old_group()] } });
+        std::fs::write(&legacy, config.to_string()).unwrap();
+        let check = &doctor(&root, None, None)[3];
+        assert!(!check.ok);
+        assert!(check.detail.contains("settings.local.json"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
