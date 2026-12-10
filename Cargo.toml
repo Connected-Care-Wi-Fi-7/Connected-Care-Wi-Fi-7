@@ -16,6 +16,7 @@ bevy_egui = { version = "0.43.1", default-features = false, features = ["render"
 cc-core = { path = "crates/cc-core" }
 cc-fall = { path = "crates/cc-fall" }
 cc-mapping = { path = "crates/cc-mapping" }
+cc-sim = { path = "crates/cc-sim" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

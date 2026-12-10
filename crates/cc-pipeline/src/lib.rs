@@ -1,17 +1,21 @@
 #![doc = include_str!("../../../docs/PIPELINE.md")]
 #![forbid(unsafe_code)]
 
+mod config;
 pub mod factory;
 pub mod fakes;
+mod ground_truth;
 pub mod metrics;
 pub mod pipeline;
 mod stages;
 
-pub use factory::{BuildStagesError, build_stages};
+pub use config::{GroundTruthConfig, PipelineConfigError, parse_pipeline_config};
+pub use factory::{BuildStagesError, SpawnGroundTruthError, build_stages, spawn_ground_truth};
 pub use fakes::{
     FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeFallClassifier, FakeOptions,
     FakeOptionsError, SharedAlerts, fake_dsp, fake_mapping,
 };
+pub use ground_truth::{GroundTruthError, ground_truth_occupancy};
 pub use metrics::{LatencyRecorder, LatencyReport, LatencySummary, SAMPLE_WINDOW, Stage};
 pub use pipeline::{
     AlertRules, DspStage, MappingOutput, MappingStage, PipelineError, PipelineOptions,
