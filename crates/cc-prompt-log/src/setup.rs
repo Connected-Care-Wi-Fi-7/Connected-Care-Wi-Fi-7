@@ -329,8 +329,15 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Runs git in `dir` without the developer's global or system config, so
+    /// settings such as `commit.gpgsign` or `core.hooksPath` cannot break tests.
     fn git(dir: &Path, args: &[&str]) {
+        let empty = std::env::temp_dir().join("cc-prompt-log-empty.gitconfig");
+        std::fs::write(&empty, "").unwrap();
         let ok = std::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", &empty)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "commit.gpgsign=false"])
             .arg("-C")
             .arg(dir)
             .args(args)

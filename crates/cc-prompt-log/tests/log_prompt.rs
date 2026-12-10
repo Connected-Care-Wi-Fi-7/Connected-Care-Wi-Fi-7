@@ -10,9 +10,16 @@ fn repo(name: &str, with_logs: bool) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cc-prompt-log-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // Without the developer's global or system config, so settings such as
+    // commit.gpgsign or core.hooksPath cannot break the test.
+    let empty = std::env::temp_dir().join("cc-prompt-log-empty.gitconfig");
+    std::fs::write(&empty, "").unwrap();
     let git = |args: &[&str]| {
         assert!(
             Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", &empty)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(["-c", "commit.gpgsign=false"])
                 .arg("-C")
                 .arg(&dir)
                 .args(args)
