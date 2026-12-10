@@ -43,6 +43,7 @@ impl ProcessedFrameExt for ProcessedFrame {
             captured_at_ns: frame.captured_at_ns,
             signals: CsiTensor::new(layout, samples)?,
             motion_energy: None,
+            reflections: Vec::new(),
         })
     }
 }
@@ -89,6 +90,7 @@ mod tests {
         assert_eq!(sample.phase_rad, Some(0.25));
         assert_eq!(sample.variance, None);
         assert_eq!(processed.motion_energy, None);
+        assert!(processed.reflections.is_empty());
     }
 
     #[test]
