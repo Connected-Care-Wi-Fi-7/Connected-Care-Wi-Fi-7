@@ -108,14 +108,24 @@ use cc_sim::recording::{Pacing, RecordingSource, ReplaySource, SourceKind, recor
 use cc_sim::{Scene, SimulatedSource};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/walk.toml");
-    let mut source = SimulatedSource::new(Scene::load(path)?, 30, 42)?;
+    let scene_file = "walk.toml";
+    // The same rate drives the simulator and goes in the recording header.
+    let frame_rate_hz = 30;
+    // A fixed seed makes the synthetic noise, and so the recording, repeatable.
+    let seed = 42;
+    let ms_per_second = 1_000;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes").join(scene_file);
+    let scene = Scene::load(path)?;
+    // walk.toml lasts 4,000 ms, so 30 Hz gives 120 frames.
+    let expected_frames = scene.duration_ms() * frame_rate_hz / ms_per_second;
+    let mut source = SimulatedSource::new(scene, frame_rate_hz, seed)?;
     let origin = RecordingSource {
         kind: SourceKind::Simulator,
-        description: "walk.toml, 30 Hz, seed 42".to_owned(),
+        description: format!("{scene_file}, {frame_rate_hz} Hz, seed {seed}"),
     };
-    let (bytes, count) = record(&mut source, Vec::new(), 30, origin)?;
-    assert_eq!(count, 120);
+    let (bytes, count) = record(&mut source, Vec::new(), frame_rate_hz, origin)?;
+    assert_eq!(count as u64, expected_frames);
 
     let mut replay =
         ReplaySource::from_reader(Cursor::new(bytes))?.with_pacing(Pacing::AsFastAsPossible);

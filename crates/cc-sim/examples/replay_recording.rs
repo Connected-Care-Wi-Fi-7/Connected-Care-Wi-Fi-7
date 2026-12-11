@@ -7,6 +7,12 @@ use cc_core::{CsiPoll, CsiSource};
 use cc_sim::recording::{Pacing, ReplaySource};
 use std::{env, error::Error, process::ExitCode, thread, time::Duration, time::Instant};
 
+/// Nanoseconds in one second, to print frame timestamps in seconds.
+const NANOS_PER_SECOND: f64 = 1e9;
+
+/// How long to sleep after a `Pending` poll before polling again.
+const PENDING_RETRY_DELAY: Duration = Duration::from_millis(1);
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -44,7 +50,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     .ok_or("missing first tone")?;
                 println!(
                     "recorded {:>7.3} s  elapsed {:>7.3} s  first tone {:+.5} {:+.5}i",
-                    frame.captured_at_ns as f64 / 1e9,
+                    frame.captured_at_ns as f64 / NANOS_PER_SECOND,
                     start.elapsed().as_secs_f64(),
                     tone.real,
                     tone.imaginary
@@ -52,7 +58,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 frames += 1;
             }
             // The source never blocks, so wait briefly before polling again.
-            CsiPoll::Pending => thread::sleep(Duration::from_millis(1)),
+            CsiPoll::Pending => thread::sleep(PENDING_RETRY_DELAY),
             CsiPoll::EndOfStream => break,
         }
     }
