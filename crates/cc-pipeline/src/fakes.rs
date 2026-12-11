@@ -208,6 +208,7 @@ pub fn fake_dsp(session: &CsiSession, frame: CsiFrame) -> Result<ProcessedFrame,
         captured_at_ns: frame.captured_at_ns,
         signals,
         motion_energy: None,
+        reflections: Vec::new(),
     })
 }
 
@@ -388,6 +389,7 @@ mod tests {
             captured_at_ns: 7,
             signals: cc_core::CsiTensor::new(&session.layout, vec![None; 4]).unwrap(),
             motion_energy: None,
+            reflections: Vec::new(),
         };
         let tracks = [Track {
             id: 9,
@@ -427,6 +429,7 @@ mod tests {
         };
         let processed = fake_dsp(&session, frame).unwrap();
         assert_eq!(processed.captured_at_ns, 42);
+        assert!(processed.reflections.is_empty());
         processed.signals.validate_for(&session.layout).unwrap();
         let first = processed.signals.get(&session.layout, 0, 0, 0).unwrap();
         assert_eq!(first.as_ref().unwrap().amplitude, 5.0);

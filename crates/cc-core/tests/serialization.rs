@@ -1,7 +1,7 @@
 use cc_core::{
     Alert, AlertKind, ComplexCsi, CsiFrame, CsiLayout, CsiSession, CsiTensor, FallEvent,
     OccupancyFrame, OccupancyGrid, OccupancyState, Position, ProcessedFrame, ProcessedSample,
-    Track,
+    ReflectionObservation, Track,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -81,13 +81,75 @@ fn processed_frame_round_trip() {
         )
         .unwrap(),
         motion_energy: Some(2.0),
+        reflections: Vec::new(),
     };
     assert_round_trip(
         &frame,
         json!({"captured_at_ns": 13,
         "signals": {"values": [{"amplitude": 1.25, "phase_rad": 7.0,
-            "dynamic_amplitude": -0.5, "variance": null}, null]}, "motion_energy": 2.0}),
+            "dynamic_amplitude": -0.5, "variance": null}, null]}, "motion_energy": 2.0,
+        "reflections": []}),
     );
+}
+
+#[test]
+fn processed_frame_round_trips_reflections_with_their_link_indices() {
+    let layout = CsiLayout {
+        tx_count: 2,
+        rx_count: 2,
+        subcarrier_indices: vec![2],
+    };
+    let reflections = [
+        ReflectionObservation {
+            tx: 1,
+            rxs: [1, 0],
+            path_length_m: 5.25,
+            bearing_rad: 0.5,
+        },
+        ReflectionObservation {
+            tx: 0,
+            rxs: [0, 1],
+            path_length_m: 7.5,
+            bearing_rad: 2.0,
+        },
+    ];
+    let expected = [
+        json!({"tx": 1, "rxs": [1, 0], "path_length_m": 5.25, "bearing_rad": 0.5}),
+        json!({"tx": 0, "rxs": [0, 1], "path_length_m": 7.5, "bearing_rad": 2.0}),
+    ];
+
+    for count in [1, 2] {
+        let frame = ProcessedFrame {
+            captured_at_ns: 42,
+            signals: CsiTensor::new(&layout, vec![None; 4]).unwrap(),
+            motion_energy: Some(2.0),
+            reflections: reflections[..count].to_vec(),
+        };
+        assert_round_trip(
+            &frame,
+            json!({
+                "captured_at_ns": 42,
+                "signals": {"values": [null, null, null, null]},
+                "motion_energy": 2.0,
+                "reflections": &expected[..count]
+            }),
+        );
+    }
+}
+
+#[test]
+fn older_processed_frames_default_to_no_reflections() {
+    let mut expected = json!({
+        "captured_at_ns": 13,
+        "signals": {"values": [
+            {"amplitude": 1.25, "phase_rad": 0.5, "dynamic_amplitude": -0.5, "variance": null},
+            null
+        ]},
+        "motion_energy": 2.0
+    });
+    let frame: ProcessedFrame = serde_json::from_value(expected.clone()).unwrap();
+    expected["reflections"] = json!([]);
+    assert_eq!(serde_json::to_value(frame).unwrap(), expected);
 }
 
 #[test]

@@ -29,6 +29,7 @@ fn frame(captured_at_ns: u64) -> ProcessedFrame {
         captured_at_ns,
         signals: CsiTensor::new(&layout, vec![None]).unwrap(),
         motion_energy: None,
+        reflections: Vec::new(),
     }
 }
 
