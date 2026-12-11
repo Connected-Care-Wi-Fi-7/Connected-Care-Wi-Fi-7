@@ -44,3 +44,21 @@ fn binary_rejects_bad_arguments() {
         assert!(stderr.contains("usage"), "{args:?}: {stderr}");
     }
 }
+
+#[test]
+fn ground_truth_config_selects_simulator_mode_and_honours_the_frame_limit() {
+    let config = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/ground-truth.example.toml"
+    );
+    let output = Command::new(BIN)
+        .args([config, "--frames", "3"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("frames: 3"), "{stdout}");
+    assert!(stdout.contains("simulator-verified"), "{stdout}");
+    assert!(stdout.contains("unpaced replay"), "{stdout}");
+}

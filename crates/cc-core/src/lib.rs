@@ -127,15 +127,43 @@ pub struct ProcessedSample {
     pub variance: Option<f64>,
 }
 
+/// Path length and bearing of the same reflection at the enclosing frame's capture time.
+///
+/// DSP supplies valid observations. Mapping checks the channel indices against
+/// the active layout before looking up antenna positions.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ReflectionObservation {
+    /// Zero-based transmit stream index in the active CSI layout.
+    pub tx: usize,
+    /// Ordered pair of distinct receive chain indices in the active CSI layout.
+    ///
+    /// With one configured pair, DSP uses the phase difference between the two
+    /// receive chains to estimate bearing. Mapping uses `rxs[0]` as the
+    /// receiver focus of the ellipse and the origin of the bearing ray.
+    pub rxs: [usize; 2],
+    /// Finite, positive total path length in metres from the transmitter via
+    /// the reflector to the reference antenna.
+    pub path_length_m: f64,
+    /// Finite horizontal bearing from reference receiver to reflector in floor-plan radians.
+    /// Zero points along +x and positive rotation is towards +y.
+    pub bearing_rad: f64,
+}
+
 /// DSP output for one capture, using the active session layout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessedFrame {
     /// Capture time in nanoseconds since the session origin, not processing time.
     pub captured_at_ns: u64,
-    /// Processed values; unavailable positions contain `None`.
+    /// Processed CSI samples provided to the fall classifier.
+    ///
+    /// Unavailable samples are `None`. The initial ellipse-and-ray mapper
+    /// uses `reflections` and the configured antenna positions.
     pub signals: CsiTensor<ProcessedSample>,
     /// Aggregate motion feature, if available; formula and units need agreement.
     pub motion_energy: Option<f64>,
+    /// Usable reflections at this capture. An empty list does not establish an empty room.
+    #[serde(default)]
+    pub reflections: Vec<ReflectionObservation>,
 }
 
 /// Provisional occupancy state; a continuous estimate may be needed instead.

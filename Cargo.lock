@@ -2257,7 +2257,11 @@ dependencies = [
  "anyhow",
  "cc-core",
  "cc-fall",
+ "cc-mapping",
+ "cc-sim",
+ "serde",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
