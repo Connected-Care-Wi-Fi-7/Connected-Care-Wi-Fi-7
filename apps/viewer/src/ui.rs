@@ -21,7 +21,7 @@ use crate::{
     alert_log::{AlertEntry, AlertLog},
     bridge::{BridgeStats, LatestOccupancy, LatestTracks},
     dashboard_sink::AlertConfirmations,
-    scene::{AP_RGB, PERSON_RGB, Room},
+    scene::{AP_RGB, OCCUPIED_RGB, PERSON_RGB, Room},
     telemetry::{InputRate, LATENCY_TARGET, within_target},
 };
 
@@ -122,6 +122,8 @@ fn status_panel(
             ui.colored_label(egui::Color32::from_rgb(r, g, b), "◆ Access point");
             let [r, g, b] = PERSON_RGB;
             ui.colored_label(egui::Color32::from_rgb(r, g, b), "● Person position");
+            let [r, g, b] = OCCUPIED_RGB;
+            ui.colored_label(egui::Color32::from_rgb(r, g, b), "□ Occupied voxel");
             ui.separator();
             ui.label(if stats.connected {
                 "Demo feed connected"

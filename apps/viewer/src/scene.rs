@@ -1,12 +1,14 @@
-//! Top-down floor plan with access points and a person marker.
+//! Top-down floor plan with access points and occupied cells.
 
 use bevy::{camera::ScalingMode, core_pipeline::tonemapping::Tonemapping, prelude::*};
+use cc_core::{OccupancyGrid, OccupancyState};
 use cc_mapping::SpaceConfig;
 
 use crate::bridge::{BridgeStats, LatestOccupancy};
 
 pub(crate) const AP_RGB: [u8; 3] = [161, 203, 180];
 pub(crate) const PERSON_RGB: [u8; 3] = [255, 157, 125];
+pub(crate) const OCCUPIED_RGB: [u8; 3] = [128, 185, 241];
 const ROOM_RGB: [u8; 3] = [41, 45, 40];
 
 /// Draws the configured space and its latest person position.
@@ -49,7 +51,10 @@ impl Plugin for ScenePlugin {
         app.insert_resource(ClearColor(Color::srgb_u8(27, 30, 27)))
             .insert_resource(self.room.clone())
             .add_systems(Startup, setup)
-            .add_systems(Update, (draw_room, update_person_marker));
+            .add_systems(
+                Update,
+                (draw_room, draw_occupied_voxels, update_person_marker),
+            );
     }
 }
 
@@ -92,6 +97,7 @@ fn setup(
     let centre = room.centre();
     let [width, depth] = room.footprint.to_array();
     let size = room.footprint.max_element();
+    let altitude = size * 2.0;
     commands.spawn((
         Camera3d::default(),
         Tonemapping::Linear,
@@ -100,10 +106,10 @@ fn setup(
                 min_width: width + size * 0.42,
                 min_height: depth + size * 0.50,
             },
-            far: size * 4.0,
+            far: altitude + size * 2.0,
             ..OrthographicProjection::default_3d()
         }),
-        Transform::from_translation(centre.with_y(size * 2.0)).looking_at(centre, Vec3::NEG_Z),
+        Transform::from_translation(centre.with_y(altitude)).looking_at(centre, Vec3::NEG_Z),
     ));
 
     let thickness = size * 0.018;
@@ -183,6 +189,76 @@ fn grid_lines(extent: f32, voxel_size: f64) -> impl Iterator<Item = f32> {
         .filter(move |&position| position < extent)
 }
 
+fn occupied_floor_cells(
+    grid: &OccupancyGrid,
+    room_origin: [f64; 3],
+) -> impl Iterator<Item = Rect> + '_ {
+    let [nx, ny, nz] = grid.dimensions.map(|value| value as usize);
+    let layer_size = nx.checked_mul(ny).unwrap_or(0);
+    (0..layer_size.min(grid.cells.len())).filter_map(move |column| {
+        // Grid storage is x-fastest. The same x/y cell repeats in each z layer.
+        if !grid.cells[column..]
+            .iter()
+            .step_by(layer_size)
+            .take(nz)
+            .any(|cell| matches!(cell, OccupancyState::Occupied))
+        {
+            return None;
+        }
+        let [x, y] = [column % nx, column / nx];
+        let bounds = |axis: usize, index: usize| {
+            let step = grid.voxel_size[axis];
+            let extent = grid.extent[axis];
+            let offset = grid.origin[axis] - room_origin[axis];
+            let lower = index as f64 * step;
+            let upper = (lower + step).min(extent);
+            let start = (offset + lower) as f32;
+            let end = (offset + upper) as f32;
+            (step.is_finite()
+                && extent.is_finite()
+                && start.is_finite()
+                && end.is_finite()
+                && start < end)
+                .then_some([start, end])
+        };
+        let [left, right] = bounds(0, x)?;
+        let [near, far] = bounds(1, y)?;
+        Some(Rect::new(left, near, right, far))
+    })
+}
+
+fn draw_occupied_voxels(
+    room: Res<Room>,
+    occupancy: Res<LatestOccupancy>,
+    stats: Res<BridgeStats>,
+    mut outlines: Local<Vec<Rect>>,
+    mut gizmos: Gizmos,
+) {
+    if occupancy.is_changed() || room.is_changed() {
+        outlines.clear();
+        if let Some(frame) = &occupancy.0 {
+            outlines.extend(occupied_floor_cells(&frame.grid, room.origin));
+        }
+    }
+    if !stats.connected {
+        return;
+    }
+    let [red, green, blue] = OCCUPIED_RGB;
+    let color = Color::srgb_u8(red, green, blue);
+    let elevation = room.footprint.max_element() * 0.00030;
+    for cell in outlines.iter() {
+        let [left, near] = cell.min.to_array();
+        let [right, far] = cell.max.to_array();
+        let corners = [
+            Vec3::new(left, elevation, -near),
+            Vec3::new(right, elevation, -near),
+            Vec3::new(right, elevation, -far),
+            Vec3::new(left, elevation, -far),
+        ];
+        gizmos.linestrip(corners.into_iter().chain([corners[0]]), color);
+    }
+}
+
 fn update_person_marker(
     room: Res<Room>,
     occupancy: Res<LatestOccupancy>,
@@ -241,6 +317,30 @@ access_points = [[11.0, 1.0, 6.5]]
         assert_eq!(grid_lines(1.0, 0.5).collect::<Vec<_>>(), [0.5]);
         assert_eq!(grid_lines(100.0, 0.5).next(), Some(1.5));
         assert!(grid_lines(100.0, 0.5).count() <= 80);
+    }
+
+    #[test]
+    fn floor_outlines_merge_stacked_voxels_and_clip_partial_edge_cells() {
+        let mut grid = OccupancyGrid {
+            origin: [11.0, -2.0, 3.0],
+            dimensions: [3, 2, 2],
+            extent: [1.25, 0.75, 0.8],
+            voxel_size: [0.5; 3],
+            cells: vec![OccupancyState::Unknown; 12],
+        };
+        grid.cells[0] = OccupancyState::Occupied;
+        grid.cells[1] = OccupancyState::Empty;
+        grid.cells[6] = OccupancyState::Occupied;
+        grid.cells[11] = OccupancyState::Occupied;
+
+        let outlines: Vec<_> = occupied_floor_cells(&grid, [10.0, -3.0, 2.0]).collect();
+        assert_eq!(
+            outlines,
+            [
+                Rect::new(1.0, 1.0, 1.5, 1.5),
+                Rect::new(2.0, 1.5, 2.25, 1.75)
+            ]
+        );
     }
 
     #[test]
