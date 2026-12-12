@@ -6,8 +6,9 @@ The viewer (`apps/viewer`, package `cc-viewer`) is the Bevy desktop app. It is s
 
 | Module | Plugin | Responsibility | Extended by |
 | --- | --- | --- | --- |
-| `bridge.rs` | `BridgePlugin` | Receives pipeline output and exposes it to Bevy | `cc-pipeline` integration (#5) |
-| `fake_source.rs` | `FakeSourcePlugin` | Sends a synthetic walking scene until `cc-pipeline` exists | Removed once #5 lands |
+| `bridge.rs` | `BridgePlugin` | Receives demo or ground-truth output and exposes it to Bevy | Viewer pipeline integration |
+| `fake_source.rs` | `FakeSourcePlugin` | Supplies the default circular walking demo | Demo mode |
+| `ground_truth.rs` | (none) | Starts the scripted occupancy pipeline and owns its output queue | Room view (#27) |
 | `scene.rs` | `ScenePlugin` | Top-down camera, room outline and position markers | Room view (#27) |
 | `alert_log.rs` | `AlertLogPlugin` | The session's alerts, newest first, capped at 1000, with acknowledgement state | `cc-alerts` integration (#28) |
 | `dashboard_sink.rs` | (none) | `DashboardSink`, the `AlertSink` whose `Ok(())` means the alert panel has drawn the alert's row | Built by the viewer and handed to `cc-pipeline`, which wraps it in `cc_alerts::RetryingSink` (#42) |
@@ -18,10 +19,33 @@ From the repository root, run `cargo run -p cc-viewer` to render the room from
 `config/space.example.toml`. Pass a different file with
 `cargo run -p cc-viewer -- path/to/space.toml`. The viewer draws the configured
 room as a top-down plan with labelled access points and a faint voxel grid.
+Blue outlines mark occupied floor cells, including partial cells along the room
+edges. Occupied voxels stacked at the same x/y location share one outline. Scroll
+or pinch over the map to zoom, drag to pan, and use **Fit** in the Floor plan
+panel to restore the starting view.
 Fine grids show every few voxel boundaries to keep the room readable. The person marker follows
 the first occupancy centroid from the demo feed and hides if the feed
 disconnects. The demo uses the same config as the floor plan and limits
 each queued occupancy grid to 256 KiB of cell data.
+
+To display the simulator's scripted occupancy through the headless pipeline, run
+`cargo run -p cc-viewer -- --ground-truth config/viewer-walk.example.toml`.
+The viewer uses the room config and scene selected by that file. Playback starts
+when the viewer first polls the feed. The example captures at 30 Hz. The viewer
+presents at most one capture per render update and resumes in order after a
+render stall, which can extend the wall-clock runtime. It holds the final pose
+after the scene finishes. Ground-truth scenes use a floor at `z = 0` metres.
+A replay failure is shown in the Floor plan panel, with the reason on hover.
+The 18-second viewer example pauses for one second before walking at a steady
+pace, then stops at the centre of a cell. The original four-second walk is
+available through `config/ground-truth.example.toml`. Copy the viewer config and change its
+`scene` path to play a different route, for example
+`../crates/cc-sim/scenes/two-occupants.toml`.
+Track labels use the scene's scripted occupant IDs. Each trail shows up to one
+second of recent floor positions, capped at 32 points. A stationary track's
+trail disappears as its old positions expire. At the end of replay the viewer
+clears the trails and keeps the final markers and labels. These tracks are
+scripted for the demo. The actual tracker and alert integration are separate work.
 
 ## How data reaches the app
 
@@ -48,7 +72,7 @@ Pipeline timestamps count nanoseconds from the session's first capture, not wall
 
 Until `start_session` is called, latency shows as unknown. The fake source sends each tick at its scheduled time, so its latency does not drift. Latency measured with the fake source is simulator-verified only; the real end-to-end figure comes with `cc-pipeline` (#5).
 
-`cc-pipeline` already stamps each frame with `ingested_at`, the `Instant` its source received the frame, and measures its own latency from it (see `docs/PIPELINE.md`). When `cc-pipeline` feeds the viewer, the viewer measures from `ingested_at` too, so the viewer and the pipeline report one latency figure, not two that disagree. `start_session` stays only for the fake source and is removed with it.
+`cc-pipeline` stamps each frame with `ingested_at`, the `Instant` its source received the frame, and measures its own latency from it (see `docs/PIPELINE.md`). The viewer leaves latency blank for ground-truth playback.
 
 The telemetry shows each latency in green with "(within target)" or in amber with "(over target)", so the result does not depend on colour alone. Red is used only for possible falls.
 
@@ -65,6 +89,9 @@ The project frame (ADR 0002) is z-up; Bevy is y-up. The floor plan subtracts the
 the right and y upwards. Access points and person positions are projected onto
 the plan using their horizontal coordinates.
 
-## Swapping in the real pipeline
+## Selecting the viewer feed
 
-When `cc-pipeline` exists, replace `FakeSourcePlugin` with a plugin that starts the pipeline and gives it a `PipelineSender` from `bridge::channel()`. Nothing else in the viewer needs to change.
+The demo uses `FakeSourcePlugin` and `bridge::channel()`. Ground-truth mode starts
+`cc-pipeline` and drains its bounded output queue directly in the bridge. Both
+feeds update `LatestOccupancy`, so the position marker uses the same rendering
+system in either mode.

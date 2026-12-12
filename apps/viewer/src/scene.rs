@@ -371,6 +371,78 @@ access_points = [[11.0, 1.0, 6.5]]
     }
 
     #[test]
+    fn ground_truth_walk_reaches_the_marker_and_keeps_the_final_pose() {
+        use std::{
+            path::Path,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        use crate::{
+            bridge::{BridgePlugin, LatestTracks, ReplayStatus},
+            ground_truth::GroundTruthFeed,
+        };
+
+        let config = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/ground-truth.example.toml"
+        ));
+        let (space, feed) = GroundTruthFeed::open(config).unwrap();
+        let room = ScenePlugin::new(space).room;
+        let mut app = App::new();
+        app.add_plugins(BridgePlugin)
+            .insert_non_send(feed)
+            .insert_resource(room)
+            .add_systems(Update, update_person_marker);
+        let marker = app
+            .world_mut()
+            .spawn((PersonMarker, Transform::default(), Visibility::Hidden))
+            .id();
+
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(10);
+        loop {
+            app.update();
+            let stats = app.world().resource::<BridgeStats>();
+            if stats.replay == ReplayStatus::Finished {
+                assert_eq!(stats.frames, 120);
+                assert!(!stats.connected);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ground-truth replay did not finish"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        app.update();
+
+        let world = app.world();
+        let frame = world.resource::<LatestOccupancy>().0.as_ref().unwrap();
+        assert_eq!(frame.timestamp, 3_966_666_666);
+        assert!(started.elapsed() >= Duration::from_nanos(frame.timestamp));
+        assert_eq!(frame.centroids.len(), 1);
+        assert_eq!(frame.centroids[0].x, 3.5);
+        let outlines: Vec<_> = occupied_floor_cells(&frame.grid, [0.0; 3]).collect();
+        assert_eq!(outlines, [Rect::new(3.5, 1.5, 4.0, 2.0)]);
+        assert_eq!(world.get::<Visibility>(marker), Some(&Visibility::Visible));
+        let translation = world.get::<Transform>(marker).unwrap().translation;
+        assert_eq!(translation.x, 3.5);
+        assert!((translation.z + 1.966_666_7).abs() < 1e-6);
+        let tracks = &world.resource::<LatestTracks>().0;
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, 1);
+        assert_eq!(tracks[0].timestamp, frame.timestamp);
+        assert_eq!(tracks[0].position.y, frame.centroids[0].y);
+        let trails = world.resource::<TrackTrails>();
+        assert_eq!(
+            trails.paths().count(),
+            0,
+            "finished replay should clear trails"
+        );
+    }
+
+    #[test]
     fn person_marker_follows_centroids_and_hides_for_empty_frames() {
         use crate::{bridge::PipelineOutput, fake_source::frame_outputs};
         use cc_mapping::VoxelGrid;
