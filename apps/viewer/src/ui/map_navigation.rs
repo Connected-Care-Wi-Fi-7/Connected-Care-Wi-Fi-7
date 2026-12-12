@@ -33,7 +33,7 @@ impl MapNavigation {
         ui.weak("Scroll to zoom · Drag to pan");
     }
 
-    fn capture(&mut self, ctx: &egui::Context) {
+    fn capture(&mut self, ctx: &egui::Context, cursor: &mut Option<egui::Pos2>) {
         let rect = ctx.viewport_rect();
         if !rect.is_positive() {
             return;
@@ -48,18 +48,13 @@ impl MapNavigation {
         let map = ui
             .interact(rect, ui.id().with("pan"), egui::Sense::drag())
             .on_hover_and_drag_cursor(egui::CursorIcon::Grab);
-        let mut pan = map.drag_delta();
-        if let Some(pointer) = map.hover_pos() {
-            let (scroll, pinch) = ctx.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
-            pan.x += scroll.x;
-            let factor = pinch * (scroll.y / 180.0).clamp(-1.0, 1.0).exp();
-            if factor != 1.0 && factor.is_finite() && factor > 0.0 {
-                let anchor = (pointer - rect.center()) / rect.size();
-                self.zoom = Some((factor, Vec2::new(anchor.x, anchor.y)));
-            }
-        }
-        let pan = pan / rect.size();
+        let (pan, zoom) = pointer_gestures(ctx, &map, cursor);
+        let pan = (map.drag_delta() + pan) / rect.size();
         self.pan = Vec2::new(pan.x, pan.y);
+        if let Some((factor, point)) = zoom {
+            let anchor = (point - rect.center()) / rect.size();
+            self.zoom = Some((factor, Vec2::new(anchor.x, anchor.y)));
+        }
     }
 
     fn camera_view(&self, footprint: Vec2, centre: Vec2, span: Vec2, scale: f32) -> (Vec2, f32) {
@@ -79,9 +74,76 @@ impl MapNavigation {
     }
 }
 
+// Egui's smoothed wheel delta can outlive the event and follow the pointer onto
+// the map. Use fresh events and their pointer positions instead.
+fn pointer_gestures(
+    ctx: &egui::Context,
+    map: &egui::Response,
+    cursor: &mut Option<egui::Pos2>,
+) -> (egui::Vec2, Option<(f32, egui::Pos2)>) {
+    let events = ctx.input(|input| input.events.clone());
+    let options = ctx.options(|options| options.input_options);
+    let mut pan = egui::Vec2::ZERO;
+    let mut zoom = None;
+    for event in events {
+        match event {
+            egui::Event::PointerMoved(pos) | egui::Event::PointerButton { pos, .. } => {
+                *cursor = Some(pos);
+                continue;
+            }
+            egui::Event::PointerGone | egui::Event::WindowFocused(false) => {
+                *cursor = None;
+                continue;
+            }
+            _ => {}
+        }
+        let Some(point) = cursor.filter(|point| {
+            map.rect.contains(*point) && ctx.layer_id_at(*point) == Some(map.layer_id)
+        }) else {
+            continue;
+        };
+        let factor = match event {
+            egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } => {
+                let delta = match unit {
+                    egui::MouseWheelUnit::Point => delta,
+                    egui::MouseWheelUnit::Line => delta * options.line_scroll_speed,
+                    egui::MouseWheelUnit::Page => delta * map.rect.size(),
+                };
+                if modifiers.matches_any(options.zoom_modifier) {
+                    ((delta.x + delta.y) * options.scroll_zoom_speed)
+                        .clamp(-1.0, 1.0)
+                        .exp()
+                } else if modifiers.matches_any(options.horizontal_scroll_modifier) {
+                    pan.x += delta.x + delta.y;
+                    continue;
+                } else {
+                    pan.x += delta.x;
+                    (delta.y / 180.0).clamp(-1.0, 1.0).exp()
+                }
+            }
+            egui::Event::Zoom(factor) => factor,
+            _ => continue,
+        };
+        if factor != 1.0 && factor.is_finite() && factor > 0.0 {
+            let previous = zoom.map_or(1.0, |(previous, _)| previous);
+            zoom = Some((previous * factor, point));
+        }
+    }
+    (pan, zoom)
+}
+
 /// Reads the map gesture after the panels have registered their controls.
-pub(super) fn capture(mut contexts: EguiContexts, mut navigation: ResMut<MapNavigation>) -> Result {
-    navigation.capture(contexts.ctx_mut()?);
+pub(super) fn capture(
+    mut contexts: EguiContexts,
+    mut navigation: ResMut<MapNavigation>,
+    mut cursor: Local<Option<egui::Pos2>>,
+) -> Result {
+    navigation.capture(contexts.ctx_mut()?, &mut cursor);
     Ok(())
 }
 
@@ -115,7 +177,8 @@ mod tests {
     fn scrolling_over_a_panel_leaves_the_map_alone() {
         let context = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let run_frame = |events| {
+        let mut cursor = None;
+        let mut run_frame = |events| {
             let input = egui::RawInput {
                 screen_rect: Some(screen),
                 events,
@@ -125,26 +188,25 @@ mod tests {
             let mut output = context.run_ui(input, |ui| {
                 let panel = egui::Window::new("Floor plan").fixed_pos(egui::pos2(16.0, 16.0));
                 panel.show(ui.ctx(), |ui| navigation.buttons(ui));
-                navigation.capture(ui.ctx());
+                navigation.capture(ui.ctx(), &mut cursor);
             });
             output.textures_delta.clear();
             navigation.zoom
         };
-        let scroll_at = |position| {
-            run_frame(vec![
-                egui::Event::PointerMoved(position),
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, 100.0),
-                    phase: egui::TouchPhase::Move,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ])
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 2.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
         };
+        let over_panel = egui::Event::PointerMoved(egui::pos2(30.0, 40.0));
+        let over_map = egui::Event::PointerMoved(screen.center());
         run_frame(vec![]);
         run_frame(vec![]);
-        assert_eq!(scroll_at(egui::pos2(30.0, 40.0)), None);
-        let (factor, anchor) = scroll_at(screen.center()).unwrap();
+        assert_eq!(run_frame(vec![over_panel.clone(), wheel.clone()]), None);
+        assert_eq!(run_frame(vec![over_map.clone()]), None);
+        assert_eq!(run_frame(vec![over_panel, wheel.clone(), over_map]), None);
+        let (factor, anchor) = run_frame(vec![wheel]).unwrap();
         assert!(factor > 1.0);
         assert_eq!(anchor, Vec2::ZERO);
     }
