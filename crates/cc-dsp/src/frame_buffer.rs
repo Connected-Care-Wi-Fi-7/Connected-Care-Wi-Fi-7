@@ -58,52 +58,43 @@ impl FrameBuffer {
 mod tests {
     use super::*;
 
-    fn frame(captured_at_ns: u64) -> SignalFrame {
-        SignalFrame {
-            captured_at_ns,
-            amplitudes: vec![Some(1.0)],
-            phases: vec![Some(0.0)],
-        }
-    }
-
     #[test]
     fn evicts_the_oldest_frame() {
         let mut buffer = FrameBuffer::new(2);
-        for timestamp in 0..3 {
-            buffer.push_copy(&frame(timestamp));
+        for seed in 0..3 {
+            buffer.push(SignalFrame::synthetic(seed));
         }
-
         let timestamps: Vec<_> = buffer
-            .read_frames()
+            .frames()
             .iter()
-            .map(|frame| frame.captured_at_ns)
+            .map(SignalFrame::captured_at_ns)
             .collect();
         assert_eq!(timestamps, [1, 2]);
-        assert_eq!(buffer.read_back().unwrap().captured_at_ns, 2);
+        assert_eq!(buffer.back().unwrap().captured_at_ns(), 2);
     }
 
     #[test]
-    fn saves_a_copy_of_the_frame() {
+    fn stored_snapshot_is_independent_of_the_original() {
         let mut buffer = FrameBuffer::new(1);
-        let mut input = frame(0);
-        buffer.push_copy(&input);
-        input.captured_at_ns = 100;
-        input.amplitudes[0] = None;
-        input.phases[0] = Some(2.0);
-        let copy = buffer.read_back().unwrap();
-        assert_eq!(copy.captured_at_ns, 0);
-        assert_eq!(copy.amplitudes, [Some(1.0)]);
-        assert_eq!(copy.phases, [Some(0.0)]);
+        let mut input = SignalFrame::synthetic(0);
+        let amplitude = input.amplitudes()[0];
+        let phase = input.phases()[0];
+        buffer.push(input.clone());
+        input.amplitudes_mut()[0] = Some(-1.0);
+        input.phases_mut()[0] = Some(10.0);
+        let snapshot = buffer.back().unwrap();
+        assert_eq!(snapshot.captured_at_ns(), 0);
+        assert_eq!(snapshot.amplitudes()[0], amplitude);
+        assert_eq!(snapshot.phases()[0], phase);
     }
 
     #[test]
     fn zero_capacity_discards_copied_and_owned_frames() {
         let mut buffer = FrameBuffer::new(0);
-
-        buffer.push_copy(&frame(0));
-        buffer.push_snapshot(frame(1));
-
-        assert!(buffer.read_frames().is_empty());
-        assert!(buffer.read_back().is_none());
+        let frame = SignalFrame::synthetic(1);
+        buffer.push(frame.clone());
+        buffer.push(frame);
+        assert!(buffer.frames().is_empty());
+        assert!(buffer.back().is_none());
     }
 }
