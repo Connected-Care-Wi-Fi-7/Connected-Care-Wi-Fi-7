@@ -3,47 +3,55 @@ use std::collections::VecDeque;
 use crate::SignalFrame;
 
 /// A bounded queue of frame snapshots, ordered from oldest to newest.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FrameBuffer {
+    /// The number of frames stored in the buffer.
     length: usize,
+    /// A double ended queue of frames. Newest frames pushed to the back.
     frames: VecDeque<SignalFrame>,
 }
 
+/// A rejected buffer layout or snapshot.
+#[derive(Debug, thiserror::Error)]
+pub enum FrameBufferError {
+    /// The snapshot does not match the buffer layout.
+    #[error("snapshot must contain {0} amplitudes and phases")]
+    LengthMismatch(usize),
+}
+
 impl FrameBuffer {
-    /// Creates an empty buffer. A length of zero disables storage.
+    /// Creates an empty buffer for the supplied layout. Zero length disables storage.
     pub fn new(length: usize) -> Self {
         Self {
             length,
-            ..Default::default()
+            frames: VecDeque::new(),
         }
     }
 
+    /// Maximum number of retained snapshots.
+    pub fn length(&self) -> usize {
+        self.length
+    }
+
     /// Returns the stored snapshots in capture order.
-    pub fn read_frames(&self) -> &VecDeque<SignalFrame> {
+    pub fn frames(&self) -> &VecDeque<SignalFrame> {
         &self.frames
     }
 
     /// Returns the newest snapshot, if one is stored.
-    pub fn read_back(&self) -> Option<&SignalFrame> {
+    pub fn back(&self) -> Option<&SignalFrame> {
         self.frames.back()
     }
 
-    /// Saves a copy of the frame, evicting the oldest snapshot if full.
-    pub fn push_copy(&mut self, frame: &SignalFrame) {
-        if self.length != 0 {
-            self.push_snapshot(frame.clone());
-        }
-    }
-
-    /// Saves an owned snapshot, evicting the oldest snapshot if full.
-    pub(crate) fn push_snapshot(&mut self, frame: SignalFrame) {
+    fn push(&mut self, frame: SignalFrame) -> Result<(), FrameBufferError> {
         if self.length == 0 {
-            return;
+            return Ok(());
         }
         if self.frames.len() == self.length {
             self.frames.pop_front();
         }
         self.frames.push_back(frame);
+        Ok(())
     }
 }
 

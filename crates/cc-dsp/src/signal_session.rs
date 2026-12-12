@@ -64,13 +64,13 @@ impl SignalSession {
             hampel_config,
             wavelet_config,
             background,
-            inputs: FrameBuffer::new(layout, history_length)?,
-            unwrapped_subcarriers: FrameBuffer::new(layout, history_length)?,
-            unwrapped_frames: FrameBuffer::new(layout, history_length)?,
-            phase_residuals: FrameBuffer::new(layout, history_length)?,
-            hampel_filtered: FrameBuffer::new(layout, history_length)?,
-            wavelet_denoised: FrameBuffer::new(layout, history_length)?,
-            background_removed: FrameBuffer::new(layout, history_length)?,
+            inputs: FrameBuffer::new(history_length),
+            unwrapped_subcarriers: FrameBuffer::new(history_length),
+            unwrapped_frames: FrameBuffer::new(history_length),
+            phase_residuals: FrameBuffer::new(history_length),
+            hampel_filtered: FrameBuffer::new(history_length),
+            wavelet_denoised: FrameBuffer::new(history_length),
+            background_removed: FrameBuffer::new(history_length),
         })
     }
 
@@ -129,7 +129,8 @@ impl SignalSession {
         &self.background_removed
     }
 
-    /// Validates the input and six stage outputs before evicting any snapshots.
+    /// Validates the capture times match, then adds a copy of each frame to the 
+    /// associated buffer.
     pub fn commit_capture(
         &mut self,
         frames: [SignalFrame; 7],
@@ -140,7 +141,7 @@ impl SignalSession {
                 return Err(SignalSessionError::TimestampMismatch);
             }
         }
-        let histories = [
+        let buffers = [
             &mut self.inputs,
             &mut self.unwrapped_subcarriers,
             &mut self.unwrapped_frames,
@@ -149,6 +150,10 @@ impl SignalSession {
             &mut self.wavelet_denoised,
             &mut self.background_removed,
         ];
+        for (buffer, frame) in buffers.iter().zip(frames) {
+            buffer.push
+        }
+
         FrameBuffer::push_batch(histories, frames)?;
         Ok(())
     }
