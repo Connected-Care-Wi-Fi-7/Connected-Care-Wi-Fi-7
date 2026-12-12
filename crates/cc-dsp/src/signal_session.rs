@@ -1,54 +1,156 @@
 use cc_core::CsiLayout;
 
-use crate::{Background, FrameBuffer, HampelConfig, WaveletConfig};
+use crate::{
+    Background, FrameBuffer, HampelConfig, SignalFrame, WaveletConfig,
+    background_remover::BackgroundError, frame_buffer::FrameBufferError,
+};
 
 /// Fixed CSI layout, processing settings, and frame history for one DSP session.
 #[derive(Debug)]
 pub struct SignalSession {
     layout: CsiLayout,
     /// Settings for the Hampel filter.
-    pub hampel_config: HampelConfig,
+    hampel_config: HampelConfig,
     /// Settings for the wavelet denoiser.
-    pub wavelet_config: WaveletConfig,
+    wavelet_config: WaveletConfig,
     /// Background estimate for background remover.
-    pub background: Background,
+    background: Background,
     /// Frames before processing.
-    pub inputs: FrameBuffer,
+    inputs: FrameBuffer,
     /// Frames after phase unwrapping across subcarriers.
-    pub unwrapped_subcarriers: FrameBuffer,
+    unwrapped_subcarriers: FrameBuffer,
     /// Frames after phase unwrapping across captures.
-    pub unwrapped_frames: FrameBuffer,
+    unwrapped_frames: FrameBuffer,
     /// Frames after linear phase offset removal.
-    pub phase_residuals: FrameBuffer,
+    phase_residuals: FrameBuffer,
     /// Snapshots for the Hampel filter stage.
-    pub hampel_filtered: FrameBuffer,
+    hampel_filtered: FrameBuffer,
     /// Snapshots for the wavelet denoising stage.
-    pub wavelet_denoised: FrameBuffer,
+    wavelet_denoised: FrameBuffer,
     /// Snapshots for the background amplitude removal stage.
-    pub background_removed: FrameBuffer,
+    background_removed: FrameBuffer,
+}
+
+/// A rejected session setting or capture.
+#[derive(Debug, thiserror::Error)]
+pub enum SignalSessionError {
+    /// The history layout or a snapshot is invalid.
+    #[error(transparent)]
+    Buffer(#[from] FrameBufferError),
+    /// The background adaptation rate is invalid.
+    #[error(transparent)]
+    Background(#[from] BackgroundError),
+    /// The background contains an invalid rate or estimate, or has the wrong size.
+    #[error("invalid background for the session layout")]
+    InvalidBackground,
+    /// The snapshots belong to different captures.
+    #[error("stage snapshots must share a capture timestamp")]
+    TimestampMismatch,
 }
 
 impl SignalSession {
     /// Copies the layout and creates empty stage histories with the given capacity.
-    pub fn new(layout: &CsiLayout, length: usize) -> Self {
-        Self {
+    /// `history_length` is the length of the rolling window of past frames being stored.
+    pub fn new(
+        layout: &CsiLayout, 
+        history_length: usize,
+        hampel_config: HampelConfig,
+        wavelet_config: WaveletConfig,
+        background: Background
+    ) -> Result<Self, SignalSessionError> {
+
+        Ok(Self {
             layout: layout.clone(),
-            hampel_config: HampelConfig::default(),
-            wavelet_config: WaveletConfig::TWO_LEVEL,
-            background: Background::new(layout),
-            inputs: FrameBuffer::new(length),
-            unwrapped_subcarriers: FrameBuffer::new(length),
-            unwrapped_frames: FrameBuffer::new(length),
-            phase_residuals: FrameBuffer::new(length),
-            hampel_filtered: FrameBuffer::new(length),
-            wavelet_denoised: FrameBuffer::new(length),
-            background_removed: FrameBuffer::new(length),
-        }
+            hampel_config,
+            wavelet_config,
+            background,
+            inputs: FrameBuffer::new(layout, history_length)?,
+            unwrapped_subcarriers: FrameBuffer::new(layout, history_length)?,
+            unwrapped_frames: FrameBuffer::new(layout, history_length)?,
+            phase_residuals: FrameBuffer::new(layout, history_length)?,
+            hampel_filtered: FrameBuffer::new(layout, history_length)?,
+            wavelet_denoised: FrameBuffer::new(layout, history_length)?,
+            background_removed: FrameBuffer::new(layout, history_length)?,
+        })
     }
 
     /// Borrows the fixed CSI layout for this session.
     pub fn layout(&self) -> &CsiLayout {
         &self.layout
+    }
+
+    /// Returns the current Hampel settings.
+    pub fn hampel_config(&self) -> &HampelConfig {
+        &self.hampel_config
+    }
+
+    /// Returns the current wavelet settings.
+    pub fn wavelet_config(&self) -> &WaveletConfig {
+        &self.wavelet_config
+    }
+
+    /// Borrows the current background estimates and adaptation rate.
+    pub fn background(&self) -> &Background {
+        &self.background
+    }
+
+    /// Returns the history before processing.
+    pub fn inputs(&self) -> &FrameBuffer {
+        &self.inputs
+    }
+
+    /// Returns the history after subcarrier unwrapping.
+    pub fn unwrapped_subcarriers(&self) -> &FrameBuffer {
+        &self.unwrapped_subcarriers
+    }
+
+    /// Returns the history after temporal unwrapping.
+    pub fn unwrapped_frames(&self) -> &FrameBuffer {
+        &self.unwrapped_frames
+    }
+
+    /// Returns the history after linear phase removal.
+    pub fn phase_residuals(&self) -> &FrameBuffer {
+        &self.phase_residuals
+    }
+
+    /// Returns the history after Hampel filtering.
+    pub fn hampel_filtered(&self) -> &FrameBuffer {
+        &self.hampel_filtered
+    }
+
+    /// Returns the history after wavelet denoising.
+    pub fn wavelet_denoised(&self) -> &FrameBuffer {
+        &self.wavelet_denoised
+    }
+
+    /// Returns the history after background subtraction.
+    pub fn background_removed(&self) -> &FrameBuffer {
+        &self.background_removed
+    }
+
+    /// Validates the input and six stage outputs before evicting any snapshots.
+    pub fn commit_capture(
+        &mut self,
+        frames: [SignalFrame; 7],
+    ) -> Result<(), SignalSessionError> {
+
+        for frame in &frames {
+            if frame.captured_at_ns() != frames[0].captured_at_ns() {
+                return Err(SignalSessionError::TimestampMismatch);
+            }
+        }
+        let histories = [
+            &mut self.inputs,
+            &mut self.unwrapped_subcarriers,
+            &mut self.unwrapped_frames,
+            &mut self.phase_residuals,
+            &mut self.hampel_filtered,
+            &mut self.wavelet_denoised,
+            &mut self.background_removed,
+        ];
+        FrameBuffer::push_batch(histories, frames)?;
+        Ok(())
     }
 }
 
