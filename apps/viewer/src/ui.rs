@@ -3,6 +3,8 @@
 //! A telemetry panel and the alert feed (#30). The zone editor (#29) adds its
 //! own panel here.
 
+mod map_navigation;
+
 use std::time::Duration;
 
 use bevy::{
@@ -37,9 +39,14 @@ pub struct UiPlugin;
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(EguiPlugin::default())
+            .init_resource::<map_navigation::MapNavigation>()
+            .add_systems(Update, map_navigation::apply)
             .add_systems(
                 EguiPrimaryContextPass,
-                ((alert_panel, status_panel).chain(), map_labels),
+                (
+                    (alert_panel, status_panel, map_navigation::capture).chain(),
+                    map_labels,
+                ),
             )
             .configure_sets(
                 PostUpdate,
@@ -93,11 +100,11 @@ fn per_second(rate: Option<f64>) -> String {
 fn status_panel(
     mut contexts: EguiContexts,
     stats: Res<BridgeStats>,
-    occupancy: Res<LatestOccupancy>,
-    tracks: Res<LatestTracks>,
+    (occupancy, tracks): (Res<LatestOccupancy>, Res<LatestTracks>),
     input_rate: Res<InputRate>,
     alerts: Res<AlertLog>,
     diagnostics: Res<DiagnosticsStore>,
+    mut navigation: ResMut<map_navigation::MapNavigation>,
 ) -> Result {
     let session_time = occupancy
         .0
@@ -110,6 +117,7 @@ fn status_panel(
     egui::Window::new("Floor plan")
         .default_pos(egui::pos2(16.0, 16.0))
         .show(contexts.ctx_mut()?, |ui| {
+            navigation.buttons(ui);
             let [r, g, b] = AP_RGB;
             ui.colored_label(egui::Color32::from_rgb(r, g, b), "◆ Access point");
             let [r, g, b] = PERSON_RGB;
