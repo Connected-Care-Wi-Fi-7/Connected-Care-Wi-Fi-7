@@ -1,6 +1,6 @@
 //! Pipeline bridge: moves `cc-core` output from pipeline threads into Bevy.
 //!
-//! A producer (today the fake source, later `cc-pipeline`) sends
+//! The viewer's fake producer sends
 //! [`PipelineOutput`] values through two lanes:
 //!
 //! - **State** (occupancy and tracks) uses a bounded channel. Only the newest
@@ -12,6 +12,8 @@
 //! blocking and exposes it as resources (latest state) and messages (every
 //! alert). Other plugins read only those, so they never deal with threads or
 //! channels.
+//! The ground-truth mode drains the bounded `cc-pipeline` output queue directly
+//! and updates the same occupancy resource.
 //!
 //! Timestamps count nanoseconds from the session's first capture. The producer
 //! calls [`PipelineSender::start_session`] with the wall-clock instant of that
@@ -20,10 +22,8 @@
 //!
 //! `start_session` is for producers without their own latency clock, today the
 //! fake source. `cc-pipeline` already stamps each frame with `ingested_at`, the
-//! `Instant` its source received the frame, and measures latency from it. When
-//! the viewer is fed from `cc-pipeline` (#5), the viewer must measure from
-//! `ingested_at` too, so there is one latency figure and not two that
-//! disagree; `start_session` goes with the fake source.
+//! `Instant` its source received the frame, and measures latency from it.
+//! Ground-truth mode leaves viewer latency unset for the scripted demo.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
@@ -156,6 +156,20 @@ pub struct AlertReceived {
     pub latency: Option<Duration>,
 }
 
+/// The scripted feed's lifecycle, independent of the default demo.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ReplayStatus {
+    /// The viewer is using its default demo feed.
+    #[default]
+    Inactive,
+    /// The script is playing.
+    Playing,
+    /// The script ended and the last frame is available.
+    Finished,
+    /// The pipeline stopped with an error.
+    Failed(String),
+}
+
 /// Counters describing the health of the bridge.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct BridgeStats {
@@ -167,8 +181,17 @@ pub struct BridgeStats {
     pub dropped: u64,
     /// Whether a producer is still attached.
     pub connected: bool,
+    /// State of the scripted feed.
+    pub replay: ReplayStatus,
     /// End-to-end latency of the most recent state update, or `None` if unknown.
     pub state_latency: Option<Duration>,
+}
+
+impl BridgeStats {
+    /// Whether the map should display the latest data, if any.
+    pub fn shows_occupancy(&self) -> bool {
+        self.connected || self.replay == ReplayStatus::Finished
+    }
 }
 
 /// Time from `timestamp_ns` (session time) to `now`, given when the session
@@ -284,6 +307,7 @@ fn drain_ground_truth(
         return;
     }
     stats.connected = true;
+    stats.replay = ReplayStatus::Playing;
     let now = Instant::now();
     for _ in 0..MAX_OUTPUTS_PER_FRAME {
         match feed.try_recv(now) {
@@ -301,8 +325,14 @@ fn drain_ground_truth(
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Disconnected) => {
                 stats.connected = false;
-                if let Some(Err(error)) = feed.finish() {
-                    error!("ground-truth pipeline stopped: {error}");
+                if let Some(result) = feed.finish() {
+                    stats.replay = match result {
+                        Ok(_) => ReplayStatus::Finished,
+                        Err(error) => {
+                            error!("ground-truth pipeline stopped: {error}");
+                            ReplayStatus::Failed(error.to_string())
+                        }
+                    };
                 }
                 break;
             }

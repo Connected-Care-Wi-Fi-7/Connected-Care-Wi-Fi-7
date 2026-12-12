@@ -19,7 +19,7 @@ use cc_core::AlertKind;
 
 use crate::{
     alert_log::{AlertEntry, AlertLog},
-    bridge::{BridgeStats, LatestOccupancy, LatestTracks},
+    bridge::{BridgeStats, LatestOccupancy, LatestTracks, ReplayStatus},
     dashboard_sink::AlertConfirmations,
     scene::{AP_RGB, OCCUPIED_RGB, PERSON_RGB, Room},
     telemetry::{InputRate, LATENCY_TARGET, within_target},
@@ -125,11 +125,25 @@ fn status_panel(
             let [r, g, b] = OCCUPIED_RGB;
             ui.colored_label(egui::Color32::from_rgb(r, g, b), "□ Occupied voxel");
             ui.separator();
-            ui.label(if stats.connected {
-                "Demo feed connected"
-            } else {
-                "Demo feed disconnected"
-            });
+            match &stats.replay {
+                ReplayStatus::Inactive => {
+                    ui.label(if stats.connected {
+                        "Demo feed connected"
+                    } else {
+                        "Demo feed disconnected"
+                    });
+                }
+                ReplayStatus::Playing => {
+                    ui.label("Ground-truth replay playing");
+                }
+                ReplayStatus::Finished => {
+                    ui.label("Ground-truth replay complete");
+                }
+                ReplayStatus::Failed(reason) => {
+                    ui.colored_label(WARNING_COLOUR, "Ground-truth replay failed")
+                        .on_hover_text(reason);
+                }
+            }
             ui.label(format!("Session time: {session_time}"));
             ui.label(format!("Tracks: {}", tracks.0.len()));
             ui.separator();
@@ -179,7 +193,6 @@ fn map_labels(
             );
         }
     }
-
     if let Some(corner) = project(Vec3::ZERO) {
         let [width, depth] = room.footprint().to_array();
         painter.text(

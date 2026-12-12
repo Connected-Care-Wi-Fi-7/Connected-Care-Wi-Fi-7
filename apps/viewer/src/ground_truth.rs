@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use cc_core::PluginConfig;
 use cc_mapping::SpaceConfig;
 use cc_pipeline::{
@@ -70,6 +70,12 @@ impl GroundTruthFeed {
         rate_hz: u64,
         seed: u64,
     ) -> Result<Self> {
+        let origin_z = space.origin[2];
+        let ceiling = origin_z + space.height;
+        ensure!(
+            origin_z <= 0.0 && ceiling > 0.0,
+            "ground-truth replay uses a floor at z = 0 m, outside the configured vertical range [{origin_z}, {ceiling}) m"
+        );
         let clock = ViewerReplayClock::default();
         let source = SimulatedSource::new(scene, rate_hz, seed)?
             .with_pacing(Pacing::RealTime)
@@ -106,5 +112,76 @@ impl GroundTruthFeed {
 impl Drop for GroundTruthFeed {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use bevy::prelude::App;
+
+    use super::*;
+    use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy, ReplayStatus};
+
+    fn space_and_plugins() -> (SpaceConfig, PluginConfig) {
+        let space =
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+        let (plugins, _) =
+            parse_pipeline_config(include_str!("../../../config/viewer-walk.example.toml"))
+                .unwrap();
+        (space, plugins)
+    }
+
+    #[test]
+    fn replay_rejects_a_space_that_excludes_the_ground_truth_floor() {
+        let (mut space, plugins) = space_and_plugins();
+        space.origin[2] = 1.0;
+        space.validate().unwrap();
+        let scene = Scene::from_toml("duration_ms = 1\noccupants = []").unwrap();
+        let result = GroundTruthFeed::start(&plugins, scene, &space, 30, 0);
+        assert!(matches!(result, Err(error) if error.to_string().contains("floor at z = 0 m")));
+    }
+
+    #[test]
+    fn invalid_pose_remains_a_replay_failure_in_the_bridge() {
+        let (space, plugins) = space_and_plugins();
+        let scene = Scene::from_toml(
+            r#"
+            duration_ms = 100
+            [[occupants]]
+            id = 9
+            keyframes = [
+                { time_ms = 0, x_m = 7.0, y_m = 1.0, height_m = 1.75 },
+                { time_ms = 100, x_m = 7.0, y_m = 1.0, height_m = 1.75 },
+            ]
+        "#,
+        )
+        .unwrap();
+        let feed = GroundTruthFeed::start(&plugins, scene, &space, 30, 0).unwrap();
+        let mut app = App::new();
+        app.add_plugins(BridgePlugin).insert_non_send(feed);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            app.update();
+            if matches!(
+                &app.world().resource::<BridgeStats>().replay,
+                ReplayStatus::Failed(_)
+            ) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "invalid replay did not report a failure"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        app.update();
+        let stats = app.world().resource::<BridgeStats>();
+        assert!(!stats.connected);
+        assert!(
+            matches!(&stats.replay, ReplayStatus::Failed(reason) if reason.contains("occupant 9"))
+        );
+        assert!(app.world().resource::<LatestOccupancy>().0.is_none());
     }
 }

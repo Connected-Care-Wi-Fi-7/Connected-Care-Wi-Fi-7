@@ -240,7 +240,7 @@ fn draw_occupied_voxels(
             outlines.extend(occupied_floor_cells(&frame.grid, room.origin));
         }
     }
-    if !stats.connected {
+    if !stats.shows_occupancy() {
         return;
     }
     let [red, green, blue] = OCCUPIED_RGB;
@@ -266,7 +266,7 @@ fn update_person_marker(
     marker: Single<(&mut Transform, &mut Visibility), With<PersonMarker>>,
 ) {
     let (mut transform, mut visibility) = marker.into_inner();
-    if !stats.connected {
+    if !stats.shows_occupancy() {
         *visibility = Visibility::Hidden;
         return;
     }
