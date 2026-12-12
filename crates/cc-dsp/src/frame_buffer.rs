@@ -43,15 +43,14 @@ impl FrameBuffer {
         self.frames.back()
     }
 
-    fn push(&mut self, frame: SignalFrame) -> Result<(), FrameBufferError> {
+    pub(crate) fn push(&mut self, frame: SignalFrame) {
         if self.length == 0 {
-            return Ok(());
+            return;
         }
         if self.frames.len() == self.length {
             self.frames.pop_front();
         }
         self.frames.push_back(frame);
-        Ok(())
     }
 }
 

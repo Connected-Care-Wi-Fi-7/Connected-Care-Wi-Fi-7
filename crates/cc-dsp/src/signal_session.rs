@@ -43,6 +43,9 @@ pub enum SignalSessionError {
     /// The background contains an invalid rate or estimate, or has the wrong size.
     #[error("invalid background for the session layout")]
     InvalidBackground,
+    /// A snapshot does not fit the session layout.
+    #[error(transparent)]
+    Frame(#[from] crate::signal_frame::SignalFrameError),
     /// The snapshots belong to different captures.
     #[error("stage snapshots must share a capture timestamp")]
     TimestampMismatch,
@@ -129,14 +132,14 @@ impl SignalSession {
         &self.background_removed
     }
 
-    /// Validates the capture times match, then adds a copy of each frame to the 
-    /// associated buffer.
+    /// Checks all snapshot shapes and timestamps before advancing the buffers.
     pub fn commit_capture(
         &mut self,
         frames: [SignalFrame; 7],
     ) -> Result<(), SignalSessionError> {
 
         for frame in &frames {
+            frame.validate_for(&self.layout)?;
             if frame.captured_at_ns() != frames[0].captured_at_ns() {
                 return Err(SignalSessionError::TimestampMismatch);
             }
@@ -150,11 +153,9 @@ impl SignalSession {
             &mut self.wavelet_denoised,
             &mut self.background_removed,
         ];
-        for (buffer, frame) in buffers.iter().zip(frames) {
-            buffer.push
+        for (buffer, frame) in buffers.into_iter().zip(frames) {
+            buffer.push(frame);
         }
-
-        FrameBuffer::push_batch(histories, frames)?;
         Ok(())
     }
 }

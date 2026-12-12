@@ -14,7 +14,6 @@ pub fn unwrap_over_subcarriers(
     frame: &mut SignalFrame,
     session: &SignalSession,
 ) -> Result<(), SignalFrameError> {
-
     let layout = session.layout();
     frame.validate_for(layout)?;
     let tone_count = layout.subcarrier_indices.len();
@@ -44,15 +43,14 @@ pub fn unwrap_over_subcarriers(
 
 /// Aligns phases with the preceding frame, independently for each TX/RX link.
 ///
-/// The current frame and the latest subcarrier snapshot are compared at the
-/// first shared finite tone. Its true change must be less than π radians.
-/// The latest temporal snapshot supplies the turns accumulated so far.
+/// Compare each shared finite tone with the previous capture. Its true change
+/// must be less than π radians. A gap can hide a whole turn, so the correction
+/// can change across a link. Newly visible tones borrow the neighbouring shift.
 /// Links with no shared tone keep their current phases.
 pub fn unwrap_over_frames(
-    frame: &mut SignalFrame, 
-    session: &SignalSession
+    frame: &mut SignalFrame,
+    session: &SignalSession,
 ) -> Result<(), SignalFrameError> {
-
     let layout = session.layout();
     frame.validate_for(layout)?;
     let tone_count = layout.subcarrier_indices.len();
@@ -73,41 +71,31 @@ pub fn unwrap_over_frames(
     for (current_link, (previous_link, aligned_link)) in
         current_links.zip(previous_links.zip(aligned_links))
     {
-        let mut turns = 0.0;
+        let mut shift = None;
         for tone in 0..tone_count {
-            let (Some(current), Some(previous), Some(aligned)) =
+            if let (Some(current), Some(previous), Some(aligned)) =
                 (current_link[tone], previous_link[tone], aligned_link[tone])
-            else {
-                continue;
-            };
-
-            let jump = previous - current;
-            let accumulated_offset = aligned - previous;
-            if !jump.is_finite() || !accumulated_offset.is_finite() {
-                continue;
+            {
+                let jump = previous - current;
+                let accumulated = aligned - previous;
+                if jump.is_finite() && accumulated.is_finite() {
+                    let turns = (jump / TAU).round_ties_even() + (accumulated / TAU).round();
+                    let correction = turns * TAU;
+                    if shift.is_none() {
+                        for phase in current_link[..tone].iter_mut().flatten() {
+                            *phase += correction;
+                        }
+                    }
+                    shift = Some(correction);
+                }
             }
-
-            // Round the new jump separately so an exact half turn adds no correction.
-            let new_turns = (jump / TAU).round_ties_even();
-            let previous_turns = (accumulated_offset / TAU).round();
-            turns = previous_turns + new_turns;
-            break;
-        }
-
-        if turns == 0.0 {
-            continue;
-        }
-
-        let shift = turns * TAU;
-        for phase in current_link.iter_mut().flatten() {
-            if phase.is_finite() {
-                *phase += shift;
+            if let (Some(phase), Some(correction)) = (&mut current_link[tone], shift) {
+                *phase += correction;
             }
         }
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 pub(crate) mod subcarrier_tests {
@@ -133,8 +121,14 @@ pub(crate) mod subcarrier_tests {
     // Later stages reuse this step and its assertions before advancing.
     pub(crate) fn unwrap_and_check(seed: u64, session: &SignalSession) -> SignalFrame {
         let mut frame = SignalFrame::synthetic(seed);
+        unwrap_subcarriers_and_check(&mut frame, session);
+        unwrap_frames_and_check(&mut frame, session);
+        frame
+    }
+
+    fn unwrap_subcarriers_and_check(frame: &mut SignalFrame, session: &SignalSession) {
         let input = frame.clone();
-        unwrap_over_subcarriers(&mut frame, session).unwrap();
+        unwrap_over_subcarriers(frame, session).unwrap();
         assert_eq!(frame.captured_at_ns(), input.captured_at_ns());
         assert_eq!(frame.amplitudes(), input.amplitudes());
         let tones = session.layout().subcarrier_indices.len();
@@ -145,7 +139,35 @@ pub(crate) mod subcarrier_tests {
         {
             assert_unwrapped_link(before, after);
         }
-        frame
+    }
+
+    fn unwrap_frames_and_check(frame: &mut SignalFrame, session: &SignalSession) {
+        let input = frame.clone();
+        unwrap_over_frames(frame, session).unwrap();
+        assert_eq!(frame.captured_at_ns(), input.captured_at_ns());
+        assert_eq!(frame.amplitudes(), input.amplitudes());
+        let Some(previous) = session.unwrapped_frames().back() else {
+            assert_eq!(frame.phases(), input.phases());
+            return;
+        };
+        for (i, (&before, &after)) in previous.phases().iter().zip(frame.phases()).enumerate() {
+            assert_eq!(input.phases()[i].is_some(), after.is_some());
+            if let (Some(raw), Some(phase)) = (input.phases()[i], after) {
+                let turns = (phase - raw) / TAU;
+                assert!((turns - turns.round()).abs() < 1e-12);
+            }
+            if let (Some(a), Some(b)) = (before, after) {
+                assert!((b - a).abs() <= PI, "sample {i} jumped from {a} to {b}");
+            }
+        }
+        let tones = session.layout().subcarrier_indices.len();
+        for link in frame.phases().chunks(tones) {
+            for pair in link.windows(2) {
+                if let [Some(a), Some(b)] = pair {
+                    assert!((b - a).abs() <= PI);
+                }
+            }
+        }
     }
 
     fn assert_unwrapped_link(before: &[Option<f64>], after: &[Option<f64>]) {
@@ -156,7 +178,7 @@ pub(crate) mod subcarrier_tests {
                 continue;
             };
             if let Some(last) = previous {
-                assert!((phase - last).abs() <= PI + 1e-12);
+                assert!((phase - last).abs() <= PI);
             } else {
                 assert_eq!(phase, raw);
             }
@@ -207,5 +229,56 @@ pub(crate) mod subcarrier_tests {
         let result = unwrap_over_subcarriers(&mut frame, &session);
         assert_eq!(result, Err(SignalFrameError::LengthMismatch));
         assert_eq!(frame.phases(), before);
+    }
+
+    // Only the first two stage outputs are consumed by these temporal tests.
+    fn record_unwrapped(session: &mut SignalSession, input: SignalFrame) -> SignalFrame {
+        let mut frame = input.clone();
+        unwrap_subcarriers_and_check(&mut frame, session);
+        let subcarriers = frame.clone();
+        unwrap_frames_and_check(&mut frame, session);
+        let mut snapshots = std::array::from_fn(|_| frame.clone());
+        snapshots[0] = input;
+        snapshots[1] = subcarriers;
+        session.commit_capture(snapshots).unwrap();
+        frame
+    }
+
+    #[test]
+    fn temporal_unwrap_keeps_every_shared_tone_continuous_across_turns() {
+        let mut session = synthetic_session(1);
+        for seed in 0..32 {
+            record_unwrapped(&mut session, SignalFrame::synthetic(seed));
+        }
+        let frame = unwrap_and_check(32, &session);
+        let start = SignalFrame::synthetic(0).phases()[0].unwrap();
+        assert!((frame.phases()[0].unwrap() - start - 2.0 * TAU).abs() < 1e-12);
+    }
+
+    #[test]
+    fn temporal_unwrap_uses_later_shared_tones_and_reanchors_after_a_gap() {
+        let mut session = synthetic_session(1);
+        let mut previous = SignalFrame::synthetic(1);
+        previous.phases_mut()[..30].fill(Some(3.0));
+        previous.phases_mut()[30..60].fill(None);
+        record_unwrapped(&mut session, previous);
+        let mut current = SignalFrame::synthetic(2);
+        current.phases_mut()[..60].fill(Some(-3.0));
+        current.phases_mut()[0] = None;
+        let result = record_unwrapped(&mut session, current);
+        assert_eq!(result.phases()[0], None);
+        assert_eq!(result.phases()[1], Some(TAU - 3.0));
+        assert_eq!(result.phases()[30], Some(-3.0));
+    }
+
+    #[test]
+    fn temporal_unwrap_preserves_exact_half_turns_in_both_directions() {
+        let mut session = synthetic_session(1);
+        for (seed, phase) in [0.0, PI, 0.0, -PI, 0.0].into_iter().enumerate() {
+            let mut input = SignalFrame::synthetic(seed as u64);
+            input.phases_mut().fill(Some(phase));
+            let result = record_unwrapped(&mut session, input);
+            assert_eq!(result.phases()[0], Some(phase));
+        }
     }
 }
