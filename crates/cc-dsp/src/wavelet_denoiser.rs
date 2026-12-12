@@ -2,46 +2,38 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::{SignalFrame, SignalSession};
 
-const MAX_HAAR_LEVELS: u32 = 2;
-
-/// The requested Haar level exceeds the supported maximum.
-#[derive(Debug, thiserror::Error)]
-#[error("Haar levels must be at most {}, got {levels}", MAX_HAAR_LEVELS)]
-pub struct InvalidHaarLevels {
-    levels: u32,
-}
-
 /// Settings for Haar wavelet denoising.
 #[derive(Clone, Debug)]
 pub struct WaveletConfig {
+    /// Haar level count.
     levels: u32,
     /// Soft threshold for amplitude detail coefficients, in linear amplitude units.
-    pub amplitude_threshold: f64,
+    amplitude_threshold: f64,
     /// Soft threshold for phase detail coefficients, in radians.
-    pub phase_threshold: f64,
+    phase_threshold: f64,
+}
+
+/// A rejected Denoiser setting.
+#[derive(Debug, thiserror::Error)]
+pub enum WaveletConfigError {
+    /// The Haar level must be at most 2.
+    #[error("Haar levels must be at most 2, got {0}")]
+    InvalidHaarLevels(u32),
+    /// The Haar threshold must be finite and non-negative.
+    #[error("invalid Haar threshold: {0}")]
+    InvalidWaveletThreshold(f64),
 }
 
 impl WaveletConfig {
-    /// The session's starting configuration, validated at compile time.
-    pub(crate) const TWO_LEVEL: Self = match Self::new(2) {
-        Ok(config) => config,
-        Err(_) => panic!("The session must start with a supported Haar level"),
-    };
-
-    /// Creates a configuration with the given Haar levels and thresholds of 0.1.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error above two levels, where reconstruction can yield negative amplitudes.
-    pub const fn new(levels: u32) -> Result<Self, InvalidHaarLevels> {
-        if levels > MAX_HAAR_LEVELS {
-            return Err(InvalidHaarLevels { levels });
-        }
-
+    /// Creates a configuration with the given Haar level and thresholds.
+    pub fn new(levels: u32, amplitude_threshold: f64, phase_threshold: f64) -> Result<Self, WaveletConfigError> {
+        Self::validate_levels(levels)?;
+        Self::validate_threshold(amplitude_threshold)?;
+        Self::validate_threshold(phase_threshold)?;
         Ok(Self {
             levels,
-            amplitude_threshold: 0.1,
-            phase_threshold: 0.1,
+            amplitude_threshold,
+            phase_threshold
         })
     }
 
@@ -50,17 +42,45 @@ impl WaveletConfig {
     pub fn levels(&self) -> u32 {
         self.levels
     }
+
+    /// Returns the amplitude threshold in linear units.
+    pub fn amplitude_threshold(&self) -> f64 {
+        self.amplitude_threshold
+    }
+
+    /// Returns the phase threshold in radians.
+    pub fn phase_threshold(&self) -> f64 {
+        self.phase_threshold
+    }
+
+    fn validate_levels(levels: u32) -> Result<(), WaveletConfigError> {
+        if (levels > 2) {
+            return Err(WaveletConfigError::InvalidHaarLevels(levels));
+        }
+        Ok(())
+    }
+
+    fn validate_threshold(threshold: f64) -> Result<(), WaveletConfigError> {
+        if !threshold.is_finite() || threshold < 0.0 {
+            return Err(WaveletConfigError::InvalidWaveletThreshold(threshold));
+        }
+        Ok(())
+    }
 }
 
 impl Default for WaveletConfig {
     fn default() -> Self {
-        Self::TWO_LEVEL
+        Self {
+            levels: 2,
+            amplitude_threshold: 0.1,
+            phase_threshold: 0.1
+        }
     }
 }
 
 /// Soft-thresholds Haar detail coefficients and reconstructs the current sample.
 /// Denoising starts when the window is full.
-/// Non-positive and non-finite threshold means no denoising.
+/// A zero threshold disables denoising for that channel.
 pub fn wavelet_denoise(frame: &mut SignalFrame, session: &SignalSession) {
     let config = &session.wavelet_config;
 

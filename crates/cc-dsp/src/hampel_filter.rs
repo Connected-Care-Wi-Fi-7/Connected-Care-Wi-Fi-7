@@ -8,9 +8,56 @@ const MAD_SCALE: f64 = 1.4826;
 #[derive(Clone, Debug)]
 pub struct HampelConfig {
     /// Maximum frames in the trailing window, including the current frame.
-    pub window_size: usize,
-    /// Outlier cutoff in MADs. Negative or non-finite cutoffs disable filtering.
-    pub threshold: f64,
+    window_size: usize,
+    /// Outlier cutoff in MADs.
+    threshold: f64,
+}
+
+/// A rejected Hampel setting.
+#[derive(Debug, thiserror::Error)]
+pub enum HampelConfigError {
+    /// The median requires at least three samples.
+    #[error("Hampel window must contain at least three frames, got {0}")]
+    WindowTooSmall(usize),
+    /// The outlier cutoff must be finite and non-negative.
+    #[error("invalid Hampel threshold: {0}")]
+    InvalidThreshold(f64),
+}
+
+impl HampelConfig {
+    /// Constructs a HampelConfig with the supplied window_size and threshold.
+    pub fn new(window_size: usize, threshold: f64) -> Result<Self, HampelConfigError> {
+        Self::validate_window_size(window_size)?;
+        Self::validate_threshold(threshold)?;
+        Ok(Self {
+            window_size,
+            threshold
+        })
+    }
+
+    /// Maximum trailing window length, including the current capture.
+    pub fn window_size(&self) -> usize {
+        self.window_size
+    }
+
+    /// Outlier cutoff in scaled median absolute deviations.
+    pub fn threshold(&self) -> f64 {
+        self.threshold
+    }
+
+    fn validate_window_size(size: usize) -> Result<(), HampelConfigError> {
+        if size < 3 {
+            return Err(HampelConfigError::WindowTooSmall(size));
+        }
+        Ok(())
+    }
+
+    fn validate_threshold(threshold: f64) -> Result<(), HampelConfigError> {
+        if !threshold.is_finite() || threshold < 0.0 {
+            return Err(HampelConfigError::InvalidThreshold(threshold));
+        }
+        Ok(())
+    }
 }
 
 impl Default for HampelConfig {

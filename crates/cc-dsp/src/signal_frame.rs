@@ -38,11 +38,11 @@ impl SignalFrame {
         &self.phases
     }
 
-    pub(crate) fn amplitudes_mut(&mut self) -> &mut [Option<f64>] {
+    pub fn amplitudes_mut(&mut self) -> &mut [Option<f64>] {
         &mut self.amplitudes
     }
 
-    pub(crate) fn phases_mut(&mut self) -> &mut [Option<f64>] {
+    pub fn phases_mut(&mut self) -> &mut [Option<f64>] {
         &mut self.phases
     }
 
