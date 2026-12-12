@@ -28,24 +28,23 @@ fn main() -> Result<()> {
     let fake_source =
         fake_source::FakeSourcePlugin::new(&space).context("could not build demo grid")?;
 
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Connected Care".into(),
-                name: Some("Connected Care".into()),
-                resolution: (1120, 740).into(),
-                ..Default::default()
-            }),
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Connected Care".into(),
+            name: Some("Connected Care".into()),
+            resolution: (1120, 740).into(),
             ..Default::default()
-        }))
-        .add_plugins((
-            bridge::BridgePlugin,
-            alert_log::AlertLogPlugin,
-            fake_source,
-            scene::ScenePlugin::new(space),
-            telemetry::TelemetryPlugin,
-            ui::UiPlugin,
-        ))
-        .run();
+        }),
+        ..Default::default()
+    }))
+    .add_plugins((
+        bridge::BridgePlugin,
+        alert_log::AlertLogPlugin,
+        telemetry::TelemetryPlugin,
+        ui::UiPlugin,
+    ));
+    app.add_plugins(fake_source);
+    app.add_plugins(scene::ScenePlugin::new(space)).run();
     Ok(())
 }
