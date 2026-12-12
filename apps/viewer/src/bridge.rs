@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use cc_core::{Alert, OccupancyFrame, Track};
 
+use crate::ground_truth::GroundTruthFeed;
+
 /// How many state updates the channel holds before the producer starts dropping.
 pub const CHANNEL_CAPACITY: usize = 256;
 
@@ -75,9 +77,7 @@ impl PipelineSender {
     /// machine's clock. Only the first call has an effect. Until it is called,
     /// the viewer reports latency as unknown.
     ///
-    /// Only for producers without a latency clock of their own, such as the
-    /// fake source. Once `cc-pipeline` feeds the viewer (#5), latency is
-    /// measured from its `ingested_at` instead (see the module docs).
+    /// Used by the viewer's fake producer, which supplies its own session clock.
     pub fn start_session(&self, first_capture: Instant) {
         // A second session start is ignored: the first defines time zero.
         let _ = self.session_start.set(first_capture);
@@ -200,13 +200,18 @@ impl Plugin for BridgePlugin {
 }
 
 /// Moves all waiting pipeline output into Bevy resources and messages.
-pub fn drain_pipeline(
+fn drain_pipeline(
     receiver: Option<Res<PipelineReceiver>>,
+    ground_truth: Option<NonSendMut<GroundTruthFeed>>,
     mut stats: ResMut<BridgeStats>,
     mut occupancy: ResMut<LatestOccupancy>,
     mut tracks: ResMut<LatestTracks>,
     mut alerts: MessageWriter<AlertReceived>,
 ) {
+    if let Some(mut feed) = ground_truth {
+        drain_ground_truth(&mut feed, &mut stats, occupancy);
+        return;
+    }
     let Some(receiver) = receiver else {
         stats.connected = false;
         return;
@@ -268,6 +273,41 @@ pub fn drain_pipeline(
     }
 
     stats.connected = connected;
+}
+
+fn drain_ground_truth(
+    feed: &mut GroundTruthFeed,
+    stats: &mut BridgeStats,
+    mut occupancy: ResMut<LatestOccupancy>,
+) {
+    if !feed.is_running() {
+        return;
+    }
+    stats.connected = true;
+    let now = Instant::now();
+    for _ in 0..MAX_OUTPUTS_PER_FRAME {
+        match feed.try_recv(now) {
+            Ok(cc_pipeline::PipelineOutput::Frame {
+                occupancy: frame, ..
+            }) => {
+                stats.received += 1;
+                stats.frames += 1;
+                occupancy.0 = Some(frame);
+                break;
+            }
+            // The walking demo's fake classifier can raise timer-based alerts.
+            // Alert integration is tracked separately in #80.
+            Ok(cc_pipeline::PipelineOutput::Alert(_)) => {}
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                stats.connected = false;
+                if let Some(Err(error)) = feed.finish() {
+                    error!("ground-truth pipeline stopped: {error}");
+                }
+                break;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
