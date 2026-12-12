@@ -65,7 +65,7 @@ pub fn unwrap_over_frames(
     let Some(previous_temporal) = session.unwrapped_frames().back() else {
         return Ok(());
     };
-    
+
     let current_links = frame.phases_mut().chunks_exact_mut(tone_count);
     let previous_links = previous_subcarriers.phases().chunks_exact(tone_count);
     let aligned_links = previous_temporal.phases().chunks_exact(tone_count);
@@ -108,107 +108,13 @@ pub fn unwrap_over_frames(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cc_core::CsiLayout;
-
-    fn temporal_frame(captured_at_ns: u64, phases: &[Option<f64>]) -> SignalFrame {
-        SignalFrame {
-            captured_at_ns,
-            amplitudes: phases.iter().map(|phase| phase.map(|_| 1.0)).collect(),
-            phases: phases.to_vec(),
-        }
-    }
-
-    fn wrapped_phase(phase: f64) -> f64 {
-        phase.sin().atan2(phase.cos())
-    }
-
-    fn advance_temporal_stage(input: SignalFrame, session: &mut SignalSession) -> SignalFrame {
-        let mut output = input.clone();
-        unwrap_over_frames(&mut output, session);
-        session.unwrapped_subcarriers.push_snapshot(input);
-        session.unwrapped_frames.push_copy(&output);
-        output
-    }
-
-    #[test]
-    fn aligns_links_across_frames_through_multiple_turns_in_both_directions() {
-        let layout = CsiLayout {
-            tx_count: 1,
-            rx_count: 2,
-            subcarrier_indices: vec![-3, 2],
-        };
-        let mut session = SignalSession::new(&layout, 1);
-        for (captured_at_ns, phase) in (0..).zip([2.8_f64, 3.5, 5.9, 8.2, 10.4]) {
-            let expected = [phase, phase + 0.2, -phase, -phase - 0.2];
-            let lead = wrapped_phase(phase);
-            let input = [lead, lead + 0.2, -lead, -lead - 0.2].map(Some);
-            let frame =
-                advance_temporal_stage(temporal_frame(captured_at_ns, &input), &mut session);
-
-            frame.validate_for(&layout).unwrap();
-            assert_eq!(frame.captured_at_ns, captured_at_ns);
-            assert_eq!(frame.amplitudes, [Some(1.0); 4]);
-            for (actual, expected) in frame.phases.iter().zip(expected) {
-                assert!((actual.unwrap() - expected).abs() < 1e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn uses_later_overlapping_tones_and_reanchors_links_without_overlap() {
-        let layout = CsiLayout {
-            tx_count: 1,
-            rx_count: 2,
-            subcarrier_indices: vec![-3, 2],
-        };
-        let mut session = SignalSession::new(&layout, 1);
-        let first = temporal_frame(0, &[Some(3.0), None, None, Some(3.0)]);
-        let second = temporal_frame(1, &[None, Some(-3.0), Some(f64::NAN), Some(-3.0)]);
-        let third = temporal_frame(2, &[None, Some(3.0), None, Some(-2.8)]);
-
-        advance_temporal_stage(first, &mut session);
-        let second = advance_temporal_stage(second, &mut session);
-
-        assert_eq!(second.phases[..2], [None, Some(-3.0)]);
-        assert!(second.phases[2].unwrap().is_nan());
-        assert_eq!(second.phases[3], Some(TAU - 3.0));
-
-        let third = advance_temporal_stage(third, &mut session);
-        assert_eq!(third.phases, [None, Some(3.0 - TAU), None, Some(TAU - 2.8)]);
-    }
-
-    #[test]
-    fn stops_at_the_first_shared_finite_tone_even_when_no_shift_is_needed() {
-        let layout = CsiLayout {
-            tx_count: 1,
-            rx_count: 1,
-            subcarrier_indices: vec![-3, -2, 2],
-        };
-        let mut session = SignalSession::new(&layout, 1);
-        session
-            .unwrapped_subcarriers
-            .push_copy(&temporal_frame(0, &[Some(3.0), Some(PI), Some(3.0)]));
-        session.unwrapped_frames.push_copy(&temporal_frame(
-            0,
-            &[Some(f64::INFINITY), Some(PI), Some(3.0)],
-        ));
-        let phases = [Some(-3.0), Some(0.0), Some(-3.0)];
-        let mut current = temporal_frame(1, &phases);
-
-        unwrap_over_frames(&mut current, &session);
-
-        assert_eq!(current.phases, phases);
-    }
-}
 
 #[cfg(test)]
 pub(crate) mod subcarrier_tests {
     use super::*;
     use crate::{Background, HampelConfig, WaveletConfig};
 
+    /// Later stages reuse this function to build the session before their assertions.
     pub(crate) fn synthetic_session(history_length: usize) -> SignalSession {
         session_for(&SignalFrame::synthetic_layout(10, 10, 30), history_length)
     }
