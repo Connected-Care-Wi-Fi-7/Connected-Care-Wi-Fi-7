@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use cc_core::{Alert, OccupancyFrame, Track};
 
-use crate::ground_truth::GroundTruthFeed;
+use crate::{ground_truth::GroundTruthFeed, track_trails::TrackTrails};
 
 /// How many state updates the channel holds before the producer starts dropping.
 pub const CHANNEL_CAPACITY: usize = 256;
@@ -216,6 +216,7 @@ impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LatestOccupancy>()
             .init_resource::<LatestTracks>()
+            .init_resource::<TrackTrails>()
             .init_resource::<BridgeStats>()
             .add_message::<AlertReceived>()
             .add_systems(PreUpdate, drain_pipeline);
@@ -229,10 +230,11 @@ fn drain_pipeline(
     mut stats: ResMut<BridgeStats>,
     mut occupancy: ResMut<LatestOccupancy>,
     mut tracks: ResMut<LatestTracks>,
+    mut trails: ResMut<TrackTrails>,
     mut alerts: MessageWriter<AlertReceived>,
 ) {
     if let Some(mut feed) = ground_truth {
-        drain_ground_truth(&mut feed, &mut stats, occupancy, tracks);
+        drain_ground_truth(&mut feed, &mut stats, occupancy, tracks, trails);
         return;
     }
     let Some(receiver) = receiver else {
@@ -263,6 +265,7 @@ fn drain_pipeline(
                         if let Some(newest) = latest.iter().map(|t| t.timestamp).max() {
                             stats.state_latency = latency_since(session_start, newest, now);
                         }
+                        trails.record(&latest);
                         tracks.0 = latest;
                     }
                     // `send` routes alerts to their own lane; handle one here anyway.
@@ -303,6 +306,7 @@ fn drain_ground_truth(
     stats: &mut BridgeStats,
     mut occupancy: ResMut<LatestOccupancy>,
     mut tracks: ResMut<LatestTracks>,
+    mut trails: ResMut<TrackTrails>,
 ) {
     if !feed.is_running() {
         return;
@@ -318,6 +322,7 @@ fn drain_ground_truth(
                 stats.received += 1;
                 stats.frames += 1;
                 let scripted_tracks = feed.tracks_at(frame.timestamp);
+                trails.record(&scripted_tracks);
                 tracks.0 = scripted_tracks;
                 occupancy.0 = Some(frame);
                 break;
@@ -336,6 +341,7 @@ fn drain_ground_truth(
                             ReplayStatus::Failed(error.to_string())
                         }
                     };
+                    trails.clear();
                 }
                 break;
             }

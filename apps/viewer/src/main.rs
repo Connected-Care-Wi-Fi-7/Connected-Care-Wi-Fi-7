@@ -10,6 +10,7 @@ mod fake_source;
 mod ground_truth;
 mod scene;
 mod telemetry;
+mod track_trails;
 mod ui;
 
 use std::{env, ffi::OsStr, path::PathBuf};

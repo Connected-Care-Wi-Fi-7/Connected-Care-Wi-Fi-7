@@ -1,10 +1,13 @@
-//! Top-down floor plan with access points and occupied cells.
+//! Top-down floor plan with access points, occupied voxels, and track trails.
 
 use bevy::{camera::ScalingMode, core_pipeline::tonemapping::Tonemapping, prelude::*};
 use cc_core::{OccupancyGrid, OccupancyState};
 use cc_mapping::SpaceConfig;
 
-use crate::bridge::{BridgeStats, LatestOccupancy};
+use crate::{
+    bridge::{BridgeStats, LatestOccupancy},
+    track_trails::TrackTrails,
+};
 
 pub(crate) const AP_RGB: [u8; 3] = [161, 203, 180];
 pub(crate) const PERSON_RGB: [u8; 3] = [255, 157, 125];
@@ -53,7 +56,12 @@ impl Plugin for ScenePlugin {
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
-                (draw_room, draw_occupied_voxels, update_person_marker),
+                (
+                    draw_room,
+                    draw_occupied_voxels,
+                    draw_track_trails,
+                    update_person_marker,
+                ),
             );
     }
 }
@@ -256,6 +264,25 @@ fn draw_occupied_voxels(
             Vec3::new(left, elevation, -far),
         ];
         gizmos.linestrip(corners.into_iter().chain([corners[0]]), color);
+    }
+}
+
+fn draw_track_trails(
+    room: Res<Room>,
+    stats: Res<BridgeStats>,
+    trails: Res<TrackTrails>,
+    mut gizmos: Gizmos,
+) {
+    if !stats.shows_occupancy() {
+        return;
+    }
+    let [red, green, blue] = PERSON_RGB;
+    let color = Color::srgba_u8(red, green, blue, 160);
+    for path in trails.paths() {
+        gizmos.linestrip(
+            path.map(|[x, y]| room.floor_position(x, y).with_y(0.01)),
+            color,
+        );
     }
 }
 
