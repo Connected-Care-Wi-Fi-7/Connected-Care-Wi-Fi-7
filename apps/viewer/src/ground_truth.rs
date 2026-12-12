@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use cc_core::PluginConfig;
+use cc_core::{PluginConfig, Position, Track};
 use cc_mapping::SpaceConfig;
 use cc_pipeline::{
     FakeOptions, PipelineError, PipelineOutput, PipelineReport, RunningPipeline,
@@ -26,6 +26,7 @@ use cc_sim::{
 pub(crate) struct GroundTruthFeed {
     pipeline: Option<(RunningPipeline, Receiver<PipelineOutput>)>,
     clock: ViewerReplayClock,
+    scene: Arc<Scene>,
     playback: PlaybackSchedule,
 }
 
@@ -102,6 +103,7 @@ impl GroundTruthFeed {
         let source = SimulatedSource::new(scene, rate_hz, seed)?
             .with_pacing(Pacing::RealTime)
             .with_clock(clock.clone());
+        let scene = source.shared_scene();
         let feed = spawn_ground_truth(plugins, &FakeOptions::default(), source, space)?;
         let playback = PlaybackSchedule {
             period: Duration::from_nanos(1_000_000_000 / rate_hz),
@@ -110,6 +112,7 @@ impl GroundTruthFeed {
         Ok(Self {
             pipeline: Some(feed),
             clock,
+            scene,
             playback,
         })
     }
@@ -131,6 +134,24 @@ impl GroundTruthFeed {
             self.playback.presented(now);
         }
         Ok(output)
+    }
+
+    /// Reads the scripted occupant IDs and centroids at the frame's capture time.
+    pub(crate) fn tracks_at(&self, timestamp: u64) -> Vec<Track> {
+        self.scene
+            .sample_at_ns(timestamp)
+            .into_iter()
+            .flatten()
+            .map(|occupant| Track {
+                id: occupant.id,
+                timestamp,
+                position: Position {
+                    x: occupant.x_m,
+                    y: occupant.y_m,
+                    z: Some(occupant.height_m / 2.0),
+                },
+            })
+            .collect()
     }
 
     /// Stops and joins the pipeline once, preserving the outcome for the UI.
@@ -156,7 +177,7 @@ mod tests {
     use bevy::prelude::App;
 
     use super::*;
-    use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy, ReplayStatus};
+    use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy, LatestTracks, ReplayStatus};
 
     fn space_and_plugins() -> (SpaceConfig, PluginConfig) {
         let space =
@@ -237,5 +258,48 @@ mod tests {
             matches!(&stats.replay, ReplayStatus::Failed(reason) if reason.contains("occupant 9"))
         );
         assert!(app.world().resource::<LatestOccupancy>().0.is_none());
+    }
+
+    #[test]
+    fn two_occupants_stay_in_sync_with_each_presented_capture_after_a_stall() {
+        let (space, plugins) = space_and_plugins();
+        let scene = Scene::from_toml(include_str!(
+            "../../../crates/cc-sim/scenes/two-occupants.toml"
+        ))
+        .unwrap();
+        let feed = GroundTruthFeed::start(&plugins, scene, &space, 30, 0).unwrap();
+        let mut app = App::new();
+        app.add_plugins(BridgePlugin).insert_non_send(feed);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        for expected in 1..=2 {
+            while app.world().resource::<BridgeStats>().frames < expected {
+                assert!(
+                    Instant::now() < deadline,
+                    "replay did not produce capture {expected}"
+                );
+                app.update();
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(app.world().resource::<BridgeStats>().frames, expected);
+            let frame = app
+                .world()
+                .resource::<LatestOccupancy>()
+                .0
+                .as_ref()
+                .unwrap();
+            assert_eq!(frame.timestamp, (expected - 1) * 1_000_000_000 / 30);
+            let tracks = &app.world().resource::<LatestTracks>().0;
+            assert_eq!(tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 2]);
+            assert_eq!(frame.centroids.len(), tracks.len());
+            for (track, centroid) in tracks.iter().zip(&frame.centroids) {
+                assert_eq!(track.timestamp, frame.timestamp);
+                assert_eq!(track.position.x, centroid.x);
+                assert_eq!(track.position.y, centroid.y);
+                assert_eq!(track.position.z, centroid.z);
+            }
+            if expected == 1 {
+                thread::sleep(Duration::from_millis(300));
+            }
+        }
     }
 }

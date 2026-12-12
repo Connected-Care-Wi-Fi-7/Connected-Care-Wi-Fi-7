@@ -169,6 +169,8 @@ fn map_labels(
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     window: Single<&Window, With<PrimaryWindow>>,
     room: Res<Room>,
+    tracks: Res<LatestTracks>,
+    stats: Res<BridgeStats>,
 ) -> Result {
     let context = contexts.ctx_mut()?;
     let painter = context.layer_painter(egui::LayerId::background());
@@ -193,6 +195,26 @@ fn map_labels(
             );
         }
     }
+    if stats.shows_occupancy() {
+        let [red, green, blue] = PERSON_RGB;
+        let color = egui::Color32::from_rgb(red, green, blue);
+        for track in &tracks.0 {
+            let position = room.floor_position(track.position.x, track.position.y);
+            if position.is_finite()
+                && let Some(point) = project(position)
+            {
+                painter.circle_filled(point, 3.0, color);
+                painter.text(
+                    point + egui::vec2(12.0, -8.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("Track {}", track.id),
+                    font.clone(),
+                    color,
+                );
+            }
+        }
+    }
+
     if let Some(corner) = project(Vec3::ZERO) {
         let [width, depth] = room.footprint().to_array();
         painter.text(

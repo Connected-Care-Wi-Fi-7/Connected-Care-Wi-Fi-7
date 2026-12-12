@@ -232,7 +232,7 @@ fn drain_pipeline(
     mut alerts: MessageWriter<AlertReceived>,
 ) {
     if let Some(mut feed) = ground_truth {
-        drain_ground_truth(&mut feed, &mut stats, occupancy);
+        drain_ground_truth(&mut feed, &mut stats, occupancy, tracks);
         return;
     }
     let Some(receiver) = receiver else {
@@ -302,6 +302,7 @@ fn drain_ground_truth(
     feed: &mut GroundTruthFeed,
     stats: &mut BridgeStats,
     mut occupancy: ResMut<LatestOccupancy>,
+    mut tracks: ResMut<LatestTracks>,
 ) {
     if !feed.is_running() {
         return;
@@ -316,6 +317,8 @@ fn drain_ground_truth(
             }) => {
                 stats.received += 1;
                 stats.frames += 1;
+                let scripted_tracks = feed.tracks_at(frame.timestamp);
+                tracks.0 = scripted_tracks;
                 occupancy.0 = Some(frame);
                 break;
             }
