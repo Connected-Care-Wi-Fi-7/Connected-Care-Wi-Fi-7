@@ -1,9 +1,6 @@
-//! One line of a member's prompt log, and where it is written.
+//! One line of a member's prompt log.
 
 use serde::{Deserialize, Serialize};
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::{Path, PathBuf};
 
 /// Name of the folder, at the repository root, that holds the logs.
 /// Logging is on for a repository only when this folder exists.
@@ -47,38 +44,6 @@ pub struct LogEntry {
     pub prompt: String,
 }
 
-/// Turns a git user name into a file-name-safe slug: lower-case letters and digits, with each
-/// run of other characters replaced by one hyphen. Empty input gives `unknown`.
-pub fn slug(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars().flat_map(char::to_lowercase) {
-        if c.is_alphanumeric() {
-            out.push(c);
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let out = out.trim_end_matches('-').to_string();
-    if out.is_empty() {
-        "unknown".into()
-    } else {
-        out
-    }
-}
-
-/// Path of a member's log file under a repository root.
-pub fn log_path(root: &Path, member_slug: &str) -> PathBuf {
-    root.join(LOG_DIR).join(format!("{member_slug}.jsonl"))
-}
-
-/// Appends an entry as one JSON line to `path`, creating the file if needed.
-pub fn append(path: &Path, entry: &LogEntry) -> std::io::Result<()> {
-    let mut line = serde_json::to_string(entry)?;
-    line.push('\n');
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(line.as_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,15 +63,6 @@ mod tests {
     }
 
     #[test]
-    fn slugs_names() {
-        assert_eq!(slug("Ada Lovelace"), "ada-lovelace");
-        assert_eq!(slug("  O'Brien__Jr. "), "o-brien-jr");
-        assert_eq!(slug("Šárka Nováková"), "šárka-nováková");
-        assert_eq!(slug(""), "unknown");
-        assert_eq!(slug("!!!"), "unknown");
-    }
-
-    #[test]
     fn serialises_one_line_and_skips_missing_fields() {
         let json = serde_json::to_string(&entry("line one\nline two")).unwrap();
         assert!(!json.contains('\n'));
@@ -114,18 +70,5 @@ mod tests {
         assert!(json.contains(r#""kind":"prompt""#));
         let back: LogEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(back, entry("line one\nline two"));
-    }
-
-    #[test]
-    fn appends_lines() {
-        let dir = std::env::temp_dir().join(format!("cc-prompt-log-entry-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("m.jsonl");
-        let _ = std::fs::remove_file(&path);
-        append(&path, &entry("a")).unwrap();
-        append(&path, &entry("b")).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text.lines().count(), 2);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

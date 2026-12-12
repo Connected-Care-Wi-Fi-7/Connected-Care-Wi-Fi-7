@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(python3 -c '' 2>/dev/null && echo python3 || echo python)\" \"$(git rev-parse --show-toplevel)/scripts/prompt-log.py\" codex",
+            "commandWindows": "powershell -NoProfile -Command \"& python (Join-Path (git rev-parse --show-toplevel) 'scripts/prompt-log.py') codex\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
