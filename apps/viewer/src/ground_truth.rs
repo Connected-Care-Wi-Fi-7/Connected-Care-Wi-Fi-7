@@ -26,6 +26,7 @@ use cc_sim::{
 pub(crate) struct GroundTruthFeed {
     pipeline: Option<(RunningPipeline, Receiver<PipelineOutput>)>,
     clock: ViewerReplayClock,
+    playback: PlaybackSchedule,
 }
 
 #[derive(Clone, Default)]
@@ -34,6 +35,27 @@ struct ViewerReplayClock(Arc<OnceLock<Instant>>);
 impl ReplayClock for ViewerReplayClock {
     fn now(&self) -> Duration {
         self.0.get().map_or(Duration::ZERO, Instant::elapsed)
+    }
+}
+
+struct PlaybackSchedule {
+    period: Duration,
+    next_due: Option<Instant>,
+}
+
+impl PlaybackSchedule {
+    fn is_due(&self, now: Instant) -> bool {
+        self.next_due.is_none_or(|due| now >= due)
+    }
+
+    fn presented(&mut self, now: Instant) {
+        // Keep the cadence for ordinary render jitter. A longer stall resets
+        // the deadline so the viewer never races through queued captures.
+        let base = self
+            .next_due
+            .filter(|&due| now.saturating_duration_since(due) < self.period)
+            .unwrap_or(now);
+        self.next_due = Some(base + self.period);
     }
 }
 
@@ -81,9 +103,14 @@ impl GroundTruthFeed {
             .with_pacing(Pacing::RealTime)
             .with_clock(clock.clone());
         let feed = spawn_ground_truth(plugins, &FakeOptions::default(), source, space)?;
+        let playback = PlaybackSchedule {
+            period: Duration::from_nanos(1_000_000_000 / rate_hz),
+            next_due: None,
+        };
         Ok(Self {
             pipeline: Some(feed),
             clock,
+            playback,
         })
     }
 
@@ -96,7 +123,14 @@ impl GroundTruthFeed {
     pub(crate) fn try_recv(&mut self, now: Instant) -> Result<PipelineOutput, TryRecvError> {
         let (_, outputs) = self.pipeline.as_ref().ok_or(TryRecvError::Disconnected)?;
         self.clock.0.get_or_init(|| now);
-        outputs.try_recv()
+        if !self.playback.is_due(now) {
+            return Err(TryRecvError::Empty);
+        }
+        let output = outputs.try_recv()?;
+        if matches!(output, PipelineOutput::Frame { .. }) {
+            self.playback.presented(now);
+        }
+        Ok(output)
     }
 
     /// Stops and joins the pipeline once, preserving the outcome for the UI.
@@ -131,6 +165,26 @@ mod tests {
             parse_pipeline_config(include_str!("../../../config/viewer-walk.example.toml"))
                 .unwrap();
         (space, plugins)
+    }
+
+    #[test]
+    fn playback_preserves_cadence_and_recovers_after_a_stall() {
+        let start = Instant::now();
+        let period = Duration::from_millis(33);
+        let mut schedule = PlaybackSchedule {
+            period,
+            next_due: None,
+        };
+        schedule.presented(start);
+        assert!(!schedule.is_due(start + Duration::from_millis(32)));
+        schedule.presented(start + Duration::from_millis(36));
+        assert!(schedule.is_due(start + period * 2));
+
+        let resumed = start + Duration::from_millis(300);
+        assert!(schedule.is_due(resumed));
+        schedule.presented(resumed);
+        assert!(!schedule.is_due(resumed + Duration::from_millis(16)));
+        assert!(schedule.is_due(resumed + period));
     }
 
     #[test]
