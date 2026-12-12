@@ -1,21 +1,28 @@
 use std::f64::consts::{PI, TAU};
 
-use crate::{SignalFrame, SignalSession};
+use crate::{SignalFrame, SignalSession, signal_frame::SignalFrameError};
 
 /// Unwraps the frame's phases in place, independently for each TX/RX link.
 ///
-/// The first phase in each link anchors the result. The true phase
+/// The first finite phase in each link anchors the result. The true phase
 /// change between consecutive finite measurements must be less than π radians,
 /// including across missing tones or gaps in tone indices. Missing and
 /// non-finite values are skipped. Jumps of exactly ±π receive no correction.
-pub fn unwrap_over_subcarriers(frame: &mut SignalFrame, session: &SignalSession) {
+///
+/// Returns a shape error before changing any phases if the frame does not fit the session.
+pub fn unwrap_over_subcarriers(
+    frame: &mut SignalFrame,
+    session: &SignalSession,
+) -> Result<(), SignalFrameError> {
+
     let layout = session.layout();
+    frame.validate_for(layout)?;
     let tone_count = layout.subcarrier_indices.len();
     if tone_count == 0 {
-        return;
+        return Ok(());
     }
 
-    for link in frame.phases.chunks_exact_mut(tone_count) {
+    for link in frame.phases_mut().chunks_exact_mut(tone_count) {
         let mut previous = None;
         let mut offset = 0.0;
         for phase in link.iter_mut().flatten().filter(|phase| phase.is_finite()) {
@@ -32,6 +39,7 @@ pub fn unwrap_over_subcarriers(frame: &mut SignalFrame, session: &SignalSession)
             *phase = wrapped + offset;
         }
     }
+    Ok(())
 }
 
 /// Aligns phases with the preceding frame, independently for each TX/RX link.
@@ -40,23 +48,27 @@ pub fn unwrap_over_subcarriers(frame: &mut SignalFrame, session: &SignalSession)
 /// first shared finite tone. Its true change must be less than π radians.
 /// The latest temporal snapshot supplies the turns accumulated so far.
 /// Links with no shared tone keep their current phases.
-pub fn unwrap_over_frames(frame: &mut SignalFrame, session: &SignalSession) {
-    let layout = session.layout();
-    let Some(previous_subcarriers) = session.unwrapped_subcarriers.read_back() else {
-        return;
-    };
-    let Some(previous_temporal) = session.unwrapped_frames.read_back() else {
-        return;
-    };
+pub fn unwrap_over_frames(
+    frame: &mut SignalFrame, 
+    session: &SignalSession
+) -> Result<(), SignalFrameError> {
 
+    let layout = session.layout();
+    frame.validate_for(layout)?;
     let tone_count = layout.subcarrier_indices.len();
     if tone_count == 0 {
-        return;
+        return Ok(());
     }
-
-    let current_links = frame.phases.chunks_exact_mut(tone_count);
-    let previous_links = previous_subcarriers.phases.chunks_exact(tone_count);
-    let aligned_links = previous_temporal.phases.chunks_exact(tone_count);
+    let Some(previous_subcarriers) = session.unwrapped_subcarriers().back() else {
+        return Ok(());
+    };
+    let Some(previous_temporal) = session.unwrapped_frames().back() else {
+        return Ok(());
+    };
+    
+    let current_links = frame.phases_mut().chunks_exact_mut(tone_count);
+    let previous_links = previous_subcarriers.phases().chunks_exact(tone_count);
+    let aligned_links = previous_temporal.phases().chunks_exact(tone_count);
 
     for (current_link, (previous_link, aligned_link)) in
         current_links.zip(previous_links.zip(aligned_links))
@@ -93,6 +105,7 @@ pub fn unwrap_over_frames(frame: &mut SignalFrame, session: &SignalSession) {
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -189,69 +202,104 @@ mod tests {
 
         assert_eq!(current.phases, phases);
     }
+}
 
-    #[test]
-    fn unwraps_multiple_turns_in_both_directions_across_missing_tones() {
-        let layout = CsiLayout {
-            tx_count: 1,
-            rx_count: 2,
-            subcarrier_indices: vec![-6, -5, -4, -3, -1, 1, 2, 3, 4],
-        };
-        let mut rising = [0.0, 2.8, 3.6, 0.0, 4.5, 5.7, 6.9, 8.1, 9.7].map(Some);
-        rising[0] = None;
-        rising[3] = None;
-        let expected = rising
-            .into_iter()
-            .chain(rising.map(|sample| sample.map(|phase| -phase)));
-        let wrapped: Vec<_> = expected
-            .clone()
-            .map(|phase| phase.map(wrapped_phase))
-            .collect();
-        let mut signal = temporal_frame(120, &wrapped);
-        let amplitudes = signal.amplitudes.clone();
+#[cfg(test)]
+pub(crate) mod subcarrier_tests {
+    use super::*;
+    use crate::{Background, HampelConfig, WaveletConfig};
 
-        let session = SignalSession::new(&layout, 0);
-        unwrap_over_subcarriers(&mut signal, &session);
+    pub(crate) fn synthetic_session(history_length: usize) -> SignalSession {
+        session_for(&SignalFrame::synthetic_layout(10, 10, 30), history_length)
+    }
 
-        signal.validate_for(&layout).unwrap();
-        assert_eq!(signal.captured_at_ns, 120);
-        assert_eq!(signal.amplitudes, amplitudes);
-        for (actual, expected) in signal.phases.into_iter().zip(expected) {
-            match expected {
-                Some(value) => assert!((actual.unwrap() - value).abs() < 1e-12),
-                None => assert_eq!(actual, None),
+    fn session_for(layout: &cc_core::CsiLayout, history_length: usize) -> SignalSession {
+        SignalSession::new(
+            layout,
+            history_length,
+            HampelConfig::default(),
+            WaveletConfig::default(),
+            Background::new(layout, 0.1).unwrap(),
+        )
+        .unwrap()
+    }
+
+    // Later stages reuse this step and its assertions before advancing.
+    pub(crate) fn unwrap_and_check(seed: u64, session: &SignalSession) -> SignalFrame {
+        let mut frame = SignalFrame::synthetic(seed);
+        let input = frame.clone();
+        unwrap_over_subcarriers(&mut frame, session).unwrap();
+        assert_eq!(frame.captured_at_ns(), input.captured_at_ns());
+        assert_eq!(frame.amplitudes(), input.amplitudes());
+        let tones = session.layout().subcarrier_indices.len();
+        for (before, after) in input
+            .phases()
+            .chunks(tones)
+            .zip(frame.phases().chunks(tones))
+        {
+            assert_unwrapped_link(before, after);
+        }
+        frame
+    }
+
+    fn assert_unwrapped_link(before: &[Option<f64>], after: &[Option<f64>]) {
+        let mut previous: Option<f64> = None;
+        for (&wrapped, &unwrapped) in before.iter().zip(after) {
+            assert_eq!(wrapped.is_some(), unwrapped.is_some());
+            let (Some(raw), Some(phase)) = (wrapped, unwrapped) else {
+                continue;
+            };
+            if let Some(last) = previous {
+                assert!((phase - last).abs() <= PI + 1e-12);
+            } else {
+                assert_eq!(phase, raw);
             }
+            let turns = (phase - raw) / TAU;
+            assert!((turns - turns.round()).abs() < 1e-12);
+            previous = Some(phase);
         }
     }
 
     #[test]
-    fn preserves_exact_pi_jumps_and_skips_non_finite_values() {
-        let layout = CsiLayout {
-            tx_count: 1,
-            rx_count: 1,
-            subcarrier_indices: vec![-3, -2, -1, 1, 2, 3],
-        };
-        let mut signal = SignalFrame {
-            captured_at_ns: 0,
-            amplitudes: vec![Some(1.0); 6],
-            phases: vec![
-                Some(0.0),
-                Some(PI),
-                Some(0.0),
-                Some(3.0),
-                Some(f64::NAN),
-                Some(-3.0),
-            ],
-        };
+    fn subcarrier_unwrap_preserves_each_link_and_missing_tones() {
+        let session = synthetic_session(0);
+        let frame = unwrap_and_check(2, &session);
+        assert!(frame.phases().contains(&None));
+        assert!(frame.phases().iter().flatten().any(|p| p.abs() > TAU));
+    }
 
-        let session = SignalSession::new(&layout, 0);
-        unwrap_over_subcarriers(&mut signal, &session);
+    #[test]
+    fn subcarrier_unwrap_corrects_opposite_wraps_across_gaps() {
+        let session = synthetic_session(0);
+        let mut frame = SignalFrame::synthetic(2);
+        frame.phases_mut()[..4].copy_from_slice(&[None, Some(3.0), None, Some(-3.0)]);
+        frame.phases_mut()[30..33].copy_from_slice(&[Some(-3.0), Some(f64::INFINITY), Some(3.0)]);
+        unwrap_over_subcarriers(&mut frame, &session).unwrap();
+        let expected = [None, Some(3.0), None, Some(TAU - 3.0)];
+        assert_eq!(frame.phases()[..4], expected);
+        assert_eq!(frame.phases()[30], Some(-3.0));
+        assert_eq!(frame.phases()[31], Some(f64::INFINITY));
+        assert_eq!(frame.phases()[32], Some(3.0 - TAU));
+    }
 
-        assert_eq!(
-            signal.phases[..4],
-            [Some(0.0), Some(PI), Some(0.0), Some(3.0)]
-        );
-        assert!(signal.phases[4].unwrap().is_nan());
-        assert_eq!(signal.phases[5], Some(TAU - 3.0));
+    #[test]
+    fn subcarrier_unwrap_preserves_exact_half_turns_and_skips_nan() {
+        let session = synthetic_session(0);
+        let mut frame = SignalFrame::synthetic(2);
+        frame.phases_mut()[..4].copy_from_slice(&[0.0, PI, f64::NAN, 0.0].map(Some));
+        unwrap_over_subcarriers(&mut frame, &session).unwrap();
+        assert_eq!(frame.phases()[..2], [Some(0.0), Some(PI)]);
+        assert!(frame.phases()[2].unwrap().is_nan());
+        assert_eq!(frame.phases()[3], Some(0.0));
+    }
+
+    #[test]
+    fn subcarrier_unwrap_rejects_wrong_shape_before_mutation() {
+        let session = session_for(&SignalFrame::synthetic_layout(1, 1, 30), 0);
+        let mut frame = SignalFrame::synthetic(2);
+        let before = frame.phases().to_vec();
+        let result = unwrap_over_subcarriers(&mut frame, &session);
+        assert_eq!(result, Err(SignalFrameError::LengthMismatch));
+        assert_eq!(frame.phases(), before);
     }
 }
