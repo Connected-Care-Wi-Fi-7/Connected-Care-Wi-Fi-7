@@ -82,13 +82,13 @@ impl Default for WaveletConfig {
 /// Denoising starts when the window is full.
 /// A zero threshold disables denoising for that channel.
 pub fn wavelet_denoise(frame: &mut SignalFrame, session: &SignalSession) {
-    let config = &session.wavelet_config;
+    let config = session.wavelet_config();
 
     let levels = config.levels();
     let window_size = 1_usize << levels;
 
     let previous_count = window_size - 1;
-    let previous = session.hampel_filtered.read_frames();
+    let previous = session.hampel_filtered().frames();
     if previous_count == 0 || previous.len() < previous_count {
         return;
     }
@@ -103,17 +103,17 @@ pub fn wavelet_denoise(frame: &mut SignalFrame, session: &SignalSession) {
 
     for tone in 0..sample_count {
         let recent = previous.iter().rev().take(previous_count);
-        let amplitude_history = recent.clone().map(|frame| frame.amplitudes[tone]);
-        let phase_history = recent.map(|frame| frame.phases[tone]);
+        let amplitude_history = recent.clone().map(|frame| frame.amplitudes()[tone]);
+        let phase_history = recent.map(|frame| frame.phases()[tone]);
         denoise_tone(
-            &mut frame.amplitudes[tone],
+            &mut frame.amplitudes_mut()[tone],
             amplitude_history,
             config.amplitude_threshold,
             &mut samples,
             &mut details,
         );
         denoise_tone(
-            &mut frame.phases[tone],
+            &mut frame.phases_mut()[tone],
             phase_history,
             config.phase_threshold,
             &mut samples,
@@ -189,108 +189,145 @@ fn reduce_haar_level(samples: &mut Vec<f64>, threshold: f64) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod wavelet_tests {
     use super::*;
-    use cc_core::CsiLayout;
+    use crate::hampel_filter::hampel_tests::hampel_and_check;
+    use crate::{
+        Background, HampelConfig, remove_linear_offset, unwrap_over_frames, unwrap_over_subcarriers,
+    };
 
-    fn layout() -> CsiLayout {
-        CsiLayout {
-            tx_count: 1,
-            rx_count: 1,
-            subcarrier_indices: vec![0],
-        }
+    fn session(config: WaveletConfig) -> SignalSession {
+        let layout = SignalFrame::synthetic_layout(10, 10, 30);
+        let background = Background::new(&layout, 0.1).unwrap();
+        SignalSession::new(&layout, 3, HampelConfig::default(), config, background).unwrap()
     }
 
-    fn frame(time: u64, amplitude: Option<f64>, phase: Option<f64>) -> SignalFrame {
-        SignalFrame {
-            captured_at_ns: time,
-            amplitudes: vec![amplitude],
-            phases: vec![phase],
+    /// Runs through Hampel before checking the denoised capture.
+    pub(crate) fn denoise_and_check(seed: u64, session: &SignalSession) -> SignalFrame {
+        let mut frame = hampel_and_check(seed, session);
+        let input = frame.clone();
+        wavelet_denoise(&mut frame, session);
+        frame.validate_for(session.layout()).unwrap();
+        assert_eq!(frame.captured_at_ns(), seed);
+        let window = 1usize << session.wavelet_config().levels();
+        for (before, after) in [
+            (input.amplitudes(), frame.amplitudes()),
+            (input.phases(), frame.phases()),
+        ] {
+            if window == 1 || session.hampel_filtered().frames().len() < window - 1 {
+                assert_eq!(before, after);
+            }
+            for (raw, filtered) in before.iter().zip(after) {
+                assert_eq!(raw.is_some(), filtered.is_some());
+            }
         }
+        frame
+    }
+
+    // Control one tone at the denoiser boundary, retaining the actual earlier histories.
+    fn advance(session: &mut SignalSession, seed: u64, value: Option<f64>) -> SignalFrame {
+        let mut filtered = hampel_and_check(seed, session);
+        filtered.amplitudes_mut()[0] = value;
+        filtered.phases_mut()[0] = value;
+        let mut output = filtered.clone();
+        wavelet_denoise(&mut output, session);
+        assert_eq!(output.captured_at_ns(), seed);
+
+        let raw = SignalFrame::synthetic(seed);
+        let mut tones = raw.clone();
+        unwrap_over_subcarriers(&mut tones, session).unwrap();
+        let mut time = tones.clone();
+        unwrap_over_frames(&mut time, session).unwrap();
+        let mut residuals = time.clone();
+        remove_linear_offset(&mut residuals, session);
+        let denoised = output.clone();
+        let last = output.clone();
+        let snapshots = [raw, tones, time, residuals, filtered, denoised, last];
+        session.commit_capture(snapshots).unwrap();
+        output
     }
 
     #[test]
     fn accepts_up_to_two_haar_levels() {
         for levels in 0..=2 {
-            assert_eq!(WaveletConfig::new(levels).unwrap().levels(), levels);
+            let config = WaveletConfig::new(levels, 0.1, 0.1).unwrap();
+            assert_eq!(config.levels(), levels);
         }
-        assert!(WaveletConfig::new(3).is_err());
-        assert!(WaveletConfig::new(u32::MAX).is_err());
+        assert!(WaveletConfig::new(3, 0.1, 0.1).is_err());
+        assert!(WaveletConfig::new(u32::MAX, 0.1, 0.1).is_err());
+        for invalid in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(WaveletConfig::new(1, invalid, 0.1).is_err());
+            assert!(WaveletConfig::new(1, 0.1, invalid).is_err());
+        }
     }
 
     #[test]
     fn configures_levels_and_separate_thresholds() {
-        let layout = layout();
-        let mut session = SignalSession::new(&layout, 3);
-        for (time, value) in (0..).zip([1.0, 3.0, 5.0]) {
-            session
-                .hampel_filtered
-                .push_copy(&frame(time, Some(value), Some(value)));
+        for (levels, shrink) in [(1, FRAC_1_SQRT_2), (2, FRAC_1_SQRT_2 + 0.5)] {
+            let mut session = session(WaveletConfig::new(levels, 1.0, 0.5).unwrap());
+            for (seed, value) in (0..).zip([1.0, 3.0, 5.0]) {
+                advance(&mut session, seed, Some(value));
+            }
+            let result = advance(&mut session, 3, Some(7.0));
+            assert!((result.amplitudes()[0].unwrap() - (7.0 - shrink)).abs() < 1e-12);
+            assert!((result.phases()[0].unwrap() - (7.0 - 0.5 * shrink)).abs() < 1e-12);
         }
+    }
 
-        for (levels, expected_shrinkage) in [(1, FRAC_1_SQRT_2), (2, FRAC_1_SQRT_2 + 0.5)] {
-            let mut config = WaveletConfig::new(levels).unwrap();
-            config.amplitude_threshold = 1.0;
-            config.phase_threshold = 0.5;
-            session.wavelet_config = config;
-            let mut current = frame(3, Some(7.0), Some(7.0));
-            wavelet_denoise(&mut current, &session);
-            assert!((current.amplitudes[0].unwrap() - (7.0 - expected_shrinkage)).abs() < 1e-12);
-            assert!((current.phases[0].unwrap() - (7.0 - 0.5 * expected_shrinkage)).abs() < 1e-12);
+    #[test]
+    fn zero_levels_or_thresholds_bypass_denoising() {
+        for (levels, a, p) in [(0, 4.0, 4.0), (1, 0.0, 4.0), (1, 4.0, 0.0)] {
+            let mut session = session(WaveletConfig::new(levels, a, p).unwrap());
+            advance(&mut session, 0, Some(1.0));
+            let result = advance(&mut session, 1, Some(5.0));
+            let amplitude = if levels == 0 || a == 0.0 { 5.0 } else { 3.0 };
+            let phase = if levels == 0 || p == 0.0 { 5.0 } else { 3.0 };
+            assert!((result.amplitudes()[0].unwrap() - amplitude).abs() < 1e-12);
+            assert!((result.phases()[0].unwrap() - phase).abs() < 1e-12);
         }
-
-        session.wavelet_config.amplitude_threshold = 0.0;
-        let mut current = frame(3, Some(7.0), None);
-        wavelet_denoise(&mut current, &session);
-        assert_eq!(current.amplitudes, [Some(7.0)]);
     }
 
     #[test]
     fn pads_the_odd_suffix_after_a_gap_and_preserves_missing_current_samples() {
-        let layout = layout();
-        let mut session = SignalSession::new(&layout, 4);
-        session.wavelet_config.amplitude_threshold = 100.0;
-        let history_values = [Some(100.0), Some(f64::NAN), Some(3.0), Some(5.0)];
-        for (time, value) in (0..).zip(history_values) {
-            session
-                .hampel_filtered
-                .push_copy(&frame(time, value, Some(1.0)));
+        for gap in [None, Some(f64::NAN)] {
+            let mut session = session(WaveletConfig::new(2, 100.0, 100.0).unwrap());
+            for (seed, value) in (0..).zip([gap, Some(3.0), Some(5.0)]) {
+                advance(&mut session, seed, value);
+            }
+            let result = advance(&mut session, 3, Some(7.0));
+            assert!((result.amplitudes()[0].unwrap() - 5.5).abs() < 1e-12);
+            let missing = advance(&mut session, 4, None);
+            assert_eq!(missing.amplitudes()[0], None);
+            assert_eq!(missing.phases()[0], None);
         }
-
-        let mut current = frame(4, Some(7.0), None);
-        wavelet_denoise(&mut current, &session);
-
-        assert!((current.amplitudes[0].unwrap() - 5.5).abs() < 1e-12);
-        assert_eq!(current.phases, [None]);
     }
 
     #[test]
     fn improves_snr_by_at_least_three_db_without_delaying_frames() {
-        let layout = layout();
-        let mut session = SignalSession::new(&layout, 3);
-        let mut input_noise_power = 0.0;
+        let mut session = session(WaveletConfig::default());
         let mut output_noise_power = 0.0;
-        let clean_amplitude = 1.0;
-
-        for index in 0_u64..16 {
-            let time = index * index * 1_000;
-            let noise: f64 = if index.is_multiple_of(2) { 0.1 } else { -0.1 };
-            let noisy_amplitude = clean_amplitude + noise;
-            let input = frame(time, Some(noisy_amplitude), None);
-            let mut denoised = input.clone();
-            wavelet_denoise(&mut denoised, &session);
-            session.hampel_filtered.push_snapshot(input);
-            denoised.validate_for(&layout).unwrap();
-            assert_eq!(denoised.captured_at_ns, time);
-            if index < 3 {
-                assert_eq!(denoised.amplitudes, [Some(noisy_amplitude)]);
+        for seed in 0..16 {
+            let value = if seed % 2 == 0 { 1.1 } else { 0.9 };
+            let output = advance(&mut session, seed, Some(value));
+            if seed < 3 {
+                assert_eq!(output.amplitudes()[0], Some(value));
             }
-            let remaining_noise = denoised.amplitudes[0].unwrap() - clean_amplitude;
-            input_noise_power += noise.powi(2);
-            output_noise_power += remaining_noise.powi(2);
+            output_noise_power += (output.amplitudes()[0].unwrap() - 1.0).powi(2);
         }
-
-        let snr_gain_db = 10.0 * (input_noise_power / output_noise_power).log10();
+        let snr_gain_db = 10.0 * (16.0 * 0.1_f64.powi(2) / output_noise_power).log10();
         assert!(snr_gain_db >= 3.0, "SNR gain was {snr_gain_db:.2} dB");
+    }
+
+    #[test]
+    fn denoises_synthetic_input_after_warmup() {
+        let mut session = session(WaveletConfig::default());
+        for seed in 0..3 {
+            denoise_and_check(seed, &session);
+            advance(&mut session, seed, Some(1.0));
+        }
+        let input = hampel_and_check(3, &session);
+        let result = denoise_and_check(3, &session);
+        assert_ne!(result.amplitudes(), input.amplitudes());
+        assert_ne!(result.phases(), input.phases());
     }
 }
