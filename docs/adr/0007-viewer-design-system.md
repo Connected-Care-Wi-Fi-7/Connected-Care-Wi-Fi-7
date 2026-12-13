@@ -24,7 +24,7 @@ We will keep egui and give the viewer one design system, in `apps/viewer/src/the
 - An optional, uncommitted `config/viewer-theme.toml` overrides any token. A missing file uses the defaults; an invalid file uses the defaults and shows a message. A tuning window (F12) edits the theme live and saves only that file.
 - The top bar, left information panel and right alert rail reserve their own space. A central egui panel draws the top-down vector plan and its labels together through one Bevy camera. A single projection handles pan, zoom, hit tests and display scaling.
 - Alarms follow three priorities adapted from IEC 60601-1-8 (inspiration only): high for possible falls, medium for zone events, low for technical conditions. Each has a colour, an icon shape and a text label. High alarms flash at no more than 3 Hz until acknowledged, or show a steady outline when reduced motion is on.
-- Palette rules: WCAG 2.2 AA contrast (checked by a unit test), Okabe–Ito track colours, and sequential colormaps from one shared function.
+- Palette rules: WCAG 2.2 AA contrast (checked by a unit test), and Okabe–Ito track colours. A sequential colour scale for the occupancy heatmap is left to #31, which adds it together with the layer that draws it.
 
 The viewer uses the existing workspace crates `serde`, `toml`, `cc-sim` and `cc-pipeline`. No new third-party crate is required.
 
