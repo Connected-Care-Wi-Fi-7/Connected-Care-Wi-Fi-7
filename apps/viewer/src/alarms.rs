@@ -1,17 +1,12 @@
-//! Alarm state behind the alert rail: priorities, acknowledgement and
-//! technical conditions. Drawing lives in `ui::alert_rail`.
-//!
-//! Priorities are adapted from IEC 60601-1-8 (inspiration only, no compliance
-//! claim): high for a possible fall, medium for zone events, low for technical
-//! conditions such as a disconnected feed or dropped updates.
+//! Priorities and presentation of the entries in the single session alert log.
+//! Technical events have their own ID space, so they can never confirm a
+//! pipeline delivery, even when the source uses the entire u64 range.
 
-use bevy::prelude::*;
+use std::time::Duration;
+
 use cc_core::{Alert, AlertKind};
 
-use crate::bridge::{AlertReceived, BridgeStats, LatestOccupancy};
-
-/// The rail keeps at most this many alarms; the oldest acknowledged go first.
-pub const MAX_ALARMS: usize = 200;
+use crate::telemetry::LATENCY_TARGET;
 
 /// Highest flash rate allowed, in hertz (WCAG 2.2, 2.3.1).
 pub const MAX_FLASH_HZ: f32 = 3.0;
@@ -45,46 +40,54 @@ pub enum Condition {
     FeedDisconnected,
     /// The bridge dropped state updates because the viewer fell behind.
     UpdatesDropped,
+    /// A state update or an alert exceeded the latency target.
+    OverTarget,
 }
 
-/// One entry in the alert rail.
-#[derive(Clone, Debug, PartialEq)]
+/// Stable key for an action, including when the rail changes under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AlarmId {
+    /// Original pipeline ID, shared with the dashboard sink.
+    Pipeline(u64),
+    /// Local technical event, never reported to the sink.
+    Technical(u64),
+}
+
+impl From<u64> for AlarmId {
+    fn from(id: u64) -> Self {
+        Self::Pipeline(id)
+    }
+}
+
+/// Origin and detail of a single alarm.
+#[derive(Debug, Clone)]
+pub enum Source {
+    /// Keep the original event, including its optional track and zone.
+    Pipeline(Alert),
+    /// Technical conditions have no pipeline alert or track.
+    Technical {
+        /// Sequence number in the viewer.
+        id: u64,
+        /// Which condition triggered this alarm.
+        condition: Condition,
+        /// Session time of the most recent occurrence.
+        session_ns: Option<u64>,
+        /// Number of affected updates.
+        count: u64,
+    },
+}
+
+/// One session log entry and the caregiver's actions on it.
+#[derive(Debug, Clone)]
 pub struct Alarm {
-    /// Unique within this session.
-    pub id: u64,
-    /// How urgent it is.
-    pub priority: Priority,
-    /// Short plain-English title.
-    pub title: String,
-    /// One sentence of detail.
-    pub detail: String,
-    /// Session time in nanoseconds, if known.
-    pub session_ns: Option<u64>,
-    /// The track involved, if any.
-    pub track_id: Option<u64>,
-    /// Set for technical conditions raised by the viewer.
-    pub condition: Option<Condition>,
-    /// How many times it happened; above 1 for merged technical conditions.
-    pub occurrences: u64,
-    /// Whether a caregiver has acknowledged it.
+    /// Original alert or local condition.
+    pub source: Source,
+    /// Measured time to the bridge, if known.
+    pub latency: Option<Duration>,
+    /// True only after explicit acknowledgement.
     pub acknowledged: bool,
-    /// Whether the care-alert pop-up was dismissed without acknowledging.
+    /// Suppress only this fall's notification.
     pub popup_dismissed: bool,
-}
-
-/// All alarms of this session.
-#[derive(Resource, Debug, Default)]
-pub struct Alarms {
-    entries: Vec<Alarm>,
-    next_id: u64,
-    raised: u64,
-    feed_seen: Option<bool>,
-    dropped_seen: u64,
-}
-
-
-fn dropped_detail(count: u64) -> String {
-    format!("{count} map updates were skipped because the viewer fell behind.")
 }
 
 /// Whether a flashing alarm is in its "on" phase at `seconds`. The rate is
@@ -92,29 +95,6 @@ fn dropped_detail(count: u64) -> String {
 pub fn flash_on(seconds: f64, hz: f32) -> bool {
     let hz = f64::from(hz.clamp(0.0, MAX_FLASH_HZ));
     hz <= 0.0 || (seconds * hz).fract() < 0.5
-}
-
-/// Collects alerts and technical conditions into [Alarms].
-pub struct AlarmsPlugin;
-
-impl Plugin for AlarmsPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<Alarms>()
-            .add_systems(Update, collect_alarms);
-    }
-}
-
-fn collect_alarms(
-    mut received: MessageReader<AlertReceived>,
-    stats: Res<BridgeStats>,
-    occupancy: Res<LatestOccupancy>,
-    mut alarms: ResMut<Alarms>,
-) {
-    for AlertReceived(alert) in received.read() {
-        alarms.raise_alert(alert);
-    }
-    let session_ns = occupancy.0.as_ref().map(|frame| frame.timestamp);
-    alarms.observe_feed(&stats, session_ns);
 }
 
 #[cfg(test)]
