@@ -1,118 +1,117 @@
-//! The alerts received this session, newest first, with acknowledgement state.
-//!
-//! The alert panel (`ui.rs`) draws this log; this module holds the state so it
-//! can be tested without a window. History is not kept across restarts.
+//! One bounded session history for alerts from the dashboard sink and local
+//! feed conditions. Display confirmation and human acknowledgement are separate.
 
-use std::collections::VecDeque;
-use std::time::Duration;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::OnceLock,
+    time::Duration,
+};
 
 use bevy::prelude::*;
 use cc_core::Alert;
 
-use crate::bridge::AlertReceived;
+use crate::{
+    alarms::{Alarm, AlarmId, Condition, Priority, Source},
+    bridge::{AlertReceived, BridgeStats, LatestOccupancy},
+    telemetry::within_target,
+};
 
-/// Most alerts kept. Past this, the oldest is dropped so a long session
-/// cannot grow the log without bound.
+/// Total history limit, including acknowledged and technical entries.
 pub const MAX_ALERTS: usize = 1000;
 
-/// One alert as shown in the panel.
-#[derive(Debug, Clone)]
-pub struct AlertEntry {
-    /// The alert as raised by the pipeline.
-    pub alert: Alert,
-    /// Time from the alert's timestamp to its arrival in the viewer, if known.
-    pub latency: Option<Duration>,
-    /// Whether a user has acknowledged the alert.
-    pub acknowledged: bool,
+/// Indices into the newest-first history. Rebuilt only when content or
+/// acknowledgement changes, never as a side effect of a new rendered frame.
+#[derive(Debug, Default)]
+struct Order {
+    rows: Vec<usize>,
+    open: usize,
+    falls: usize,
+    popup: Option<usize>,
 }
 
-/// The session's alerts, newest first.
+/// The alerts for this session. No data persists across restarts.
 #[derive(Resource, Debug, Default)]
 pub struct AlertLog {
-    entries: VecDeque<AlertEntry>,
-    unacknowledged: usize,
+    entries: VecDeque<Alarm>,
+    order: OnceLock<Order>,
+    unconfirmed: HashMap<u64, u64>,
+    deliveries: u64,
+    raised: u64,
     worst_latency: Option<Duration>,
-    /// IDs that arrived and have not yet been drawn by the alert panel,
-    /// oldest first.
-    unconfirmed: VecDeque<u64>,
+    connected: Option<bool>,
+    dropped: u64,
+    slow: bool,
 }
 
 impl AlertLog {
-    /// Adds a new, unacknowledged alert at the front of the log.
-    ///
-    /// An alert whose ID is already in the log is not added again: a sink
-    /// that retries after a missed confirmation resends the same alert. Either
-    /// way the ID waits until the panel draws its row.
+    /// A retried ID requests another confirmation without creating or reopening an alert.
     pub fn push(&mut self, alert: Alert, latency: Option<Duration>) {
-        if !self.unconfirmed.contains(&alert.id) {
-            self.unconfirmed.push_back(alert.id);
-            // Rows that are never drawn are never confirmed; keep this as
-            // bounded as the log.
-            if self.unconfirmed.len() > MAX_ALERTS {
-                self.unconfirmed.pop_front();
-            }
-        }
-        if self.entries.iter().any(|e| e.alert.id == alert.id) {
+        self.deliveries += 1;
+        self.unconfirmed.entry(alert.id).or_insert(self.deliveries);
+        if self
+            .entries
+            .iter()
+            .any(|e| e.pipeline_id() == Some(alert.id))
+        {
             return;
         }
         self.worst_latency = self.worst_latency.max(latency);
-        self.entries.push_front(AlertEntry {
-            alert,
+        if within_target(latency) == Some(false) {
+            self.technical(Condition::OverTarget, Some(alert.timestamp), 1, latency);
+        }
+        self.insert(Source::Pipeline(alert), latency);
+    }
+
+    fn insert(&mut self, source: Source, latency: Option<Duration>) {
+        self.order.take();
+        self.raised += 1;
+        self.entries.push_front(Alarm {
+            source,
             latency,
             acknowledged: false,
+            popup_dismissed: false,
         });
-        self.unacknowledged += 1;
-        if self.entries.len() > MAX_ALERTS
-            && let Some(oldest) = self.entries.pop_back()
-            && !oldest.acknowledged
-        {
-            self.unacknowledged -= 1;
-        }
-    }
-
-    /// Acknowledges the alert with this ID. Returns `false` if no
-    /// unacknowledged alert has that ID.
-    pub fn acknowledge(&mut self, id: u64) -> bool {
-        let entry = self
-            .entries
-            .iter_mut()
-            .find(|e| e.alert.id == id && !e.acknowledged);
-        match entry {
-            Some(entry) => {
-                entry.acknowledged = true;
-                self.unacknowledged -= 1;
-                true
+        if self.entries.len() > MAX_ALERTS {
+            // Prefer the oldest acknowledged entry, then routine entries. Never
+            // evict an open fall for a zone entry or a technical condition.
+            let oldest = self
+                .entries
+                .iter()
+                .rposition(|a| a.acknowledged)
+                .or_else(|| {
+                    self.entries
+                        .iter()
+                        .rposition(|a| a.priority() != Priority::High)
+                })
+                .unwrap_or(MAX_ALERTS);
+            if let Some(id) = self.entries.remove(oldest).and_then(|a| a.pipeline_id()) {
+                self.unconfirmed.remove(&id);
             }
-            None => false,
         }
     }
 
-    /// All entries, newest first.
-    pub fn entries(&self) -> &VecDeque<AlertEntry> {
+    /// Chronological log, newest event first.
+    pub fn entries(&self) -> &VecDeque<Alarm> {
         &self.entries
     }
 
-    /// Number of alerts not yet acknowledged.
-    pub fn unacknowledged(&self) -> usize {
-        self.unacknowledged
+    /// Total since launch, including events no longer retained.
+    pub fn raised(&self) -> u64 {
+        self.raised
     }
 
-    /// Takes the waiting IDs among `drawn`, the alerts whose rows the panel
-    /// has just drawn, so it can confirm them as displayed. Alerts that were
-    /// not drawn (scrolled out of view or hidden by a filter) keep waiting.
+    /// Confirm each waiting ID once, only when its card was actually visible.
     pub fn confirm_drawn(&mut self, drawn: &[u64]) -> Vec<u64> {
-        let mut confirmed = Vec::new();
-        self.unconfirmed.retain(|id| {
-            let shown = drawn.contains(id);
-            if shown {
-                confirmed.push(*id);
-            }
-            !shown
-        });
-        confirmed
+        // Preserve delivery order, even when priority order is different.
+        let mut ready: Vec<_> = drawn
+            .iter()
+            .filter_map(|id| self.unconfirmed.remove(id).map(|seq| (seq, *id)))
+            .collect();
+        ready.sort_unstable();
+        ready.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// The highest alert latency seen this session, if any was measured.
+    /// Worst alert latency measured over the whole session, excluding state frames.
     pub fn worst_latency(&self) -> Option<Duration> {
         self.worst_latency
     }
