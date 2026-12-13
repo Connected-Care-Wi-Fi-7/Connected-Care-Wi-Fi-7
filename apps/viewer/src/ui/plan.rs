@@ -121,6 +121,128 @@ impl Plan {
         }
     }
 
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        theme: &Theme,
+        feed: &Feed,
+        log: &AlertLog,
+        panels: &mut PanelVisibility,
+        mode: ViewMode,
+    ) {
+        let rect = ui.max_rect();
+        let h = theme.control();
+        if rect.width() < h * 3.0 || rect.height() < h * 3.0 {
+            return;
+        }
+        let p = ui.painter_at(rect);
+        p.rect(
+            rect,
+            theme.radius(),
+            theme.surface.raised.egui(),
+            Stroke::new(1.0, theme.line.subtle.egui()),
+            StrokeKind::Inside,
+        );
+        let inset = theme.inset().min(rect.width() * 0.045);
+        let inner = rect.shrink(inset);
+        let viewport = inner.shrink2(vec2(0.0, h + theme.space(1.0)));
+        let dimensions =
+            viewport.width() > theme.size.body * 23.0 && viewport.height() > theme.size.body * 15.0;
+        let margin = theme.size.body * if dimensions { 3.3 } else { 1.35 };
+        let available = viewport.shrink(margin);
+        if !available.is_positive() {
+            return;
+        }
+        let base = Projection::fit(available, feed.room.footprint());
+        if !base.scale.is_finite() || base.scale <= 0.0 {
+            return;
+        }
+        let projection = self.navigate(ui, theme, viewport, base, feed);
+        let area = p.with_clip_rect(viewport);
+        blueprint(&area, theme, projection, &feed.room, self.grid, dimensions);
+        map_labels::show(ui, &area, theme, projection, feed, log, self);
+        self.tools(ui, theme, inner, panels);
+        scale_bar(&p, theme, inner, projection.scale);
+
+        if mode == ViewMode::Engineering && inner.width() > theme.size.body * 32.0 {
+            let hovered = ui
+                .input(|input| input.pointer.hover_pos())
+                .filter(|point| viewport.contains(*point) && projection.floor.contains(*point));
+            let text = if let Some(point) = hovered {
+                let local = (point - projection.floor.left_bottom()) / projection.scale;
+                let [x, y] = feed.room.project_position(Vec3::new(local.x, 0., local.y));
+                format!("{x:.2}, {y:.2} m")
+            } else {
+                format!("{} m grid", feed.room.voxel_size)
+            };
+            p.text(
+                inner.center_bottom() - vec2(0.0, h * 0.5),
+                Align2::CENTER_CENTER,
+                text,
+                theme.mono(),
+                theme.text.muted.egui(),
+            );
+        }
+    }
+
+    fn navigate(
+        &mut self,
+        ui: &Ui,
+        theme: &Theme,
+        rect: Rect,
+        base: Projection,
+        feed: &Feed,
+    ) -> Projection {
+        let drag = ui.interact(rect, ui.id().with("navigate"), Sense::click_and_drag());
+        let now = feed.time.elapsed_secs_f64();
+        if let Some(selection) = self.selection {
+            let point = match selection {
+                Selection::Track(id) => feed.trails.0.get(&id).map(|t| t.position(now, theme)),
+                Selection::AccessPoint(i) => feed.room.access_points().get(i).copied(),
+                Selection::Receiver(i) => feed.room.receivers.get(i).map(|(_, p)| *p),
+            };
+            if let Some(point) = point {
+                self.offset = (base.project(feed.room.centre()) - base.project(point)) * self.zoom;
+            } else {
+                self.reset();
+            }
+        }
+        if drag.double_clicked() {
+            self.reset();
+        }
+        if let Some(pointer) = drag.hover_pos() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta().y);
+            if wheel.abs() > 0.01 {
+                self.selection = None;
+                self.zoom_by((wheel * 0.004).exp(), pointer - rect.center());
+            }
+        }
+        let panning = drag.dragged() && self.zoom > 1.0;
+        if panning {
+            self.selection = None;
+            self.offset += drag.drag_delta();
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if drag.hovered() && self.zoom > 1.0 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        let limit = base.floor.size() * ((self.zoom - 1.0) * 0.5);
+        self.offset = self.offset.clamp(-limit, limit);
+        let duration = if panning { 0.0 } else { theme.motion() };
+        self.displayed.advance(
+            CameraPose {
+                zoom: self.zoom,
+                offset: self.offset,
+            },
+            feed.time.delta_secs(),
+            duration,
+        );
+        let CameraPose { zoom, offset } = self.displayed;
+        Projection {
+            floor: Rect::from_center_size(base.floor.center() + offset, base.floor.size() * zoom),
+            scale: base.scale * zoom,
+        }
+    }
+
 }
 
 #[cfg(test)]
