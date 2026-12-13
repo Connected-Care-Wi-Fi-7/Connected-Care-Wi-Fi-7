@@ -1,65 +1,156 @@
-//! Right alert rail (Figma alert cards) and the care-alert pop-up for possible falls.
+//! Bounded, virtualised alert feed. The visible title of an alert is the
+//! delivery boundary. egui also prepares an extra, offscreen row for scrolling.
 
-use bevy_egui::egui::{
-    self, Align, CornerRadius, Frame, Grid, Layout, Margin, RichText, Stroke, Ui, pos2,
-};
+use bevy_egui::egui::{self, Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use super::widgets::{self, ButtonKind, Tone};
+use super::{icons::Icon, telemetry, widgets};
 use crate::{
-    alarms::{Alarm, Alarms, Priority, flash_on},
+    alarms::{Alarm, Priority, flash_on},
+    alert_log::AlertLog,
     theme::{Theme, TypeStep},
 };
 
-pub(super) fn show(ui: &mut Ui, theme: &Theme, alarms: &mut Alarms, now: f64, max_height: f32) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Alerts")
-                .font(theme.strong(TypeStep::Panel))
-                .color(theme.accent.selection.egui()),
-        );
-        let open = alarms.unacknowledged();
-        let tone = if alarms.unacknowledged_high() > 0 {
-            Tone::Danger
-        } else if open > 0 {
-            Tone::Normal
-        } else {
-            Tone::Muted
-        };
-        widgets::chip(ui, theme, &format!("{open} open"), tone);
-    });
-    ui.label(widgets::muted(
-        theme,
-        "Possible falls stay on top until acknowledged.",
-    ));
-    if alarms.has_unacknowledged_routine()
-        && widgets::button(ui, theme, "Acknowledge medium and low", ButtonKind::Soft)
-            .on_hover_text("Possible falls are always acknowledged one at a time.")
-            .clicked()
-    {
-        alarms.acknowledge_routine();
-    }
-    ui.add_space(theme.space(1.0));
+#[derive(Default)]
+pub(super) struct Rail {
+    all: bool,
+    jump: bool,
+    /// On short windows, expand one pane at a time so actions stay reachable.
+    pub(super) metrics_expanded: bool,
+}
 
-    let ordered = alarms.ordered();
-    if ordered.is_empty() {
-        ui.label(widgets::muted(theme, "No alerts this session."));
-        return;
+impl Rail {
+    pub(super) fn show_open(&mut self) {
+        self.all = false;
+        self.jump = true;
+        self.metrics_expanded = false;
     }
-    let mut acknowledged = None;
-    egui::ScrollArea::vertical()
-        .id_salt("alert-rail")
-        .max_height(max_height)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            for alarm in ordered {
-                if card(ui, theme, alarm, now) {
-                    acknowledged = Some(alarm.id);
+
+    /// Return only the pipeline IDs actually shown on this pass.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        theme: &Theme,
+        log: &mut AlertLog,
+        now: f64,
+    ) -> Vec<u64> {
+        ui.spacing_mut().item_spacing.y = theme.space(1.5).clamp(8.0, 16.0);
+        let w = ui.available_width();
+        let h = theme.control();
+        let (head, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let title = ui.painter().text(
+            head.left_center(),
+            Align2::LEFT_CENTER,
+            "Alerts",
+            theme.strong(TypeStep::Panel),
+            theme.text.primary.egui(),
+        );
+        let count = log.unacknowledged();
+        let high = log.unacknowledged_high() > 0;
+        let ink = if high {
+            theme.alarm.high
+        } else {
+            theme.accent.selection
+        };
+        let fill = if high {
+            theme.alarm.high_soft
+        } else {
+            theme.accent.tint
+        };
+        let size = theme.size.body;
+        let badge = Rect::from_center_size(
+            title.right_center() + vec2(size * 1.9, 0.0),
+            vec2(
+                size * (1.1 + count.to_string().len() as f32 * 0.68),
+                size * 1.65,
+            ),
+        );
+        ui.painter()
+            .rect_filled(badge, theme.size.radius * 0.75, fill.egui());
+        ui.painter().text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            count.to_string(),
+            theme.strong(TypeStep::Meta),
+            ink.egui(),
+        );
+
+        let menu = widgets::tool(
+            ui,
+            theme,
+            Rect::from_center_size(head.right_center() - vec2(h * 0.5, 0.0), vec2(h, h)),
+            Icon::More,
+            "Alert actions",
+        );
+        egui::Popup::menu(&menu).show(|ui| {
+            if ui.button("Jump to open alerts").clicked() {
+                self.show_open();
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    log.has_unacknowledged_routine(),
+                    egui::Button::new("Acknowledge medium and low"),
+                )
+                .clicked()
+            {
+                log.acknowledge_routine();
+                ui.close();
+            }
+            ui.label(widgets::muted(theme, "Acknowledge each fall separately."));
+        });
+        let (tabs, _) = ui.allocate_exact_size(vec2(w, h + 4.0), Sense::hover());
+        if widgets::segmented(
+            ui,
+            theme,
+            tabs,
+            "filter",
+            ["Open", "All alerts"],
+            &mut self.all,
+        ) {
+            self.jump = true;
+        }
+        let total = if self.all {
+            log.entries().len()
+        } else {
+            log.unacknowledged()
+        };
+        if total == 0 {
+            empty(ui, theme, self.all);
+            return Vec::new();
+        }
+        let mut scroll = egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
+            .id_salt("alert-cards");
+        if self.jump {
+            scroll = scroll.vertical_scroll_offset(0.0);
+            self.jump = false;
+        }
+        let mut acknowledge = None;
+        let mut drawn = Vec::new();
+        let height = card_height(theme);
+        scroll.show_rows(ui, height, total, |ui, rows| {
+            for alarm in log.ordered().skip(rows.start).take(rows.len()) {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+                if !ui.is_rect_visible(rect) {
+                    continue;
                 }
-                ui.add_space(theme.space(1.0));
+                let (title, clicked) = card(ui, theme, rect, alarm, now);
+                if ui.clip_rect().contains_rect(title)
+                    && let Some(id) = alarm.pipeline_id()
+                {
+                    drawn.push(id);
+                }
+                if clicked {
+                    acknowledge = Some(alarm.id());
+                }
             }
         });
-    if let Some(id) = acknowledged {
-        alarms.acknowledge(id);
+        if let Some(id) = acknowledge {
+            log.acknowledge(id);
+        }
+        drawn
     }
 }
 
