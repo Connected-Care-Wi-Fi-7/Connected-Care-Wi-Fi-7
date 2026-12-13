@@ -1,4 +1,4 @@
-# Colours come only from the viewer theme (apps/viewer/src/theme.rs, ADR 0006).
+# Colours come only from the viewer theme (apps/viewer/src/theme.rs, ADR 0007).
 # theme.rs is the one module that allows these constructors.
 disallowed-methods = [
     { path = "ecolor::Color32::from_rgb", reason = "use a theme token (apps/viewer/src/theme.rs)" },

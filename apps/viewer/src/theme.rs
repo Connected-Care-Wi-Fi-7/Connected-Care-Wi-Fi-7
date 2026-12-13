@@ -1,6 +1,6 @@
 //! Design tokens for the viewer: every colour, size, spacing and behaviour value.
 //!
-//! The defaults are the Connected Care Figma design (ADR 0006). An optional
+//! The defaults are the Connected Care Figma design (ADR 0007). An optional
 //! local file, [DEFAULT_PATH], overrides any of them, and the tuning panel
 //! (F12) edits them live and saves them back to that file.
 //!
@@ -56,6 +56,8 @@ pub mod limits {
     pub const HEATMAP_OPACITY: RangeInclusive<f32> = 0.2..=1.0;
     /// Draw every Nth voxel grid line.
     pub const GRID_EVERY: RangeInclusive<u32> = 1..=8;
+    /// Duration of layout and selection transitions in milliseconds.
+    pub const MOTION_MS: RangeInclusive<u32> = 0..=400;
 }
 
 /// An sRGB colour token, written as `"#rrggbb"` in the theme file.
@@ -73,16 +75,15 @@ impl Rgb {
         egui::Color32::from_rgb(r, g, b)
     }
 
-    /// The colour with an alpha (0 transparent, 255 opaque) for egui.
+    /// Premultiply in linear light. The Bevy egui shader decodes vertex
+    /// colours from sRGB before blending into the window's sRGB target.
+    /// Premultiplying in sRGB instead turns a translucent white veil grey.
     pub fn egui_alpha(self, alpha: u8) -> egui::Color32 {
-        let [r, g, b] = self.0;
-        egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)
-    }
-
-    /// The colour for Bevy materials and gizmos.
-    pub fn bevy(self) -> Color {
-        let [r, g, b] = self.0;
-        Color::srgb_u8(r, g, b)
+        let [r, g, b] = self.0.map(|channel| {
+            let linear = egui::ecolor::linear_f32_from_gamma_u8(channel);
+            egui::ecolor::gamma_u8_from_linear_f32(linear * f32::from(alpha) / 255.0)
+        });
+        egui::Color32::from_rgba_premultiplied(r, g, b, alpha)
     }
 
     fn parse(text: &str) -> Option<Self> {
@@ -415,12 +416,15 @@ impl Default for Alarm {
 pub struct Status {
     /// Connected feed and healthy telemetry.
     pub ok: Rgb,
+    /// Text for a missed latency target or a configuration problem.
+    pub warning: Rgb,
 }
 
 impl Default for Status {
     fn default() -> Self {
         Self {
             ok: Rgb::hex(0x0066cc),
+            warning: Rgb::hex(0x885400),
         }
     }
 }
@@ -447,7 +451,7 @@ impl Default for Size {
             body: 14.0,
             spacing: 8.0,
             radius: 8.0,
-            left_panel_width: 260.0,
+            left_panel_width: 320.0,
             right_panel_width: 320.0,
         }
     }
@@ -461,6 +465,8 @@ pub struct Behaviour {
     pub flash_hz: f32,
     /// Replace flashing with a steady outline.
     pub reduced_motion: bool,
+    /// Time to transition panels, focus and controls. Zero for instant changes.
+    pub motion_ms: u32,
     /// How many past positions each track trail keeps.
     pub trail_frames: u32,
     /// Time window the heatmap legend covers, in seconds.
@@ -478,6 +484,7 @@ impl Default for Behaviour {
         Self {
             flash_hz: 2.0,
             reduced_motion: false,
+            motion_ms: 180,
             trail_frames: 30,
             heatmap_window_s: 60.0,
             heatmap_opacity: 0.75,
@@ -514,13 +521,15 @@ pub struct Theme {
     pub behaviour: Behaviour,
 }
 
-/// Steps of the type scale, after the Figma design (13 / 14 / 20 / 24 / 28 at body 14).
+/// Steps of the type scale, after the Figma design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeStep {
     /// Meta text, chips and section labels.
     Meta,
     /// Body text.
     Body,
+    /// Section and small card headings.
+    Section,
     /// Panel titles.
     Panel,
     /// Card titles.
@@ -654,6 +663,11 @@ impl Theme {
         )?;
         check("behaviour.flash_hz", behaviour.flash_hz, &limits::FLASH_HZ)?;
         check(
+            "behaviour.motion_ms",
+            behaviour.motion_ms,
+            &limits::MOTION_MS,
+        )?;
+        check(
             "behaviour.trail_frames",
             behaviour.trail_frames,
             &limits::TRAIL_FRAMES,
@@ -691,7 +705,7 @@ impl Theme {
     }
 
     /// Every colour token with its name, for the tuning panel.
-    pub fn colours_mut(&mut self) -> [(&'static str, &mut Rgb); 21] {
+    pub fn colours_mut(&mut self) -> [(&'static str, &mut Rgb); 22] {
         let Self {
             surface,
             line,
@@ -724,6 +738,7 @@ impl Theme {
             ("alarm.medium", &mut alarm.medium),
             ("alarm.low", &mut alarm.low),
             ("status.ok", &mut status.ok),
+            ("status.warning", &mut status.warning),
         ]
     }
 
@@ -743,6 +758,33 @@ impl Theme {
             ("Muted text on panel", t.muted, s.panel, TEXT_CONTRAST),
             ("Muted text on canvas", t.muted, s.canvas, TEXT_CONTRAST),
             ("Muted text on raised", t.muted, s.raised, TEXT_CONTRAST),
+            ("Muted text on tint", t.muted, a.tint, TEXT_CONTRAST),
+            (
+                "Warning on panel",
+                self.status.warning,
+                s.panel,
+                TEXT_CONTRAST,
+            ),
+            (
+                "Warning on raised",
+                self.status.warning,
+                s.raised,
+                TEXT_CONTRAST,
+            ),
+            (
+                "Warning on canvas",
+                self.status.warning,
+                s.canvas,
+                TEXT_CONTRAST,
+            ),
+            ("Medium priority text", al.medium, s.panel, TEXT_CONTRAST),
+            ("Low priority text", al.low, s.panel, TEXT_CONTRAST),
+            (
+                "Room edge on raised",
+                self.line.strong,
+                s.raised,
+                GRAPHIC_CONTRAST,
+            ),
             ("Accent text on panel", a.selection, s.panel, TEXT_CONTRAST),
             (
                 "Accent text on raised",
@@ -819,6 +861,7 @@ impl Theme {
         let ratio = match step {
             TypeStep::Meta => 13.0 / 14.0,
             TypeStep::Body => 1.0,
+            TypeStep::Section => 16.0 / 14.0,
             TypeStep::Panel => 20.0 / 14.0,
             TypeStep::Card => 24.0 / 14.0,
             TypeStep::Page => 28.0 / 14.0,
@@ -847,6 +890,35 @@ impl Theme {
     /// `steps` spacing units, in points.
     pub fn space(&self, steps: f32) -> f32 {
         self.size.spacing * steps
+    }
+
+    /// Duration in seconds. Reduced motion takes priority over custom timing.
+    pub fn motion(&self) -> f32 {
+        if self.behaviour.reduced_motion {
+            0.0
+        } else {
+            self.behaviour.motion_ms as f32 / 1000.0
+        }
+    }
+
+    /// Height of an action or map tool, independent of window scale.
+    pub fn control(&self) -> f32 {
+        (self.size.body + self.space(2.5)).clamp(32.0, 44.0)
+    }
+
+    /// Common inset for cards and panel content.
+    pub fn inset(&self) -> f32 {
+        self.space(2.5).clamp(12.0, 24.0)
+    }
+
+    /// A small shadow for the raised selection in a segmented control.
+    pub fn control_shadow(&self) -> egui::Shadow {
+        egui::Shadow {
+            offset: [0, 1],
+            blur: 3,
+            spread: 0,
+            color: self.surface.shadow.egui_alpha(28),
+        }
     }
 
     /// Corner radius of cards, buttons and windows.
@@ -880,6 +952,7 @@ impl Theme {
 
         let mut style = egui::Style {
             visuals: egui::Visuals::light(),
+            animation_time: self.motion(),
             ..Default::default()
         };
         style.text_styles = [
@@ -893,10 +966,14 @@ impl Theme {
 
         let unit = self.size.spacing;
         let spacing = &mut style.spacing;
+        // Keep the last visible line legible and let the scroll thumb
+        // indicate overflow instead of darkening the text.
+        spacing.scroll.fade.strength = 0.0;
         spacing.item_spacing = egui::vec2(unit, unit * 0.75);
         spacing.button_padding = egui::vec2(unit * 1.5, unit * 0.5);
         // WCAG 2.2 (2.5.8): targets at least 24 x 24.
-        spacing.interact_size.y = spacing.interact_size.y.max(24.0);
+        spacing.interact_size.y = (self.size.body + self.space(1.5)).max(24.0);
+        spacing.interact_size.x = spacing.interact_size.x.max(24.0);
         spacing.window_margin = egui::Margin::same((unit * 2.0) as i8);
         spacing.menu_margin = egui::Margin::same(unit as i8);
 
@@ -921,8 +998,8 @@ impl Theme {
             color: self.surface.shadow.egui_alpha(20),
         };
         visuals.hyperlink_color = self.accent.selection.egui();
-        visuals.warn_fg_color = self.alarm.medium.egui();
-        visuals.error_fg_color = self.alarm.high.egui();
+        visuals.warn_fg_color = self.status.warning.egui();
+        visuals.error_fg_color = self.status.warning.egui();
         visuals.selection.bg_fill = self.accent.tint.egui();
         visuals.selection.stroke = Stroke::new(1.0, self.accent.selection.egui());
         visuals.slider_trailing_fill = true;
@@ -1241,16 +1318,25 @@ mod tests {
         let steps = [
             TypeStep::Meta,
             TypeStep::Body,
+            TypeStep::Section,
             TypeStep::Panel,
             TypeStep::Card,
             TypeStep::Page,
         ];
         assert_eq!(
             steps.map(|s| theme.text_size(s)),
-            [13.0, 14.0, 20.0, 24.0, 28.0]
+            [13.0, 14.0, 16.0, 20.0, 24.0, 28.0]
         );
         theme.size.body = 16.0;
         assert_eq!(theme.text_size(TypeStep::Panel), 23.0);
+    }
+
+    #[test]
+    fn reduced_motion_disables_egui_transitions_too() {
+        let mut theme = Theme::default();
+        assert!(theme.egui_style().animation_time > 0.0);
+        theme.behaviour.reduced_motion = true;
+        assert_eq!(theme.egui_style().animation_time, 0.0);
     }
 
     #[test]
