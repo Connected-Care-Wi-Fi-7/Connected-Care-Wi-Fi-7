@@ -242,6 +242,120 @@ fn layout(
     Ok(())
 }
 
+fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &mut Controls) {
+    let ViewState {
+        theme,
+        file,
+        panels,
+        mode,
+        log,
+    } = view;
+    let width = root.available_width();
+    let now = feed.time.elapsed_secs_f64();
+    root.painter()
+        .rect_filled(root.max_rect(), 0.0, theme.surface.canvas.egui());
+    let status = top_bar::Status {
+        stats: &feed.stats,
+        feed_name: feed.name.0,
+        session_ns: feed.session_ns(),
+        theme_message: file.message.as_deref(),
+        alarms: log,
+    };
+    if top_bar::show(root, theme, &status, mode, panels) {
+        controls.rail.show_open();
+    }
+    let gap = if width < 1100.0 {
+        theme.space(1.5).clamp(8.0, 14.0)
+    } else {
+        theme.inset()
+    };
+    let gap = gap.round();
+    let bounds = root.available_rect_before_wrap().shrink(gap);
+    if !bounds.is_positive() {
+        return;
+    }
+    let mut content = root.new_child(egui::UiBuilder::new().max_rect(bounds));
+    let ui = &mut content;
+    ui.set_clip_rect(bounds);
+    let mut left = panels.visible(PanelId::Information, width, theme);
+    let alerts = panels.visible(PanelId::Alerts, width, theme);
+    let telemetry = panels.visible(PanelId::Telemetry, width, theme);
+    let mut right = alerts || telemetry;
+    let small = compact(width, theme);
+    let side_space = width
+        - gap * 4.0
+        - if small {
+            width * 0.38
+        } else {
+            (width * 0.44).clamp(340.0, 640.0)
+        };
+    let right_w = theme
+        .size
+        .right_panel_width
+        .min(if small {
+            side_space
+        } else {
+            side_space - 240.0
+        })
+        .max(240.0);
+    let left_w = theme
+        .size
+        .left_panel_width
+        .min(if small {
+            side_space
+        } else {
+            side_space - right_w
+        })
+        .max(200.0);
+
+    let info = egui::Panel::left("information")
+        .exact_size(left_w.round() + gap)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(widgets::panel_frame(theme).outer_margin(egui::Margin {
+            right: widgets::margin(gap),
+            ..default()
+        }));
+    let info_content =
+        |ui: &mut egui::Ui| info_panel::show(ui, theme, feed, log, &mut controls.plan, **mode);
+    if small {
+        if left {
+            info.show(ui, info_content);
+        }
+    } else {
+        info.show_collapsible(ui, &mut left, info_content);
+    }
+
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            controls.plan.show(ui, theme, feed, log, panels, **mode);
+        });
+
+    if panels.tuning {
+        let mut draft = (**theme).clone();
+        tuning::show(
+            root.ctx(),
+            &mut draft,
+            file,
+            &mut panels.tuning,
+            &mut controls.tuning_status,
+        );
+        if draft != **theme {
+            **theme = draft;
+        }
+    }
+    alerts::popup(
+        root.ctx(),
+        theme,
+        log,
+        now,
+        feed.name.0,
+        panels,
+        &mut controls.rail,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
