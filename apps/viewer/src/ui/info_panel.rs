@@ -88,50 +88,129 @@ pub(super) fn show(ui: &mut Ui, theme: &Theme, room: &Room, tracks: &[Track], al
         });
 }
 
-/// The shared heatmap colormap as a gradient bar.
+fn section(ui: &mut Ui, theme: &Theme, label: &str) {
+    ui.add_space(theme.space(0.85));
+    ui.separator();
+    ui.add_space(theme.space(0.5));
+    ui.label(
+        egui::RichText::new(label)
+            .font(theme.strong(TypeStep::Body))
+            .color(theme.text.primary.egui()),
+    );
+}
+
+fn item(
+    ui: &mut Ui,
+    theme: &Theme,
+    plan: &mut Plan,
+    selection: Selection,
+    name: &str,
+    position: [f64; 2],
+) {
+    let body = theme.size.body;
+    let (r, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme.control() + theme.space(0.5)),
+        Sense::hover(),
+    );
+    let selected = plan.selection == Some(selection);
+    let response = ui
+        .interact(r, ui.id().with(selection), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = widgets::feedback(ui, theme, &response, name);
+    let p = ui.painter();
+    let fill = if selected {
+        theme.accent.tint
+    } else {
+        theme.surface.panel.mix(theme.surface.raised, hover)
+    };
+    if selected || hover > 0.0 {
+        p.rect_filled(r, theme.radius(), fill.egui());
+    }
+    let c = r.left_center() + vec2(body, 0.0);
+    match selection {
+        Selection::Track(id) => {
+            p.circle_filled(c, body * 0.4, track_colour(id).egui());
+            p.circle_stroke(c, body * 0.42, Stroke::new(1.5, theme.text.primary.egui()));
+        }
+        Selection::AccessPoint(_) => {
+            Icon::Signal.paint(p, c, body * 1.45, theme.marker.access_point.egui())
+        }
+        Selection::Receiver(_) => {
+            Icon::Receiver.paint(p, c, body * 1.45, theme.marker.receiver.egui())
+        }
+    }
+    let [x, y] = position;
+    let coords = format!("{x:.1}, {y:.1} m");
+    let ink = if selected || response.hovered() {
+        theme.accent.selection
+    } else {
+        theme.text.primary
+    };
+    let label = r.with_min_x(c.x + body * 1.3);
+    let end = if r.width() >= body * 12.0 {
+        let g = p.layout_no_wrap(coords.clone(), theme.mono(), theme.text.muted.egui());
+        if g.size().x < label.width() * 0.6 {
+            let start =
+                label.right_center() - vec2(g.size().x + theme.space(0.5), g.size().y * 0.5);
+            p.galley(start, g, theme.text.muted.egui());
+            start.x - theme.space(0.5)
+        } else {
+            label.right()
+        }
+    } else {
+        label.right()
+    };
+    widgets::line(
+        p,
+        label.with_max_x(end),
+        name,
+        theme.strong(TypeStep::Body),
+        ink.egui(),
+    );
+    if response.clicked() {
+        plan.select(selection);
+    }
+    response.on_hover_text(format!(
+        "{name} · {coords}\nClick to focus or return to the room."
+    ));
+}
+
 fn heatmap_legend(ui: &mut Ui, theme: &Theme) {
-    let behaviour = &theme.behaviour;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
-    let painter = ui.painter();
+    let b = &theme.behaviour;
+    let (r, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme.size.body * 0.8),
+        Sense::hover(),
+    );
     let steps = 48;
-    for step in 0..steps {
-        let (from, to) = (step as f32 / steps as f32, (step + 1) as f32 / steps as f32);
-        let sample = behaviour
-            .colormap
-            .sample((step as f32 + 0.5) / steps as f32);
-        // Drawn opaque, as the heatmap will look over the white floor.
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let next = (i + 1) as f32 / steps as f32;
         let colour = theme
             .surface
             .panel
-            .mix(sample, behaviour.heatmap_opacity)
-            .egui();
+            .mix(b.colormap.sample(t), b.heatmap_opacity);
         let slice = Rect::from_min_max(
-            pos2(rect.left() + rect.width() * from, rect.top()),
-            pos2(rect.left() + rect.width() * to, rect.bottom()),
+            pos2(r.left() + r.width() * t, r.top()),
+            pos2(r.left() + r.width() * next, r.bottom()),
         );
-        painter.rect_filled(slice, CornerRadius::ZERO, colour);
+        ui.painter().rect_filled(slice, 0.0, colour.egui());
     }
-    painter.rect_stroke(
-        rect,
-        CornerRadius::ZERO,
+    ui.painter().rect_stroke(
+        r,
+        0.0,
         Stroke::new(1.0, theme.line.subtle.egui()),
-        StrokeKind::Outside,
+        StrokeKind::Inside,
     );
-    ui.horizontal(|ui| {
-        ui.label(widgets::muted(theme, "Never"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(widgets::muted(
-                theme,
-                format!("{:.0} s", behaviour.heatmap_window_s),
-            ));
-        });
-    });
-    ui.label(widgets::muted(
-        theme,
-        format!(
-            "{}: time occupied in the last {:.0} s. Shown once the heatmap (#31) lands.",
-            behaviour.colormap.label(),
-            behaviour.heatmap_window_s
-        ),
+    response.on_hover_text(format!(
+        "{} · Colour preview for time occupied",
+        b.colormap.label()
     ));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(widgets::muted(theme, b.colormap.label()));
+        ui.label(widgets::number(
+            theme,
+            format!("0 – {:.0} s", b.heatmap_window_s),
+            widgets::Tone::Muted,
+        ));
+    });
 }
