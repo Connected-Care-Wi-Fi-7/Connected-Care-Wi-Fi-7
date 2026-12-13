@@ -1,89 +1,81 @@
-//! 2D user interface drawn with egui (see ADR 0004).
-//!
-//! A telemetry panel and the alert feed (#30). The zone editor (#29) adds its
-//! own panel here.
+//! Care notification for the newest open possible fall. Dismissing and
+//! navigating leave its card active. Only an explicit acknowledgement clears it.
 
-use std::time::Duration;
+use bevy_egui::egui::{self, Align2, Frame, Margin, RichText, Stroke, Ui, vec2};
 
-use bevy::{
-    camera::CameraUpdateSystems,
-    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
-    prelude::*,
-    transform::TransformSystems,
-    window::PrimaryWindow,
+use super::{
+    PanelId, PanelVisibility,
+    alert_rail::Rail,
+    widgets::{self, ButtonKind},
 };
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
-use cc_core::AlertKind;
-
 use crate::{
-    alert_log::{AlertEntry, AlertLog},
-    bridge::{BridgeStats, LatestOccupancy, LatestTracks},
-    dashboard_sink::AlertConfirmations,
-    scene::{AP_RGB, PERSON_RGB, Room},
-    telemetry::{InputRate, LATENCY_TARGET, within_target},
+    alarms::{Alarm, Priority, flash_on},
+    alert_log::AlertLog,
+    theme::{Theme, TypeStep},
 };
 
-/// Colour for fall alerts, which must stand out from everything else. Used
-/// for nothing else, so red always means a possible fall.
-const FALL_COLOUR: egui::Color32 = egui::Color32::from_rgb(220, 50, 47);
-/// Colour for a latency within the target.
-const OK_COLOUR: egui::Color32 = egui::Color32::from_rgb(60, 160, 80);
-/// Colour for a latency over the target: a warning, not an alarm.
-const WARNING_COLOUR: egui::Color32 = egui::Color32::from_rgb(230, 150, 20);
-
-/// Formats a session timestamp in nanoseconds as seconds.
-fn seconds(timestamp_ns: u64) -> String {
-    format!("{:.1} s", timestamp_ns as f64 / 1e9)
+enum Action {
+    Later,
+    Show,
+    Acknowledge,
 }
 
-/// Formats a latency in milliseconds, or "-" when unknown.
-fn millis(latency: Option<Duration>) -> String {
-    latency.map_or("-".to_owned(), |d| format!("{} ms", d.as_millis()))
-}
-
-/// The text marker after a latency, so the result does not rely on colour.
-fn target_marker(within: Option<bool>) -> &'static str {
-    match within {
-        Some(true) => " (within target)",
-        Some(false) => " (over target)",
-        None => "",
-    }
-}
-
-/// Draws a latency in green within the target and amber over it, with a text
-/// marker saying which.
-fn latency_label(ui: &mut egui::Ui, name: &str, latency: Option<Duration>) {
-    let within = within_target(latency);
-    let text = egui::RichText::new(format!(
-        "{name}: {}{}",
-        millis(latency),
-        target_marker(within)
-    ));
-    ui.label(match within {
-        Some(true) => text.color(OK_COLOUR),
-        Some(false) => text.color(WARNING_COLOUR).strong(),
-        None => text,
-    });
-}
-
-/// Formats a rate in frames per second, or "-" when unknown.
-fn per_second(rate: Option<f64>) -> String {
-    rate.map_or("-".to_owned(), |r| format!("{r:.0} /s"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn latency_has_a_text_marker_as_well_as_a_colour() {
-        assert_eq!(target_marker(Some(true)), " (within target)");
-        assert_eq!(target_marker(Some(false)), " (over target)");
-        assert_eq!(target_marker(None), "");
-    }
-
-    #[test]
-    fn warning_colour_is_not_the_fall_colour() {
-        assert_ne!(WARNING_COLOUR, FALL_COLOUR);
+pub(super) fn popup(
+    ctx: &egui::Context,
+    theme: &Theme,
+    log: &mut AlertLog,
+    now: f64,
+    feed_name: &str,
+    panels: &mut PanelVisibility,
+    rail: &mut Rail,
+) {
+    let Some(alarm) = log.popup() else {
+        return;
+    };
+    let id = alarm.id();
+    let active = theme.behaviour.reduced_motion || flash_on(now, theme.behaviour.flash_hz);
+    let stroke = if active {
+        theme.alarm.high
+    } else {
+        theme.alarm.high_line
+    };
+    let pad = theme.inset() * 1.25;
+    let width = (ctx.viewport_rect().width() - pad * 3.0).clamp(180.0, theme.size.body * 39.0);
+    let frame = Frame::NONE
+        .fill(theme.surface.panel.egui())
+        .stroke(Stroke::new(1.5, stroke.egui()))
+        .corner_radius(theme.size.radius * 2.0)
+        .inner_margin(Margin::same(widgets::margin(pad)))
+        .shadow(theme.danger_shadow());
+    let dialog = egui::Id::new(("care-alert", id));
+    let modal = egui::Modal::new(dialog)
+        // Render the warning at full contrast on its first visible frame.
+        .area(egui::Modal::default_area(dialog).fade_in(false))
+        .backdrop_color(theme.surface.canvas.egui_alpha(184))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = theme.space(1.5).clamp(8.0, 16.0);
+            heading(ui, theme, alarm, feed_name);
+            let message = RichText::new("A person may have fallen")
+                .font(theme.strong(TypeStep::Page))
+                .color(theme.alarm.high.egui());
+            ui.label(message);
+            ui.label("Dismiss to keep this alert open, or acknowledge it to mark it as seen.");
+            ui.add_space(theme.space(0.5));
+            actions(ui, theme)
+        });
+    let dismiss = modal.should_close().then_some(Action::Later);
+    match modal.inner.or(dismiss) {
+        Some(Action::Acknowledge) => {
+            log.acknowledge(id);
+        }
+        Some(Action::Show) => {
+            log.dismiss_popup(id);
+            panels.set(PanelId::Alerts, true);
+            rail.show_open();
+        }
+        Some(Action::Later) => log.dismiss_popup(id),
+        None => {}
     }
 }
