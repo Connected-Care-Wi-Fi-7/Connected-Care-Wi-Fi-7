@@ -72,75 +72,149 @@ pub(super) fn muted(theme: &Theme, text: impl Into<String>) -> RichText {
         .color(theme.text.muted.egui())
 }
 
-/// A Figma-style button, at least 32 points high.
-pub fn button(ui: &mut Ui, theme: &Theme, text: &str, kind: ButtonKind) -> Response {
-    let (fill, fg, stroke) = match kind {
-        ButtonKind::Primary => (theme.accent.selection, theme.text.on_accent, Stroke::NONE),
-        ButtonKind::Soft => (theme.accent.tint, theme.accent.selection, Stroke::NONE),
-        ButtonKind::Danger => (theme.alarm.high, theme.text.on_accent, Stroke::NONE),
-        ButtonKind::DangerOutline => (
-            theme.surface.panel,
-            theme.alarm.high,
-            Stroke::new(1.0, theme.alarm.high_line.egui()),
-        ),
-    };
-    ui.add(
-        egui::Button::new(
-            RichText::new(text)
-                .font(theme.strong(TypeStep::Body))
-                .color(fg.egui()),
-        )
-        .fill(fill.egui())
-        .stroke(stroke)
-        .corner_radius(theme.radius())
-        .min_size(vec2(0.0, 32.0)),
+/// Ellipsize long IDs and coordinates without disturbing neighbouring controls.
+pub(super) fn line(p: &Painter, rect: Rect, text: &str, font: egui::FontId, colour: Color32) {
+    if rect.width() <= 0.0 {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, colour);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+    let galley = p.layout_job(job);
+    let start = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    p.galley(start, galley, colour);
+}
+
+/// Keep a keyboard-visible focus ring on custom controls.
+pub(super) fn feedback(ui: &Ui, theme: &Theme, response: &Response, label: &str) -> f32 {
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(2.0),
+            theme.radius(),
+            Stroke::new(2.0, theme.accent.selection.egui()),
+            StrokeKind::Outside,
+        );
+    }
+    ui.ctx().animate_bool_responsive(
+        response.id.with("hover"),
+        response.hovered() || response.has_focus(),
     )
 }
 
-/// A segmented control on a tinted track. Returns true when the value changed.
-pub fn segmented<T: PartialEq + Copy>(
+pub(super) fn tool(ui: &Ui, theme: &Theme, rect: Rect, icon: Icon, label: &str) -> Response {
+    let response = ui.interact(rect, ui.make_persistent_id(label), Sense::click());
+    let hover = feedback(ui, theme, &response, label);
+    let pressed = response.is_pointer_button_down_on();
+    if hover > 0.0 {
+        let fill = theme.surface.panel.mix(theme.accent.tint, hover);
+        ui.painter()
+            .rect_filled(rect.shrink(1.0), theme.radius(), fill.egui());
+    }
+    let ink = theme.text.primary.mix(theme.accent.selection, hover);
+    icon.paint(
+        ui.painter(),
+        rect.center(),
+        theme.size.body + if pressed { 2.0 } else { 4.0 },
+        ink.egui(),
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
+pub(super) fn button(theme: &Theme, text: &str, kind: ButtonKind) -> egui::Button<'static> {
+    let (fill, fg, border) = match kind {
+        ButtonKind::Primary => (theme.accent.selection, theme.text.on_accent, None),
+        ButtonKind::Soft => (theme.accent.tint, theme.accent.selection, None),
+        ButtonKind::Outline => (
+            theme.surface.panel,
+            theme.accent.selection,
+            Some(theme.accent.soft),
+        ),
+        ButtonKind::Danger => (theme.alarm.high, theme.text.on_accent, None),
+        ButtonKind::DangerOutline => (
+            theme.surface.panel,
+            theme.alarm.high,
+            Some(theme.alarm.high_line),
+        ),
+    };
+    let text = RichText::new(text)
+        .font(theme.strong(TypeStep::Body))
+        .color(fg.egui());
+    let border = border.map_or(Stroke::NONE, |c| Stroke::new(1.0, c.egui()));
+    egui::Button::new(text)
+        .fill(fill.egui())
+        .stroke(border)
+        .corner_radius(theme.radius())
+        .min_size(vec2(24.0, theme.control()))
+}
+
+/// Two labelled positions on one track. The selection slides, while hit
+/// targets remain fixed for keyboard and pointer use.
+pub(super) fn segmented(
     ui: &mut Ui,
     theme: &Theme,
-    value: &mut T,
-    options: &[(T, &str)],
+    rect: Rect,
+    id: &'static str,
+    labels: [&str; 2],
+    second: &mut bool,
 ) -> bool {
-    let mut changed = false;
-    Frame::NONE
-        .fill(theme.accent.tint.egui())
-        .corner_radius(theme.radius())
-        .inner_margin(Margin::same(4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for &(option, label) in options {
-                    let selected = *value == option;
-                    let (font, colour, fill) = if selected {
-                        (
-                            theme.strong(TypeStep::Body),
-                            theme.accent.selection,
-                            theme.surface.panel.egui(),
-                        )
-                    } else {
-                        (
-                            theme.font(TypeStep::Body),
-                            theme.text.muted,
-                            Color32::TRANSPARENT,
-                        )
-                    };
-                    let button =
-                        egui::Button::new(RichText::new(label).font(font).color(colour.egui()))
-                            .fill(fill)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(4))
-                            .min_size(vec2(0.0, 28.0));
-                    if ui.add(button).clicked() && !selected {
-                        *value = option;
-                        changed = true;
-                    }
-                }
-            });
-        });
-    changed
+    let was = *second;
+    let p = ui.painter();
+    p.rect_filled(rect, theme.radius(), theme.surface.raised.egui());
+    let inset = theme.space(0.5).clamp(2.0, 4.0);
+    let inner = rect.shrink(inset);
+    let width = inner.width() / 2.0;
+    let segment = |t: f32| {
+        Rect::from_min_size(
+            inner.min + vec2(width * t, 0.0),
+            vec2(width, inner.height()),
+        )
+    };
+    let group = ui.make_persistent_id(id);
+    let amount = ui.ctx().animate_bool_responsive(group, *second);
+    let selected = segment(amount);
+    let radius = theme.size.radius * 0.65;
+    p.add(theme.control_shadow().as_shape(selected, radius));
+    p.rect_filled(selected, radius, theme.surface.panel.egui());
+    for (i, label) in labels.into_iter().enumerate() {
+        let target = segment(i as f32);
+        let response = ui
+            .interact(target, group.with(i), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let active = was == (i == 1);
+        response
+            .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, label));
+        if response.has_focus() {
+            p.rect_stroke(
+                target,
+                radius,
+                Stroke::new(1.5, theme.accent.selection.egui()),
+                StrokeKind::Inside,
+            );
+        }
+        let colour = if active || response.hovered() {
+            theme.accent.selection
+        } else {
+            theme.text.muted
+        };
+        let font = if active {
+            theme.strong(TypeStep::Body)
+        } else {
+            theme.font(TypeStep::Body)
+        };
+        p.text(
+            target.center(),
+            Align2::CENTER_CENTER,
+            label,
+            font,
+            colour.egui(),
+        );
+        if response.clicked() {
+            *second = i == 1;
+        }
+    }
+    was != *second
 }
 
 pub(super) fn priority_colours(theme: &Theme, priority: Priority) -> (Color32, Color32) {
