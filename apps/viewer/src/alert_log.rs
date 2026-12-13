@@ -90,6 +90,60 @@ impl AlertLog {
         }
     }
 
+    fn technical(
+        &mut self,
+        condition: Condition,
+        time: Option<u64>,
+        affected: u64,
+        latency: Option<Duration>,
+    ) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| !entry.acknowledged && entry.condition() == Some(condition))
+            && let Source::Technical {
+                session_ns, count, ..
+            } = &mut entry.source
+        {
+            *count = count.saturating_add(affected);
+            *session_ns = time;
+            entry.latency = latency;
+            return;
+        }
+        self.insert(
+            Source::Technical {
+                id: self.raised,
+                condition,
+                session_ns: time,
+                count: affected,
+            },
+            latency,
+        );
+    }
+
+    /// Coalesce repeated losses. Acknowledging an ongoing outage or slow feed
+    /// silences that episode only, until recovery and another threshold crossing.
+    pub fn observe_feed(&mut self, stats: &BridgeStats, time: Option<u64>) {
+        if !stats.positions_available() && self.connected != Some(false) {
+            self.technical(Condition::FeedDisconnected, time, 1, None);
+        }
+        self.connected = Some(stats.connected);
+        if stats.dropped > self.dropped {
+            self.technical(
+                Condition::UpdatesDropped,
+                time,
+                stats.dropped - self.dropped,
+                None,
+            );
+        }
+        self.dropped = stats.dropped;
+        let slow = stats.connected && within_target(stats.state_latency) == Some(false);
+        if slow && !self.slow {
+            self.technical(Condition::OverTarget, time, 1, stats.state_latency);
+        }
+        self.slow = slow;
+    }
+
     /// Chronological log, newest event first.
     pub fn entries(&self) -> &VecDeque<Alarm> {
         &self.entries
@@ -98,6 +152,60 @@ impl AlertLog {
     /// Total since launch, including events no longer retained.
     pub fn raised(&self) -> u64 {
         self.raised
+    }
+
+    /// Number still requiring attention.
+    pub fn unacknowledged(&self) -> usize {
+        self.order().open
+    }
+
+    /// Number of open possible falls.
+    pub fn unacknowledged_high(&self) -> usize {
+        self.order().falls
+    }
+
+    /// Whether there are any entries eligible for bulk acknowledgement.
+    pub fn has_unacknowledged_routine(&self) -> bool {
+        self.unacknowledged() > self.unacknowledged_high()
+    }
+
+    /// Only the named event can be acknowledged, even if the list moved.
+    pub fn acknowledge(&mut self, key: impl Into<AlarmId>) -> bool {
+        let id = key.into();
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id() == id && !e.acknowledged)
+        {
+            entry.acknowledged = true;
+            self.order.take();
+            return true;
+        }
+        false
+    }
+
+    /// Acknowledge routine and technical events only. Falls require an individual action.
+    pub fn acknowledge_routine(&mut self) {
+        for entry in &mut self.entries {
+            if entry.priority() != Priority::High {
+                entry.acknowledged = true;
+            }
+        }
+        self.order.take();
+    }
+
+    /// Highest priority notification still waiting for an action.
+    pub fn popup(&self) -> Option<&Alarm> {
+        self.order().popup.map(|i| &self.entries[i])
+    }
+
+    /// Dismiss the notification without acknowledging its event.
+    pub fn dismiss_popup(&mut self, key: impl Into<AlarmId>) {
+        let id = key.into();
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id() == id) {
+            entry.popup_dismissed = true;
+            self.order.take();
+        }
     }
 
     /// Confirm each waiting ID once, only when its card was actually visible.
@@ -117,7 +225,7 @@ impl AlertLog {
     }
 }
 
-/// Keeps the [`AlertLog`] up to date from incoming alerts.
+/// Updates the log after the bridge delivers messages, before egui runs.
 pub struct AlertLogPlugin;
 
 impl Plugin for AlertLogPlugin {
@@ -127,10 +235,16 @@ impl Plugin for AlertLogPlugin {
     }
 }
 
-fn record_alerts(mut received: MessageReader<AlertReceived>, mut log: ResMut<AlertLog>) {
+fn record_alerts(
+    mut received: MessageReader<AlertReceived>,
+    stats: Res<BridgeStats>,
+    occupancy: Res<LatestOccupancy>,
+    mut log: ResMut<AlertLog>,
+) {
     for AlertReceived { alert, latency } in received.read() {
         log.push(alert.clone(), *latency);
     }
+    log.observe_feed(&stats, occupancy.0.as_ref().map(|frame| frame.timestamp));
 }
 
 #[cfg(test)]
