@@ -114,3 +114,138 @@ impl CsiSource for Paced {
         }
     }
 }
+
+#[derive(Resource)]
+struct Worker {
+    stop: StopHandle,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.stop();
+        if let Some(worker) = self.thread.take()
+            && worker.join().is_err()
+        {
+            error!("pipeline viewer thread failed");
+        }
+    }
+}
+
+fn start(world: &mut World) {
+    let Some(Prepared(stages, options, tx)) = world.remove_non_send::<Prepared>() else {
+        return;
+    };
+    let (pipeline, outputs) = match cc_pipeline::spawn(stages, options) {
+        Ok(running) => running,
+        Err(err) => {
+            error!("could not start pipeline: {err}");
+            return;
+        }
+    };
+    let (mut sink, confirmations) = DashboardSink::new(tx.clone(), DEFAULT_DISPLAY_TIMEOUT);
+    let stop = pipeline.stop_handle();
+    // The configured sink still belongs to the pipeline. The dashboard is
+    // a separate consumer of its frame-then-alert output stream.
+    let worker = thread::Builder::new()
+        .name("viewer-pipeline".into())
+        .spawn(move || {
+            let mut origin = None;
+            for output in outputs {
+                match output {
+                    PipelineOutput::Frame {
+                        occupancy,
+                        tracks,
+                        ingested_at,
+                        ..
+                    } => {
+                        origin = Some(ingested_at);
+                        let frame = bridge::PipelineOutput::Frame {
+                            occupancy,
+                            tracks,
+                            ingested_at,
+                        };
+                        if let Err(SendError::Disconnected) = tx.send(frame) {
+                            pipeline.stop_handle().stop();
+                            break;
+                        }
+                    }
+                    PipelineOutput::Alert(alert) => {
+                        if let Err(err) = sink.publish_timed(&alert, origin) {
+                            warn!("alert {} not confirmed by the panel: {err}", alert.id);
+                        }
+                    }
+                }
+            }
+            match pipeline.join() {
+                Ok(report) => {
+                    info!(
+                        "replay complete, {} frames, {} alerts",
+                        report.frames, report.alerts
+                    );
+                    tx.finish();
+                }
+                Err(err) => error!("pipeline stopped: {err}"),
+            }
+        });
+    match worker {
+        Ok(thread) => {
+            world.insert_resource(confirmations);
+            world.insert_resource(Worker {
+                stop,
+                thread: Some(thread),
+            });
+        }
+        Err(err) => {
+            stop.stop();
+            error!("could not start dashboard consumer: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alert_log::{AlertLog, AlertLogPlugin};
+    use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy};
+
+    #[test]
+    fn scripted_pipeline_has_a_final_frame_and_preserves_the_alert() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/ground-truth.example.toml");
+        let mut app = App::new();
+        app.add_plugins((BridgePlugin, AlertLogPlugin));
+        configure(&mut app, &path, None).unwrap();
+        app.update();
+        assert!(app.world().resource::<BridgeStats>().connected);
+        assert!(
+            !app.world().contains_resource::<Worker>(),
+            "wait until the first render has completed"
+        );
+        assert_eq!(app.world().resource::<AlertLog>().raised(), 0);
+        let end = Instant::now() + Duration::from_secs(12);
+        loop {
+            app.update();
+            let stats = app.world().resource::<BridgeStats>();
+            if stats.finished {
+                break;
+            }
+            assert!(stats.connected && Instant::now() < end);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let stats = app.world().resource::<BridgeStats>();
+        assert_eq!(stats.frames + stats.dropped, 120);
+        assert!(stats.state_latency.is_some());
+        let frame = app
+            .world()
+            .resource::<LatestOccupancy>()
+            .0
+            .as_ref()
+            .unwrap();
+        assert_eq!(frame.centroids.len(), 1);
+        assert!(frame.centroids[0].y > 1.8);
+        let log = app.world().resource::<AlertLog>();
+        assert_eq!(log.unacknowledged_high(), 1);
+        assert!(log.worst_latency().is_some());
+    }
+}
