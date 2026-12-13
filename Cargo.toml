@@ -10,12 +10,18 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
-bevy = "0.20.1"
+# Native window, camera, renderer and input for the viewer. egui draws the
+# floor plan and panels together, so no PBR, glTF, audio or Bevy UI is needed.
+bevy = { version = "0.20.1", default-features = false, features = [
+    "default_app", "std", "multi_threaded", "bevy_winit", "x11", "wayland",
+    "bevy_core_pipeline", "bevy_picking", "keyboard", "mouse", "touch", "png",
+] }
 # Clipboard and open-URL features are off: the viewer needs neither (zero-cloud).
 bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "default_fonts", "picking"] }
 cc-core = { path = "crates/cc-core" }
 cc-fall = { path = "crates/cc-fall" }
 cc-mapping = { path = "crates/cc-mapping" }
+cc-pipeline = { path = "crates/cc-pipeline" }
 cc-sim = { path = "crates/cc-sim" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
