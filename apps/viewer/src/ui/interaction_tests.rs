@@ -19,6 +19,87 @@ fn input(width: f32, height: f32) -> egui::RawInput {
     }
 }
 
+fn log_with_events(n: u64) -> AlertLog {
+    let mut log = AlertLog::default();
+    for id in 1..=n {
+        log.push(
+            Alert {
+                id,
+                kind: AlertKind::ZoneEntry,
+                timestamp: id * 1_000_000_000,
+                track_id: Some(id),
+                zone_id: Some(42),
+            },
+            None,
+        );
+    }
+    log
+}
+
+#[test]
+fn rail_only_confirms_visible_events_and_respects_open_filter() {
+    let theme = Theme::default();
+    let ctx = context(&theme);
+    let mut log = log_with_events(1_000);
+    log.acknowledge(1000);
+    let mut output = ctx.run_ui(input(320.0, 405.0), |ui| {
+        let drawn = alert_rail::Rail::default().show(ui, &theme, &mut log, 0.0);
+        log.confirm_drawn(&drawn);
+    });
+    output.textures_delta.clear();
+    assert_eq!(
+        log.confirm_drawn(&[1000, 999, 995, 1]),
+        [1, 995, 1000],
+        "only the first open card in this sample has been confirmed"
+    );
+}
+
+#[test]
+fn top_bar_never_pushes_session_or_actions_out_of_a_narrow_window() {
+    let theme = Theme::default();
+    let ctx = context(&theme);
+    let log = log_with_events(104);
+    let mut mode = ViewMode::Care;
+    let mut panels = PanelVisibility::default();
+    let stats = BridgeStats {
+        connected: true,
+        ..default()
+    };
+    let status = top_bar::Status {
+        stats: &stats,
+        feed_name: "Demo feed (simulated)",
+        session_ns: Some(6_123_000_000_000),
+        theme_message: Some("bad theme"),
+        alarms: &log,
+    };
+    for width in [640.0, 860.0, 1120.0] {
+        let mut output = ctx.run_ui(input(width, 560.0), |ui| {
+            top_bar::show(ui, &theme, &status, &mut mode, &mut panels);
+        });
+        output.textures_delta.clear();
+        let mut labels = Vec::new();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                let rect = text.galley.rect.translate(text.pos.to_vec2()).shrink(1.0);
+                assert!(
+                    rect.left() >= 0.0 && rect.right() <= width,
+                    "clipped {} at width {width}",
+                    text.galley.text()
+                );
+                for &(other, label) in &labels {
+                    assert!(
+                        !rect.intersects(other),
+                        "{} overlaps {label} at width {width}",
+                        text.galley.text()
+                    );
+                }
+                labels.push((rect, text.galley.text()));
+            }
+        }
+        assert!(labels.len() >= 4);
+    }
+}
+
 // Drive the production dashboard with real pointer events. In particular,
 // checking a standalone card does not exercise the surrounding panel clip.
 struct Harness {
@@ -160,6 +241,104 @@ fn dashboard_has_no_unaligned_egui_panels_during_a_resize() {
                 !labels.iter().any(|(s, _)| s == "Unaligned"),
                 "unaligned at {width} x {height}"
             );
+        }
+    }
+}
+
+#[test]
+fn tuning_exposes_reduced_motion_without_scrolling_or_saving() {
+    let mut h = Harness::new(860., 590.);
+    h.app
+        .world_mut()
+        .resource_mut::<PanelVisibility>()
+        .set(PanelId::Tuning, true);
+    h.click("Reduce motion");
+    assert!(h.app.world().resource::<Theme>().behaviour.reduced_motion);
+    h.click("Figma defaults");
+    assert!(!h.app.world().resource::<Theme>().behaviour.reduced_motion);
+}
+
+#[test]
+fn compact_telemetry_expands_and_returns_to_the_same_session() {
+    let mut h = Harness::new(640., 480.);
+    h.click("Engineering");
+    h.click("Telemetry");
+    h.position("Updates dropped");
+    h.click("Alerts");
+    h.position("Acknowledge");
+    assert_eq!(h.log().unacknowledged(), 3);
+}
+
+#[test]
+fn short_engineering_window_still_has_an_actionable_first_card() {
+    for (width, height) in [(640., 480.), (860., 590.), (1120., 740.), (1366., 768.)] {
+        let mut h = Harness::new(width, height);
+        h.click("Engineering");
+        assert_eq!(*h.app.world().resource::<ViewMode>(), ViewMode::Engineering);
+        h.position("Telemetry");
+        h.position("Zone entry");
+        h.click("Acknowledge");
+        assert_eq!(h.log().unacknowledged(), 2);
+        h.click("All alerts");
+        h.click("Open");
+    }
+}
+
+#[test]
+fn possible_fall_presents_balanced_actions_that_fit_and_record_acknowledgement() {
+    for width in [640., 1280.] {
+        let mut h = Harness::new(width, 480.);
+        h.app
+            .world_mut()
+            .resource_mut::<PanelVisibility>()
+            .set(PanelId::Alerts, false);
+        h.fall();
+        h.position("Care alert");
+        let pass = h.draw(Vec::new());
+        let center = |label: &str| {
+            pass.iter()
+                .find(|(text, _)| text == label)
+                .unwrap()
+                .1
+                .center()
+        };
+        let first = center("Dismiss for now");
+        let middle = center("Show alerts");
+        let last = center("Acknowledge");
+        assert!((width * 0.5 - middle.x).abs() < 3.0);
+        assert!((first.x + last.x - width).abs() < 3.0);
+        assert!(
+            (first.y - last.y).abs() < 1.0 && last.y <= 456.0,
+            "{first:?} {middle:?} {last:?}"
+        );
+        h.click("Acknowledge");
+        assert_eq!(h.log().unacknowledged_high(), 0);
+        assert_eq!(h.log().entries().len(), 4);
+    }
+}
+
+#[test]
+fn dismiss_and_show_leave_a_fall_open_and_the_rail_can_acknowledge_it() {
+    for action in ["Dismiss for now", "Show alerts"] {
+        let mut h = Harness::new(1280., 760.);
+        h.app
+            .world_mut()
+            .resource_mut::<PanelVisibility>()
+            .set(PanelId::Alerts, false);
+        h.fall();
+        h.click(action);
+        assert_eq!(h.log().unacknowledged_high(), 1);
+        assert!(h.log().popup().is_none());
+        let open = h
+            .app
+            .world()
+            .resource::<PanelVisibility>()
+            .is_open(PanelId::Alerts);
+        assert_eq!(open, action == "Show alerts");
+        if open {
+            h.click("Acknowledge");
+            assert_eq!(h.log().unacknowledged_high(), 0);
+            assert_eq!(h.log().unacknowledged(), 3);
         }
     }
 }
