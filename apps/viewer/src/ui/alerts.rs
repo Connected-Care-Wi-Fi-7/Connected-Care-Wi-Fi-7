@@ -79,3 +79,89 @@ pub(super) fn popup(
         None => {}
     }
 }
+
+fn heading(ui: &mut Ui, theme: &Theme, alarm: &Alarm, feed_name: &str) {
+    let body = theme.size.body;
+    let h = theme.control() + theme.space(1.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
+    let p = ui.painter();
+    let icon = r.with_max_x(r.left() + h);
+    widgets::priority_icon(p, theme, Priority::High, icon);
+    let left = icon.right() + theme.space(1.5);
+    let badge = egui::Rect::from_center_size(
+        r.right_center() - vec2(body * 4.0, 0.0),
+        vec2(body * 8.0, body * 2.0),
+    );
+    let high = theme.alarm.high.egui();
+    p.rect_filled(badge, badge.height() * 0.5, theme.alarm.high_soft.egui());
+    p.circle_filled(badge.left_center() + vec2(body, 0.), body * 0.23, high);
+    p.text(
+        badge.center() + vec2(body * 0.35, 0.),
+        Align2::CENTER_CENTER,
+        "High priority",
+        theme.strong(TypeStep::Meta),
+        high,
+    );
+    let available = r
+        .with_min_x(left)
+        .with_max_x(badge.left() - theme.space(1.0));
+    let title = available.with_max_y(r.center().y);
+    let subtitle = available.with_min_y(r.center().y);
+    widgets::line(
+        p,
+        title,
+        "Care alert",
+        theme.strong(TypeStep::Section),
+        high,
+    );
+    let detail = format!("{} · {feed_name}", alarm.detail());
+    if let Some(timestamp) = alarm.session_ns() {
+        let time = p.text(
+            subtitle.right_center(),
+            Align2::RIGHT_CENTER,
+            widgets::clock(timestamp),
+            theme.mono(),
+            theme.text.muted.egui(),
+        );
+        widgets::line(
+            p,
+            subtitle.with_max_x(time.left() - theme.space(1.0)),
+            &detail,
+            theme.font(TypeStep::Meta),
+            theme.text.muted.egui(),
+        );
+    } else {
+        widgets::line(
+            p,
+            subtitle,
+            &detail,
+            theme.font(TypeStep::Meta),
+            theme.text.muted.egui(),
+        );
+    }
+    ui.interact(subtitle, ui.id().with("detail"), egui::Sense::hover())
+        .on_hover_text(detail);
+}
+
+fn actions(ui: &mut Ui, theme: &Theme) -> Option<Action> {
+    let gap = theme.space(1.5).clamp(8.0, 16.0);
+    let width = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
+    let height = theme.control() + theme.space(1.0);
+    let mut chosen = None;
+    ui.spacing_mut().interact_size.y = height;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.spacing_mut().button_padding.x = theme.space(0.5);
+        for (label, kind, action) in [
+            ("Dismiss for now", ButtonKind::DangerOutline, Action::Later),
+            ("Show alerts", ButtonKind::Outline, Action::Show),
+            ("Acknowledge", ButtonKind::Danger, Action::Acknowledge),
+        ] {
+            let button = widgets::button(theme, label, kind);
+            if ui.add_sized(vec2(width, height), button).clicked() {
+                chosen = Some(action);
+            }
+        }
+    });
+    chosen
+}
