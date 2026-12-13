@@ -1,6 +1,6 @@
 //! Current information, linked to the same tracks and devices as the plan.
 
-use bevy_egui::egui::{self, Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use bevy_egui::egui::{self, Align2, Sense, Stroke, StrokeKind, Ui, vec2};
 
 use super::{
     Feed, ViewMode,
@@ -210,10 +210,6 @@ pub(super) fn show(
                     theme.text.muted.egui(),
                 );
             }
-            if mode == ViewMode::Engineering {
-                section(ui, theme, "Heatmap scale");
-                heatmap_legend(ui, theme);
-            }
         });
 }
 
@@ -302,44 +298,4 @@ fn item(
     response.on_hover_text(format!(
         "{name} · {coords}\nClick to focus or return to the room."
     ));
-}
-
-fn heatmap_legend(ui: &mut Ui, theme: &Theme) {
-    let b = &theme.behaviour;
-    let (r, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), theme.size.body * 0.8),
-        Sense::hover(),
-    );
-    let steps = 48;
-    for i in 0..steps {
-        let t = i as f32 / steps as f32;
-        let next = (i + 1) as f32 / steps as f32;
-        let colour = theme
-            .surface
-            .panel
-            .mix(b.colormap.sample(t), b.heatmap_opacity);
-        let slice = Rect::from_min_max(
-            pos2(r.left() + r.width() * t, r.top()),
-            pos2(r.left() + r.width() * next, r.bottom()),
-        );
-        ui.painter().rect_filled(slice, 0.0, colour.egui());
-    }
-    ui.painter().rect_stroke(
-        r,
-        0.0,
-        Stroke::new(1.0, theme.line.subtle.egui()),
-        StrokeKind::Inside,
-    );
-    response.on_hover_text(format!(
-        "{} · Colour preview for time occupied",
-        b.colormap.label()
-    ));
-    ui.horizontal_wrapped(|ui| {
-        ui.label(widgets::muted(theme, b.colormap.label()));
-        ui.label(widgets::number(
-            theme,
-            format!("0 – {:.0} s", b.heatmap_window_s),
-            widgets::Tone::Muted,
-        ));
-    });
 }

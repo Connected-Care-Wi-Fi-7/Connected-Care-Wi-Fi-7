@@ -50,10 +50,6 @@ pub mod limits {
     pub const FLASH_HZ: RangeInclusive<f32> = 0.5..=3.0;
     /// Track trail length in frames.
     pub const TRAIL_FRAMES: RangeInclusive<u32> = 0..=120;
-    /// Heatmap time window in seconds.
-    pub const HEATMAP_WINDOW_S: RangeInclusive<f32> = 10.0..=600.0;
-    /// Heatmap opacity.
-    pub const HEATMAP_OPACITY: RangeInclusive<f32> = 0.2..=1.0;
     /// Draw every Nth voxel grid line.
     pub const GRID_EVERY: RangeInclusive<u32> = 1..=8;
     /// Duration of layout and selection transitions in milliseconds.
@@ -95,7 +91,7 @@ impl Rgb {
     }
 
     /// Mixes towards `other` by `t` (0 keeps this colour, 1 gives `other`),
-    /// in sRGB, as a heatmap at an opacity looks over a background.
+    /// in sRGB.
     pub fn mix(self, other: Self, t: f32) -> Self {
         let t = if t.is_finite() {
             t.clamp(0.0, 1.0)
@@ -168,7 +164,7 @@ pub fn track_colour(track_id: u64) -> Rgb {
     OKABE_ITO[(track_id % OKABE_ITO.len() as u64) as usize]
 }
 
-/// A sequential colormap, shared by the occupancy heatmap (#31) and signal panels.
+/// A sequential colour scale name. No view draws with it yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Colormap {
@@ -195,80 +191,6 @@ impl Colormap {
             Self::Cividis => "Cividis",
             Self::Inferno => "Inferno",
         }
-    }
-
-    fn stops(self) -> &'static [Rgb] {
-        const BLUES: [Rgb; 9] = [
-            Rgb::hex(0xf7fbff),
-            Rgb::hex(0xdeebf7),
-            Rgb::hex(0xc6dbef),
-            Rgb::hex(0x9ecae1),
-            Rgb::hex(0x6baed6),
-            Rgb::hex(0x4292c6),
-            Rgb::hex(0x2171b5),
-            Rgb::hex(0x08519c),
-            Rgb::hex(0x08306b),
-        ];
-        const VIRIDIS: [Rgb; 10] = [
-            Rgb::hex(0x440154),
-            Rgb::hex(0x482878),
-            Rgb::hex(0x3e4989),
-            Rgb::hex(0x31688e),
-            Rgb::hex(0x26828e),
-            Rgb::hex(0x1f9e89),
-            Rgb::hex(0x35b779),
-            Rgb::hex(0x6ece58),
-            Rgb::hex(0xb5de2b),
-            Rgb::hex(0xfde725),
-        ];
-        const CIVIDIS: [Rgb; 10] = [
-            Rgb::hex(0x00224e),
-            Rgb::hex(0x123570),
-            Rgb::hex(0x3b496c),
-            Rgb::hex(0x575d6d),
-            Rgb::hex(0x707173),
-            Rgb::hex(0x8a8678),
-            Rgb::hex(0xa59c74),
-            Rgb::hex(0xc3b369),
-            Rgb::hex(0xe1cc55),
-            Rgb::hex(0xfee838),
-        ];
-        const INFERNO: [Rgb; 10] = [
-            Rgb::hex(0x000004),
-            Rgb::hex(0x1b0c41),
-            Rgb::hex(0x4a0c6b),
-            Rgb::hex(0x781c6d),
-            Rgb::hex(0xa52c60),
-            Rgb::hex(0xcf4446),
-            Rgb::hex(0xed6925),
-            Rgb::hex(0xfb9b06),
-            Rgb::hex(0xf7d13d),
-            Rgb::hex(0xfcffa4),
-        ];
-        match self {
-            Self::Blues => &BLUES,
-            Self::Viridis => &VIRIDIS,
-            Self::Cividis => &CIVIDIS,
-            Self::Inferno => &INFERNO,
-        }
-    }
-
-    /// The colour at `t`, from 0 (low) to 1 (high). Values outside are clamped.
-    pub fn sample(self, t: f32) -> Rgb {
-        let stops = self.stops();
-        let t = if t.is_finite() {
-            t.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let scaled = t * (stops.len() - 1) as f32;
-        let index = (scaled.floor() as usize).min(stops.len() - 2);
-        let fraction = scaled - index as f32;
-        let (a, b) = (stops[index].0, stops[index + 1].0);
-        Rgb(std::array::from_fn(|i| {
-            let mixed = f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * fraction;
-            mixed.round().clamp(0.0, 255.0) as u8
-        }))
     }
 }
 
@@ -469,11 +391,7 @@ pub struct Behaviour {
     pub motion_ms: u32,
     /// How many past positions each track trail keeps.
     pub trail_frames: u32,
-    /// Time window the heatmap legend covers, in seconds.
-    pub heatmap_window_s: f32,
-    /// Heatmap opacity over the floor plan.
-    pub heatmap_opacity: f32,
-    /// Colormap for heatmaps.
+    /// Colour scale chosen in the tuning panel.
     pub colormap: Colormap,
     /// Draw every Nth voxel grid line.
     pub grid_every: u32,
@@ -486,8 +404,6 @@ impl Default for Behaviour {
             reduced_motion: false,
             motion_ms: 180,
             trail_frames: 30,
-            heatmap_window_s: 60.0,
-            heatmap_opacity: 0.75,
             colormap: Colormap::Blues,
             grid_every: 1,
         }
@@ -671,16 +587,6 @@ impl Theme {
             "behaviour.trail_frames",
             behaviour.trail_frames,
             &limits::TRAIL_FRAMES,
-        )?;
-        check(
-            "behaviour.heatmap_window_s",
-            behaviour.heatmap_window_s,
-            &limits::HEATMAP_WINDOW_S,
-        )?;
-        check(
-            "behaviour.heatmap_opacity",
-            behaviour.heatmap_opacity,
-            &limits::HEATMAP_OPACITY,
         )?;
         check(
             "behaviour.grid_every",
@@ -1279,21 +1185,6 @@ mod tests {
         theme.behaviour.flash_hz = 10.0;
         assert!(theme.save(&path).is_err());
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn colormaps_interpolate_and_clamp() {
-        for map in Colormap::ALL {
-            let stops = map.stops();
-            assert_eq!(map.sample(0.0), stops[0]);
-            assert_eq!(map.sample(1.0), stops[stops.len() - 1]);
-            assert_eq!(map.sample(-3.0), stops[0]);
-            assert_eq!(map.sample(7.0), stops[stops.len() - 1]);
-            assert_eq!(map.sample(f32::NAN), stops[0]);
-        }
-        // Halfway between the first two Blues stops.
-        let between = Colormap::Blues.sample(0.5 / 8.0);
-        assert_eq!(between, Rgb([235, 243, 251]));
     }
 
     #[test]

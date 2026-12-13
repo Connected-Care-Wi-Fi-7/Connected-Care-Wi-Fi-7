@@ -33,7 +33,7 @@ use crate::{
 /// Every panel the View menu can show or hide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanelId {
-    /// Left panel: alert counts, people, access points, legend and heatmap scale.
+    /// Left panel: alert counts, people, access points and legend.
     Information,
     /// Right rail: alert cards.
     Alerts,

@@ -131,15 +131,6 @@ pub(super) fn show(
                         .text("Trail length"),
                 );
                 ui.add(
-                    Slider::new(&mut behaviour.heatmap_window_s, limits::HEATMAP_WINDOW_S)
-                        .text("Heatmap duration")
-                        .suffix(" s"),
-                );
-                ui.add(
-                    Slider::new(&mut behaviour.heatmap_opacity, limits::HEATMAP_OPACITY)
-                        .text("Heatmap opacity"),
-                );
-                ui.add(
                     Slider::new(&mut behaviour.grid_every, limits::GRID_EVERY)
                         .text("Grid interval"),
                 );
