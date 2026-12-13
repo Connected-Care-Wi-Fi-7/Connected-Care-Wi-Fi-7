@@ -1,90 +1,110 @@
-//! Left panel (Figma "Current information"): alert counts, people, access
-//! points, the map legend and the heatmap scale.
+//! Current information, linked to the same tracks and devices as the plan.
 
-use bevy_egui::egui::{self, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use cc_core::Track;
+use bevy_egui::egui::{self, Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use super::widgets::{self, Marker, Tone};
-use crate::{alarms::Alarms, scene::Room, theme::Theme};
+use super::{
+    Feed, ViewMode,
+    icons::Icon,
+    plan::{Plan, Selection},
+    widgets,
+};
+use crate::{
+    alert_log::AlertLog,
+    theme::{Theme, TypeStep, track_colour},
+};
 
-pub(super) fn show(ui: &mut Ui, theme: &Theme, room: &Room, tracks: &[Track], alarms: &Alarms) {
-    widgets::panel_title(
-        ui,
-        theme,
-        "Current information",
-        "Live status and recent activity.",
+pub(super) fn show(
+    ui: &mut Ui,
+    theme: &Theme,
+    feed: &Feed,
+    log: &AlertLog,
+    plan: &mut Plan,
+    mode: ViewMode,
+) {
+    let body = theme.size.body;
+    let gap = theme.space(1.0);
+    ui.spacing_mut().item_spacing.y = gap * 0.75;
+    let title = if ui.available_width() > body * 14.5 {
+        "Current information"
+    } else {
+        "Overview"
+    };
+    let (r, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), theme.control()), Sense::hover());
+    widgets::line(
+        ui.painter(),
+        r,
+        title,
+        theme.strong(TypeStep::Panel),
+        theme.text.primary.egui(),
     );
     egui::ScrollArea::vertical()
-        .id_salt("information")
+        .id_salt("information-scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            widgets::section_label(ui, theme, "Alerts");
-            widgets::info_list(ui, theme, |ui| {
-                let falls = alarms.unacknowledged_high();
-                let fall_tone = if falls > 0 {
-                    Tone::Danger
+            let count = feed
+                .room
+                .centroids(&feed.occupancy, feed.stats.positions_available())
+                .count()
+                .max(feed.trails.0.len());
+            let occupancy = if !feed.stats.positions_available() {
+                "Feed offline".to_owned()
+            } else if feed.occupancy.0.is_none() && count == 0 {
+                "Waiting for data".into()
+            } else if count == 1 {
+                "1 person".into()
+            } else {
+                format!("{count} people")
+            };
+            let (r, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), body * 5.7), Sense::hover());
+            let p = ui.painter();
+            p.rect(
+                r,
+                theme.radius(),
+                theme.surface.raised.egui(),
+                Stroke::new(1.0, theme.line.subtle.egui()),
+                StrokeKind::Inside,
+            );
+            let inside = r.shrink(theme.inset() * 0.68);
+            let label = inside.with_max_y(inside.center().y - body * 0.2);
+            let value = inside.with_min_y(inside.center().y - body * 0.2);
+            widgets::line(
+                p,
+                label,
+                if feed.stats.finished {
+                    "Final occupancy"
                 } else {
-                    Tone::Normal
-                };
-                let open = widgets::number(theme, alarms.unacknowledged().to_string(), fall_tone);
-                widgets::info_row(ui, theme, None, "Open alerts", open);
-                let falls = widgets::number(theme, falls.to_string(), fall_tone);
-                widgets::info_row(ui, theme, None, "Possible falls open", falls);
-                let raised = widgets::number(theme, alarms.raised().to_string(), Tone::Normal);
-                widgets::info_row(ui, theme, None, "Raised this session", raised);
-            });
+                    "Occupancy"
+                },
+                theme.font(TypeStep::Body),
+                theme.text.muted.egui(),
+            );
+            let step = if inside.width() > body * 12.0 {
+                TypeStep::Card
+            } else {
+                TypeStep::Panel
+            };
+            widgets::line(
+                p,
+                value,
+                &occupancy,
+                theme.strong(step),
+                theme.text.primary.egui(),
+            );
+            if inside.width() > body * 13.0 {
+                Icon::Person.paint(
+                    p,
+                    inside.right_center() - vec2(body, 0.0),
+                    body * 1.9,
+                    theme.accent.selection.egui(),
+                );
+            }
 
-            widgets::section_label(ui, theme, "People");
-            widgets::info_list(ui, theme, |ui| {
-                if tracks.is_empty() {
-                    ui.label(widgets::muted(theme, "No one detected"));
-                }
-                for track in tracks {
-                    let position = format!("{:.1}, {:.1} m", track.position.x, track.position.y);
-                    widgets::info_row(
-                        ui,
-                        theme,
-                        Some(Marker::Track(track.id)),
-                        &format!("Track {}", track.id),
-                        widgets::number(theme, position, Tone::Normal),
-                    );
-                }
-            });
-
-            widgets::section_label(ui, theme, "Access points");
-            widgets::info_list(ui, theme, |ui| {
-                if room.access_points().is_empty() {
-                    ui.label(widgets::muted(theme, "None configured"));
-                }
-                for (index, &ap) in room.access_points().iter().enumerate() {
-                    let [x, y] = room.project_position(ap);
-                    widgets::info_row(
-                        ui,
-                        theme,
-                        Some(Marker::AccessPoint),
-                        &format!("AP {}", index + 1),
-                        widgets::number(theme, format!("{x:.1}, {y:.1} m"), Tone::Normal),
-                    );
-                }
-            });
-
-            widgets::section_label(ui, theme, "Legend");
-            widgets::info_list(ui, theme, |ui| {
-                for (marker, label) in [
-                    (Marker::AccessPoint, "Access point"),
-                    (Marker::Person, "Person position"),
-                    (Marker::Track(0), "Track and trail, colour by ID"),
-                    (Marker::Room, "Room outline"),
-                ] {
-                    ui.horizontal(|ui| {
-                        widgets::marker_swatch(ui, theme, marker);
-                        ui.label(label);
-                    });
-                }
-            });
-
-            widgets::section_label(ui, theme, "Heatmap scale");
-            heatmap_legend(ui, theme);
+            if mode == ViewMode::Engineering {
+                section(ui, theme, "Heatmap scale");
+                heatmap_legend(ui, theme);
+            }
         });
 }
 
