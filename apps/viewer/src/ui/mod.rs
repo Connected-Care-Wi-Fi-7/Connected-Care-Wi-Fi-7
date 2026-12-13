@@ -326,6 +326,83 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
         info.show_collapsible(ui, &mut left, info_content);
     }
 
+    let mut drawn = None;
+    let side = egui::Panel::right("alert-rail")
+        .exact_size(right_w.round() + gap)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            left: widgets::margin(gap),
+            ..default()
+        }));
+    let rail_content = |ui: &mut egui::Ui| {
+        let rect = ui.max_rect();
+        let mut paint_alerts =
+            |ui: &mut egui::Ui, area, rail: &mut alert_rail::Rail, log: &mut AlertLog| {
+                panel_at(ui, theme, area, "alert-feed", |ui| {
+                    let open = ui.clip_rect().expand(0.5).contains_rect(ui.max_rect())
+                        && !ui.is_sizing_pass();
+                    let cards = rail.show(ui, theme, log, now);
+                    if open {
+                        drawn = Some(cards);
+                    }
+                });
+            };
+        let desired = telemetry::height(theme);
+        let t = ui
+            .ctx()
+            .animate_bool_responsive(egui::Id::new("telemetry"), telemetry);
+        let rail = &mut controls.rail;
+        if alerts && telemetry && rect.height() < alert_rail::minimum_height(theme) + gap + desired
+        {
+            let summary = theme.control() + theme.space(2.0).clamp(12.0, 24.0);
+            if rail.metrics_expanded {
+                let header = rect.with_max_y(rect.top() + summary);
+                let count = format!("{} open", log.unacknowledged());
+                if disclosure(ui, theme, header, PanelId::Alerts, &count) {
+                    rail.show_open();
+                }
+                let metrics = rect.with_min_y(header.bottom() + gap);
+                panel_at(ui, theme, metrics, "telemetry", |ui| {
+                    telemetry::show(ui, theme, feed, log)
+                });
+            } else {
+                let footer = rect.with_min_y(rect.bottom() - summary);
+                paint_alerts(ui, rect.with_max_y(footer.top() - gap), rail, log);
+                let latency = telemetry::millis(feed.stats.state_latency);
+                if disclosure(ui, theme, footer, PanelId::Telemetry, &latency) {
+                    rail.metrics_expanded = true;
+                }
+            }
+            return;
+        }
+        let reserved = if alerts {
+            (desired + gap) * t
+        } else {
+            rect.height()
+        };
+        if alerts {
+            let alert_rect = rect.with_max_y(rect.bottom() - reserved);
+            paint_alerts(ui, alert_rect, rail, log);
+        }
+        if t > 0.0 && reserved > gap {
+            let area = rect.with_min_y(rect.bottom() - reserved + if alerts { gap } else { 0.0 });
+            let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(area));
+            clip.shrink_clip_rect(area);
+            let full = area.with_max_y(area.top() + desired.max(area.height()));
+            panel_at(&mut clip, theme, full, "telemetry", |ui| {
+                telemetry::show(ui, theme, feed, log)
+            });
+        }
+    };
+    if small {
+        if right {
+            side.show(ui, rail_content);
+        }
+    } else {
+        side.show_collapsible(ui, &mut right, rail_content);
+    }
+
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
@@ -354,6 +431,85 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
         panels,
         &mut controls.rail,
     );
+    if let Some(confirmations) = &feed.confirmations
+        && !root.ctx().will_discard()
+    {
+        confirmations.set_panel_open(drawn.is_some());
+        if let Some(drawn) = drawn {
+            for id in log.confirm_drawn(&drawn) {
+                confirmations.confirm(id);
+            }
+        }
+    }
+}
+
+/// The other pane stays one click away when there is too little height
+/// to fit both the metrics and a complete alert.
+fn disclosure(ui: &egui::Ui, theme: &Theme, area: egui::Rect, panel: PanelId, value: &str) -> bool {
+    use crate::theme::TypeStep;
+    use egui::{Align2, Sense, Stroke, StrokeKind, vec2};
+    let response = ui
+        .interact(area, ui.id().with(("expand", panel)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = widgets::feedback(ui, theme, &response, panel.title());
+    let p = ui.painter();
+    p.rect(
+        area,
+        theme.radius(),
+        theme.surface.panel.mix(theme.accent.tint, hover).egui(),
+        Stroke::new(1.0, theme.line.subtle.egui()),
+        StrokeKind::Inside,
+    );
+    let inner = area.shrink2(vec2(theme.inset(), 0.0));
+    let icon = if panel == PanelId::Alerts {
+        icons::Icon::Down
+    } else {
+        icons::Icon::Up
+    };
+    let body = theme.size.body;
+    icon.paint(
+        p,
+        inner.right_center() - vec2(body * 0.5, 0.0),
+        body * 1.25,
+        theme.accent.selection.egui(),
+    );
+    let label = p.text(
+        inner.left_center(),
+        Align2::LEFT_CENTER,
+        panel.title(),
+        theme.strong(TypeStep::Section),
+        theme.text.primary.egui(),
+    );
+    let right = inner.right_center() - vec2(body * 2.0, 0.0);
+    if right.x - label.right() > body * 5.5 {
+        p.text(
+            right,
+            Align2::RIGHT_CENTER,
+            value,
+            theme.mono(),
+            theme.text.muted.egui(),
+        );
+    }
+    response.clicked()
+}
+
+fn panel_at(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    rect: egui::Rect,
+    name: &str,
+    draw: impl FnOnce(&mut egui::Ui),
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect));
+    child.shrink_clip_rect(rect);
+    widgets::panel_frame(theme).show(&mut child, |ui| {
+        ui.set_min_size(ui.available_size());
+        ui.shrink_clip_rect(ui.max_rect());
+        draw(ui);
+    });
 }
 
 #[cfg(test)]
