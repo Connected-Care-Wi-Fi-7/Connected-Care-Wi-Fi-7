@@ -144,6 +144,47 @@ impl AlertLog {
         self.slow = slow;
     }
 
+    fn order(&self) -> &Order {
+        self.order.get_or_init(|| {
+            let mut order = Order {
+                rows: Vec::with_capacity(self.entries.len()),
+                ..default()
+            };
+            for (index, entry) in self.entries.iter().enumerate() {
+                if !entry.acknowledged && entry.priority() == Priority::High {
+                    order.rows.push(index);
+                    if !entry.popup_dismissed {
+                        order.popup.get_or_insert(index);
+                    }
+                }
+            }
+            order.falls = order.rows.len();
+            for priority in [Priority::Medium, Priority::Low] {
+                order.rows.extend(
+                    self.entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| !a.acknowledged && a.priority() == priority)
+                        .map(|(i, _)| i),
+                );
+            }
+            order.open = order.rows.len();
+            order.rows.extend(
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.acknowledged)
+                    .map(|(i, _)| i),
+            );
+            order
+        })
+    }
+
+    /// Newest first within each priority, followed by acknowledged history.
+    pub fn ordered(&self) -> impl ExactSizeIterator<Item = &Alarm> {
+        self.order().rows.iter().map(|&i| &self.entries[i])
+    }
+
     /// Chronological log, newest event first.
     pub fn entries(&self) -> &VecDeque<Alarm> {
         &self.entries
@@ -249,6 +290,17 @@ fn record_alerts(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_completed_replay_is_not_an_outage() {
+        let mut log = AlertLog::default();
+        let stats = BridgeStats {
+            finished: true,
+            ..BridgeStats::default()
+        };
+        log.observe_feed(&stats, Some(3_000_000_000));
+        assert_eq!(log.raised(), 0);
+    }
+
     use super::*;
     use cc_core::AlertKind;
 
@@ -263,7 +315,10 @@ mod tests {
     }
 
     fn ids(log: &AlertLog) -> Vec<u64> {
-        log.entries().iter().map(|e| e.alert.id).collect()
+        log.entries()
+            .iter()
+            .filter_map(Alarm::pipeline_id)
+            .collect()
     }
 
     #[test]
@@ -289,7 +344,7 @@ mod tests {
             .entries()
             .iter()
             .filter(|e| e.acknowledged)
-            .map(|e| e.alert.id)
+            .filter_map(Alarm::pipeline_id)
             .collect();
         assert_eq!(acked, vec![42]);
         assert_eq!(log.unacknowledged(), 149);
@@ -304,7 +359,7 @@ mod tests {
             log.push(alert(id), None);
         }
         assert_eq!(log.entries().len(), MAX_ALERTS);
-        assert_eq!(log.entries().back().map(|e| e.alert.id), Some(1));
+        assert_eq!(log.entries().back().and_then(Alarm::pipeline_id), Some(1));
         assert_eq!(
             log.unacknowledged(),
             MAX_ALERTS,
@@ -326,6 +381,26 @@ mod tests {
         log.push(alert(2), None);
         log.push(alert(3), Some(Duration::from_millis(12)));
         assert_eq!(log.worst_latency(), Some(Duration::from_millis(40)));
+    }
+
+    #[test]
+    fn heavy_routine_traffic_does_not_displace_an_open_fall() {
+        let mut log = AlertLog::default();
+        let mut fall = alert(0);
+        fall.kind = AlertKind::PossibleFall;
+        log.push(fall, None);
+        for id in 1..=MAX_ALERTS as u64 + 5 {
+            log.push(alert(id), None);
+        }
+        assert_eq!(log.entries().len(), MAX_ALERTS);
+        assert!(
+            log.acknowledge(0),
+            "the original fall must still be actionable"
+        );
+        assert!(
+            !log.acknowledge(5),
+            "the oldest routine events were evicted"
+        );
     }
 
     #[test]
