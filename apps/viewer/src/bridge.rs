@@ -1,6 +1,6 @@
 //! Pipeline bridge: moves `cc-core` output from pipeline threads into Bevy.
 //!
-//! A producer (today the fake source, later `cc-pipeline`) sends
+//! The walking demo or a configured `cc-pipeline` session sends
 //! [`PipelineOutput`] values through two lanes:
 //!
 //! - **State** (occupancy and tracks) uses a bounded channel. Only the newest
@@ -18,14 +18,10 @@
 //! capture, so the viewer can measure end-to-end latency: how long after an
 //! event happened it reached the viewer.
 //!
-//! `start_session` is for producers without their own latency clock, today the
-//! fake source. `cc-pipeline` already stamps each frame with `ingested_at`, the
-//! `Instant` its source received the frame, and measures latency from it. When
-//! the viewer is fed from `cc-pipeline` (#5), the viewer must measure from
-//! `ingested_at` too, so there is one latency figure and not two that
-//! disagree; `start_session` goes with the fake source.
+//! `start_session` is for the walking demo. Pipeline frames carry their own
+//! `ingested_at` clock, shared with the corresponding alerts.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -43,6 +39,16 @@ const MAX_OUTPUTS_PER_FRAME: usize = 1024;
 /// One item of pipeline output, as delivered to the viewer.
 #[derive(Debug, Clone)]
 pub enum PipelineOutput {
+    /// A complete pipeline frame. Queue occupancy and tracks together so a
+    /// full queue cannot update one without the other.
+    Frame {
+        /// Occupancy for this capture.
+        occupancy: OccupancyFrame,
+        /// Tracks at this same instant.
+        tracks: Vec<Track>,
+        /// Pipeline clock origin for this frame.
+        ingested_at: Instant,
+    },
     /// A new occupancy estimate.
     Occupancy(OccupancyFrame),
     /// The current set of tracks, replacing the previous set.
@@ -65,7 +71,8 @@ pub enum SendError {
 #[derive(Debug, Clone)]
 pub struct PipelineSender {
     state: SyncSender<PipelineOutput>,
-    alerts: Sender<Alert>,
+    alerts: Sender<(Alert, Option<Instant>)>,
+    finished: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
     session_start: Arc<OnceLock<Instant>>,
 }
@@ -76,11 +83,27 @@ impl PipelineSender {
     /// the viewer reports latency as unknown.
     ///
     /// Only for producers without a latency clock of their own, such as the
-    /// fake source. Once `cc-pipeline` feeds the viewer (#5), latency is
-    /// measured from its `ingested_at` instead (see the module docs).
+    /// fake source. Configured pipeline frames use their ingestion instants.
     pub fn start_session(&self, first_capture: Instant) {
         // A second session start is ignored: the first defines time zero.
         let _ = self.session_start.set(first_capture);
+    }
+
+    /// A completed replay can keep its last frame on screen. An unexpected
+    /// disconnect must clear it and trigger a technical alarm.
+    pub(crate) fn finish(&self) {
+        self.finished.store(true, Ordering::Release);
+    }
+
+    /// Send an alert with the clock of its originating frame if available.
+    pub(crate) fn send_alert(
+        &self,
+        alert: Alert,
+        ingested_at: Option<Instant>,
+    ) -> Result<(), SendError> {
+        self.alerts
+            .send((alert, ingested_at))
+            .map_err(|_| SendError::Disconnected)
     }
 
     /// Sends without blocking. Alerts always go through; a state update is
@@ -92,7 +115,7 @@ impl PipelineSender {
     /// [`SendError::Disconnected`] when the viewer has gone away.
     pub fn send(&self, output: PipelineOutput) -> Result<(), SendError> {
         if let PipelineOutput::Alert(alert) = output {
-            return self.alerts.send(alert).map_err(|_| SendError::Disconnected);
+            return self.send_alert(alert, None);
         }
         match self.state.try_send(output) {
             Ok(()) => Ok(()),
@@ -110,7 +133,8 @@ impl PipelineSender {
 pub struct PipelineReceiver {
     // `Receiver` is not `Sync`; the mutexes make it usable as a resource.
     state: Mutex<Receiver<PipelineOutput>>,
-    alerts: Mutex<Receiver<Alert>>,
+    alerts: Mutex<Receiver<(Alert, Option<Instant>)>>,
+    finished: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
     session_start: Arc<OnceLock<Instant>>,
 }
@@ -118,20 +142,28 @@ pub struct PipelineReceiver {
 /// Creates a connected sender and receiver. The state lane has
 /// [`CHANNEL_CAPACITY`] slots; the alert lane is unbounded.
 pub fn channel() -> (PipelineSender, PipelineReceiver) {
-    let (state_tx, state_rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
+    with_capacity(CHANNEL_CAPACITY)
+}
+
+/// Fewer slots for sources that produce larger occupancy grids.
+pub(crate) fn with_capacity(capacity: usize) -> (PipelineSender, PipelineReceiver) {
+    let (state_tx, state_rx) = mpsc::sync_channel(capacity);
     let (alert_tx, alert_rx) = mpsc::channel();
     let dropped = Arc::new(AtomicU64::new(0));
+    let finished = Arc::new(AtomicBool::new(false));
     let session_start = Arc::new(OnceLock::new());
     (
         PipelineSender {
             state: state_tx,
             alerts: alert_tx,
+            finished: Arc::clone(&finished),
             dropped: Arc::clone(&dropped),
             session_start: Arc::clone(&session_start),
         },
         PipelineReceiver {
             state: Mutex::new(state_rx),
             alerts: Mutex::new(alert_rx),
+            finished,
             dropped,
             session_start,
         },
@@ -177,8 +209,17 @@ pub struct BridgeStats {
     pub dropped: u64,
     /// Whether a producer is still attached.
     pub connected: bool,
+    /// The source ended successfully and the final frame is a still image.
+    pub finished: bool,
     /// End-to-end latency of the most recent state update, or `None` if unknown.
     pub state_latency: Option<Duration>,
+}
+
+impl BridgeStats {
+    /// A current frame or a clearly labelled final frame may be inspected.
+    pub fn positions_available(&self) -> bool {
+        self.connected || self.finished
+    }
 }
 
 /// Time from `timestamp_ns` (session time) to `now`, given when the session
@@ -220,12 +261,14 @@ pub fn drain_pipeline(
 ) {
     let Some(receiver) = receiver else {
         stats.connected = false;
+        stats.finished = false;
         return;
     };
     stats.dropped = receiver.dropped.load(Ordering::Relaxed);
     let (Ok(state_rx), Ok(alert_rx)) = (receiver.state.lock(), receiver.alerts.lock()) else {
         // Only possible if a panic occurred while a lock was held.
         stats.connected = false;
+        stats.finished = false;
         return;
     };
     let mut connected = true;
@@ -237,6 +280,16 @@ pub fn drain_pipeline(
             Ok(output) => {
                 stats.received += 1;
                 match output {
+                    PipelineOutput::Frame {
+                        occupancy: frame,
+                        tracks: latest,
+                        ingested_at,
+                    } => {
+                        stats.frames += 1;
+                        stats.state_latency = Some(now.saturating_duration_since(ingested_at));
+                        occupancy.0 = Some(frame);
+                        tracks.0 = latest;
+                    }
                     PipelineOutput::Occupancy(frame) => {
                         stats.frames += 1;
                         stats.state_latency = latency_since(session_start, frame.timestamp, now);
@@ -265,9 +318,11 @@ pub fn drain_pipeline(
 
     for _ in 0..MAX_OUTPUTS_PER_FRAME {
         match alert_rx.try_recv() {
-            Ok(alert) => {
+            Ok((alert, ingested_at)) => {
                 stats.received += 1;
-                let latency = latency_since(session_start, alert.timestamp, now);
+                let latency = ingested_at
+                    .map(|at| now.saturating_duration_since(at))
+                    .or_else(|| latency_since(session_start, alert.timestamp, now));
                 alerts.write(AlertReceived { alert, latency });
             }
             Err(TryRecvError::Empty) => break,
@@ -279,6 +334,7 @@ pub fn drain_pipeline(
     }
 
     stats.connected = connected;
+    stats.finished = !connected && receiver.finished.load(Ordering::Acquire);
 }
 
 #[cfg(test)]
@@ -315,6 +371,43 @@ mod tests {
             track_id: Some(1),
             zone_id: None,
         }
+    }
+
+    #[test]
+    fn pipeline_frames_keep_their_clock_and_end_normally() {
+        let (mut app, tx) = test_app();
+        let first = Instant::now() - Duration::from_millis(370);
+        let frame = OccupancyFrame {
+            timestamp: 9_700_000_000,
+            centroids: vec![],
+            grid: cc_core::OccupancyGrid {
+                origin: [0.; 3],
+                dimensions: [1; 3],
+                extent: [1.; 3],
+                voxel_size: [1.; 3],
+                cells: vec![cc_core::OccupancyState::Empty],
+            },
+        };
+        tx.send(PipelineOutput::Frame {
+            occupancy: frame,
+            tracks: vec![track(13)],
+            ingested_at: first,
+        })
+        .unwrap();
+        tx.send_alert(alert(5), Some(first)).unwrap();
+        tx.finish();
+        drop(tx);
+        app.update();
+        let stats = app.world().resource::<BridgeStats>();
+        assert!(stats.finished && !stats.connected);
+        assert!(stats.positions_available());
+        assert_eq!(stats.frames, 1);
+        assert!(stats.state_latency.unwrap() >= Duration::from_millis(370));
+        assert_eq!(app.world().resource::<LatestTracks>().0[0].id, 13);
+        let messages = app.world().resource::<Messages<AlertReceived>>();
+        let mut cursor = messages.get_cursor();
+        let incoming = cursor.read(messages).next().unwrap();
+        assert_eq!(incoming.latency, stats.state_latency);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Fake pipeline producer used until `cc-pipeline` exists.
+//! Continuous walking demo used when no pipeline configuration is selected.
 //!
 //! A background thread sends a scripted scene through the bridge: one person
 //! walking in a circle inside the configured room, with a zone-entry alert
@@ -60,7 +60,7 @@ impl Plugin for FakeSourcePlugin {
             Ok(_) => {
                 app.insert_resource(rx)
                     .insert_resource(confirmations)
-                    .insert_resource(FeedName("Demo feed (simulated)"));
+                    .insert_resource(FeedName("Simulated feed"));
             }
             // Without the receiver the bridge shows "disconnected" instead of crashing.
             Err(err) => error!("could not start fake pipeline thread: {err}"),
@@ -96,6 +96,7 @@ fn run(tx: &PipelineSender, mut sink: DashboardSink, room: &VoxelGrid) {
                 // Alerts are never refused.
                 Err(SendError::Full(skipped)) => {
                     let kind = match *skipped {
+                        PipelineOutput::Frame { .. } => "frame",
                         PipelineOutput::Occupancy(_) => "occupancy",
                         PipelineOutput::Tracks(_) => "tracks",
                         PipelineOutput::Alert(_) => "alert",

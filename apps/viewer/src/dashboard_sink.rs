@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use cc_core::{Alert, AlertSink, AlertSinkError};
 
-use crate::bridge::{PipelineOutput, PipelineSender};
+use crate::bridge::PipelineSender;
 
 /// How long [`DashboardSink::publish`] waits for an open panel to show an
 /// alert. The panel normally confirms within one or two frames.
@@ -91,10 +91,22 @@ impl DashboardSink {
 
 impl AlertSink for DashboardSink {
     fn publish(&mut self, alert: &Alert) -> Result<(), AlertSinkError> {
+        self.publish_timed(alert, None)
+    }
+}
+
+impl DashboardSink {
+    /// Deliver a pipeline alert using the same clock as the frame that
+    /// generated it. The demo uses the bridge's session clock.
+    pub(crate) fn publish_timed(
+        &mut self,
+        alert: &Alert,
+        ingested_at: Option<Instant>,
+    ) -> Result<(), AlertSinkError> {
         // Confirmations left over from an earlier timed-out attempt are stale.
         while self.shown.try_recv().is_ok() {}
         self.sender
-            .send(PipelineOutput::Alert(alert.clone()))
+            .send_alert(alert.clone(), ingested_at)
             .map_err(|_| failed(io::ErrorKind::BrokenPipe, "the viewer has closed"))?;
         if !self.panel_open.load(Ordering::Relaxed) {
             return Err(failed(
@@ -163,7 +175,11 @@ mod tests {
     fn draw_frame(app: &mut App, confirmations: &AlertConfirmations) {
         app.update();
         let mut log = app.world_mut().resource_mut::<crate::alert_log::AlertLog>();
-        let drawn: Vec<u64> = log.entries().iter().map(|e| e.alert.id).collect();
+        let drawn: Vec<u64> = log
+            .entries()
+            .iter()
+            .filter_map(|e| e.pipeline_id())
+            .collect();
         for id in log.confirm_drawn(&drawn) {
             confirmations.confirm(id);
         }
@@ -177,7 +193,7 @@ mod tests {
 
     fn logged(app: &App, id: u64) -> bool {
         let log = app.world().resource::<crate::alert_log::AlertLog>();
-        log.entries().iter().any(|e| e.alert.id == id)
+        log.entries().iter().any(|e| e.pipeline_id() == Some(id))
     }
 
     #[test]
