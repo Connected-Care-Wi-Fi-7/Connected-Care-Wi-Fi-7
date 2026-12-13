@@ -164,36 +164,6 @@ pub fn track_colour(track_id: u64) -> Rgb {
     OKABE_ITO[(track_id % OKABE_ITO.len() as u64) as usize]
 }
 
-/// A sequential colour scale name. No view draws with it yet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Colormap {
-    /// ColorBrewer Blues, which matches the Figma palette.
-    #[default]
-    Blues,
-    /// Matplotlib viridis.
-    Viridis,
-    /// Cividis, tuned for colour-vision deficiency.
-    Cividis,
-    /// Matplotlib inferno.
-    Inferno,
-}
-
-impl Colormap {
-    /// Every colormap, in menu order.
-    pub const ALL: [Self; 4] = [Self::Blues, Self::Viridis, Self::Cividis, Self::Inferno];
-
-    /// The name shown to users.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Blues => "Blues",
-            Self::Viridis => "Viridis",
-            Self::Cividis => "Cividis",
-            Self::Inferno => "Inferno",
-        }
-    }
-}
-
 /// Backgrounds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -391,8 +361,6 @@ pub struct Behaviour {
     pub motion_ms: u32,
     /// How many past positions each track trail keeps.
     pub trail_frames: u32,
-    /// Colour scale chosen in the tuning panel.
-    pub colormap: Colormap,
     /// Draw every Nth voxel grid line.
     pub grid_every: u32,
 }
@@ -404,7 +372,6 @@ impl Default for Behaviour {
             reduced_motion: false,
             motion_ms: 180,
             trail_frames: 30,
-            colormap: Colormap::Blues,
             grid_every: 1,
         }
     }
@@ -1111,7 +1078,7 @@ mod tests {
     fn theme_round_trips_through_toml() {
         let mut theme = Theme::default();
         theme.alarm.high = Rgb::hex(0xaa0000);
-        theme.behaviour.colormap = Colormap::Cividis;
+        theme.behaviour.trail_frames = 12;
         let text = theme.to_toml().unwrap();
         assert!(text.contains("high = \"#aa0000\""), "{text}");
         assert_eq!(Theme::from_toml(&text).unwrap(), theme);

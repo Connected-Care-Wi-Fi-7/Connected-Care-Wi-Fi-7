@@ -1,10 +1,10 @@
 //! Theme tuning window (F12): edits every token live and saves them to the
 //! local theme file. It writes no other file.
 
-use bevy_egui::egui::{self, CollapsingHeader, ComboBox, Grid, RichText, Slider};
+use bevy_egui::egui::{self, CollapsingHeader, Grid, RichText, Slider};
 
 use super::widgets::{self, ButtonKind, Tone};
-use crate::theme::{self, Colormap, Theme, ThemeFile, limits};
+use crate::theme::{self, Theme, ThemeFile, limits};
 
 pub(super) fn show(
     ctx: &egui::Context,
@@ -134,13 +134,6 @@ pub(super) fn show(
                     Slider::new(&mut behaviour.grid_every, limits::GRID_EVERY)
                         .text("Grid interval"),
                 );
-                ComboBox::from_label("Colour scale")
-                    .selected_text(behaviour.colormap.label())
-                    .show_ui(ui, |ui| {
-                        for map in Colormap::ALL {
-                            ui.selectable_value(&mut behaviour.colormap, map, map.label());
-                        }
-                    });
             });
 
             CollapsingHeader::new("Contrast (WCAG 2.2 AA)")
