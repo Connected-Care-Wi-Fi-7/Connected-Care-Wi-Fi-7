@@ -17,6 +17,131 @@ pub(super) struct Status<'a> {
     pub(super) alarms: &'a AlertLog,
 }
 
+/// Returns true when the caregiver requests the open-alert list.
+pub(super) fn show(
+    root: &mut Ui,
+    theme: &Theme,
+    status: &Status,
+    mode: &mut ViewMode,
+    panels: &mut PanelVisibility,
+) -> bool {
+    let w = root.available_width();
+    let body = theme.size.body;
+    let h = theme.control();
+    let gap = theme.space(2.0).clamp(10.0, (w / 58.0).clamp(10.0, 20.0));
+    let pad = theme.inset().min(w / 48.0);
+    let bar = (h + gap * 1.75).round();
+    let view_w = if w < body * 52.0 { h } else { body * 6.1 };
+    let open = status.alarms.unacknowledged();
+    let alert_width = body * (3.25 + (open.to_string().len() as f32) * 0.66);
+    let tabs_width = body * 15.0;
+    let brand = root.painter().layout_no_wrap(
+        "Connected Care".into(),
+        theme.strong(TypeStep::Panel),
+        theme.text.primary.egui(),
+    );
+    // Omit the wordmark before giving up vertical room for the status.
+    // Reserve enough space for a disconnect or an extra digit on the clock.
+    let remaining = w - 2.0 * pad - h - tabs_width - view_w - alert_width - gap * 3.75;
+    let name_width = root
+        .painter()
+        .layout_no_wrap(
+            status.feed_name.into(),
+            theme.strong(TypeStep::Meta),
+            theme.text.primary.egui(),
+        )
+        .size()
+        .x;
+    let needed = name_width.max(body * 6.8)
+        + body * 5.4
+        + theme.space(1.5).clamp(8.0, 16.0) * 5.5
+        + if status.theme_message.is_some() {
+            body * 9.5
+        } else {
+            0.0
+        };
+    let compact = remaining < needed;
+    let wordmark = brand.size().x + gap * 2.0 < remaining - if compact { 0.0 } else { needed };
+    let height = if compact { bar + h.round() } else { bar };
+    egui::Panel::top("top-bar")
+        .exact_size(height)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::NONE.fill(theme.surface.panel.egui()))
+        .show(root, |ui| {
+            let r = ui.max_rect();
+            let p = ui.painter();
+            let y = r.top() + bar * 0.5;
+            let right = r.right() - pad;
+            let left = r.left() + pad;
+            p.hline(
+                r.x_range(),
+                r.bottom() - 0.5,
+                Stroke::new(1.0, theme.line.subtle.egui()),
+            );
+            let button = |x: f32, width: f32| {
+                Rect::from_center_size(pos2(x + width * 0.5, y), vec2(width, h))
+            };
+            let view = button(right - view_w, view_w);
+            view_menu(ui, theme, view, panels, w);
+            let alerts = button(view.left() - gap * 0.75 - alert_width, alert_width);
+            let jump = alert_button(ui, theme, alerts, status.alarms);
+            if jump {
+                panels.set(PanelId::Alerts, true);
+            }
+
+            let brand_icon = button(left, h);
+            p.rect_filled(
+                brand_icon,
+                theme.size.radius * 1.25,
+                theme.accent.selection.egui(),
+            );
+            Icon::Pulse.paint(p, brand_icon.center(), h * 0.7, theme.text.on_accent.egui());
+            let mut tab_x = brand_icon.right() + gap;
+            if wordmark {
+                p.galley(
+                    pos2(tab_x, y - brand.size().y * 0.5),
+                    brand.clone(),
+                    theme.text.primary.egui(),
+                );
+                tab_x += brand.size().x + gap * 2.0;
+            }
+            let tabs = button(tab_x, tabs_width).expand2(vec2(0.0, 2.0));
+            let mut engineer = *mode == ViewMode::Engineering;
+            if widgets::segmented(
+                ui,
+                theme,
+                tabs,
+                "mode",
+                ["Care", "Engineering"],
+                &mut engineer,
+            ) {
+                *mode = if engineer {
+                    ViewMode::Engineering
+                } else {
+                    ViewMode::Care
+                };
+                panels.set(PanelId::Telemetry, engineer);
+            }
+            let status_rect = if compact {
+                Rect::from_min_max(
+                    pos2(left, r.top() + bar - gap * 0.4),
+                    pos2(right, r.bottom() - gap * 0.4),
+                )
+            } else {
+                Rect::from_min_max(
+                    pos2(tabs.right() + gap, r.top()),
+                    pos2(alerts.left() - gap, r.bottom()),
+                )
+            };
+            if feed_status(ui, theme, status_rect, status) {
+                panels.set(PanelId::Tuning, true);
+            }
+            jump
+        })
+        .inner
+}
+
 fn feed_status(ui: &Ui, theme: &Theme, rect: Rect, status: &Status) -> bool {
     let p = ui.painter();
     let font = theme.strong(TypeStep::Meta);
