@@ -227,6 +227,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn receivers_use_the_actual_layout_and_the_same_bounds_as_the_plan() {
+        let space =
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+        let layout = cc_sim::RadioLayout::from_toml(include_str!(
+            "../../../crates/cc-sim/layouts/one-receiver.toml"
+        ))
+        .unwrap();
+        let scene = ScenePlugin::new(space.clone())
+            .with_layout(&layout)
+            .unwrap();
+        assert_eq!(
+            scene.room.receivers,
+            [("rx1".to_owned(), Vec3::new(3., 0., 0.))]
+        );
+        let mut moved = space;
+        moved.origin[0] = 10.;
+        assert!(ScenePlugin::new(moved).with_layout(&layout).is_err());
+    }
+
+    #[test]
     fn floor_plan_projects_a_ceiling_ap_to_its_horizontal_position() {
         let space = SpaceConfig::from_toml(
             r#"
@@ -248,6 +268,38 @@ access_points = [[11.0, 1.0, 6.5]]
     }
 
     #[test]
+    fn stale_trails_and_labels_are_removed_on_disconnect() {
+        let room = ScenePlugin::new(
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap(),
+        )
+        .room;
+        let mut app = App::new();
+        app.insert_resource(room)
+            .insert_resource(BridgeStats {
+                connected: true,
+                ..default()
+            })
+            .insert_resource(LatestTracks(vec![cc_core::Track {
+                id: 7,
+                timestamp: 100_000_000,
+                position: cc_core::Position {
+                    x: 1.0,
+                    y: 2.0,
+                    z: None,
+                },
+            }]))
+            .init_resource::<Time>()
+            .init_resource::<Theme>()
+            .init_resource::<TrackTrails>()
+            .add_systems(Update, update_trails);
+        app.update();
+        assert!(app.world().resource::<TrackTrails>().0.contains_key(&7));
+        app.world_mut().resource_mut::<BridgeStats>().connected = false;
+        app.update();
+        assert!(app.world().resource::<TrackTrails>().0.is_empty());
+    }
+
+    #[test]
     fn grid_lines_follow_voxel_boundaries_inside_the_room() {
         assert_eq!(grid_lines(1.25, 0.5, 1).collect::<Vec<_>>(), [0.5, 1.0]);
         assert_eq!(grid_lines(1.0, 0.5, 1).collect::<Vec<_>>(), [0.5]);
@@ -257,76 +309,73 @@ access_points = [[11.0, 1.0, 6.5]]
     }
 
     #[test]
-    fn person_marker_follows_centroids_and_hides_for_empty_frames() {
+    fn person_markers_follow_every_centroid_and_hide_for_empty_frames() {
         use crate::{bridge::PipelineOutput, fake_source::frame_outputs};
         use cc_mapping::VoxelGrid;
 
         let space =
             SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
-        let demo_grid = VoxelGrid::new(&space).unwrap();
-        let mut app = App::new();
-        app.insert_resource(Room {
-            origin: [1.0, 0.0, 4.0],
-            footprint: Vec2::new(5.0, 4.0),
-            voxel_size: 0.5,
-            access_points: Vec::new(),
-        })
-        .init_resource::<LatestOccupancy>()
-        .insert_resource(BridgeStats {
-            connected: true,
-            ..default()
-        })
-        .add_systems(Update, update_person_marker);
-
-        let marker = app
-            .world_mut()
-            .spawn((PersonMarker, Transform::default(), Visibility::Hidden))
-            .id();
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(marker),
-            Some(&Visibility::Hidden)
-        );
-
+        let grid = VoxelGrid::new(&space).unwrap();
+        let mut room = ScenePlugin::new(space).room;
+        room.origin = [1.0, 0.0, 4.0];
+        let mut feed = LatestOccupancy::default();
+        assert_eq!(room.centroids(&feed, true).count(), 0);
         for tick in [0, 10] {
-            let Some(PipelineOutput::Occupancy(frame)) =
-                frame_outputs(&demo_grid, tick).into_iter().next()
+            let Some(PipelineOutput::Occupancy(mut frame)) =
+                frame_outputs(&grid, tick).into_iter().next()
             else {
                 panic!("expected an occupancy frame");
             };
             let person = &frame.centroids[0];
-            let expected = Vec3::new((person.x - 1.0) as f32, 5.0 * 0.023, -person.y as f32);
-            app.world_mut().resource_mut::<LatestOccupancy>().0 = Some(frame);
-            app.update();
+            let expected = Vec3::new((person.x - 1.0) as f32, 0.0, -person.y as f32);
+            frame.centroids.push(cc_core::Position {
+                x: 2.0,
+                y: 1.0,
+                z: None,
+            });
+            frame.centroids.push(cc_core::Position {
+                x: f64::NAN,
+                y: 0.0,
+                z: None,
+            });
+            feed.0 = Some(frame);
             assert_eq!(
-                app.world().get::<Visibility>(marker),
-                Some(&Visibility::Visible)
-            );
-            assert_eq!(
-                app.world().get::<Transform>(marker).unwrap().translation,
-                expected
+                room.centroids(&feed, true).collect::<Vec<_>>(),
+                [expected, Vec3::new(1.0, 0.0, -1.0)]
             );
         }
+        assert_eq!(room.centroids(&feed, false).count(), 0);
+        feed.0.as_mut().unwrap().centroids.clear();
+        assert_eq!(room.centroids(&feed, true).count(), 0);
+    }
 
-        app.world_mut().resource_mut::<BridgeStats>().connected = false;
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(marker),
-            Some(&Visibility::Hidden)
-        );
+    #[test]
+    fn display_interpolates_without_extrapolating_or_changing_measurements() {
+        let mut theme = Theme::default();
+        let mut trail = Trail::new(Vec3::ZERO, 0);
+        trail.record(Vec3::X, 100_000_000, 1.0, &theme);
+        assert_eq!(trail.latest, Vec3::X);
+        assert!((trail.position(1.05, &theme).x - 0.5).abs() < 0.001);
+        assert_eq!(trail.position(1.2, &theme), Vec3::X);
+        theme.behaviour.reduced_motion = true;
+        assert_eq!(trail.position(1.05, &theme), Vec3::X);
+        theme.behaviour.reduced_motion = false;
+        trail.record(Vec3::Z, 800_000_000, 1.8, &theme);
+        assert_eq!(trail.position(1.8, &theme), Vec3::Z, "skip a stale gap");
+        assert!(trail.history.is_empty());
+    }
 
-        app.world_mut().resource_mut::<BridgeStats>().connected = true;
-        app.world_mut()
-            .resource_mut::<LatestOccupancy>()
-            .0
-            .as_mut()
-            .unwrap()
-            .centroids
-            .clear();
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(marker),
-            Some(&Visibility::Hidden)
-        );
+    #[test]
+    fn trails_ignore_duplicate_ticks_and_trim_on_a_live_theme_change() {
+        let mut theme = Theme::default();
+        theme.behaviour.trail_frames = 2;
+        let mut trail = Trail::new(Vec3::ZERO, 0);
+        for i in [1, 2, 3, 3] {
+            trail.record(Vec3::X * i as f32, i * 100_000_000, i as f64 / 10.0, &theme);
+        }
+        assert_eq!(trail.history, [Vec3::X, Vec3::X * 2.0]);
+        theme.behaviour.trail_frames = 0;
+        trail.record(Vec3::X * 3.0, 300_000_000, 0.31, &theme);
+        assert!(trail.history.is_empty());
     }
 }
