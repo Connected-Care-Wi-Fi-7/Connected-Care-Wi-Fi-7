@@ -1,4 +1,4 @@
-# ADR 0006: Viewer design system
+# ADR 0007: Viewer design system
 
 ## Status
 
@@ -10,7 +10,7 @@ Proposed
 
 ## Context
 
-The viewer's colours and sizes were spread across `scene.rs` and `ui.rs` as literals, and its only panel was a floating window over the map. More panels are coming: the alert panel (#30), zone editor (#29), occupancy heatmap (#31), receiver markers for multi-receiver layouts (PR #76) and DSP signal panels (PR #78). Without one system, each would pick its own colours and layout.
+The status window and alert panel (#30) compete with the floor plan for space. More panels are planned for zone editing (#29) and the occupancy heatmap (#31). Shared colours, interaction rules and a layout that reserves space for the plan allow these panels to evolve independently.
 
 The team's visual standard is the Connected Care Figma design: a light blueprint look with Inter, one primary blue and red only for urgent alerts. ADR 0004 chose egui through `bevy_egui`; FR-08 (caregiver dashboard) asks for a native app and FR-05 (local edge processing) rules out anything hosted. Issue #79 asks for the design to be applied to the native app.
 
@@ -18,15 +18,15 @@ The team's visual standard is the Connected Care Figma design: a light blueprint
 
 We will keep egui and give the viewer one design system, in `apps/viewer/src/theme.rs`:
 
-- A `Theme` resource holds every colour, size, spacing and behaviour value, named `group.name`. Its defaults are the Figma tokens. It is applied to egui's `Style` and `Visuals` at start-up and whenever it changes, and to the scene's materials and gizmos.
+- A `Theme` resource holds colour, size, spacing and behaviour tokens named `group.name`. The defaults come from Figma. The panels and map use the same tokens. The viewer applies them to egui's `Style` and `Visuals` at start-up and whenever they change.
 - No colour is built from raw values outside `theme.rs`. A workspace `clippy.toml` lists the egui and Bevy colour constructors under `disallowed-methods`; `theme.rs` is the only module that allows them.
 - Inter (SIL OFL 1.1) is bundled in `apps/viewer/assets/fonts/` with its licence, compiled in with `include_bytes!` and registered before egui's default fonts, which stay as fallback. Only the Regular and SemiBold weights are bundled, to keep the repository small.
 - An optional, uncommitted `config/viewer-theme.toml` overrides any token. A missing file uses the defaults; an invalid file uses the defaults and shows a message. A tuning window (F12) edits the theme live and saves only that file.
-- The layout is docked egui panels (top bar, left information panel, right alert rail) with the map in the remaining rectangle. The 3D camera's viewport is set to that rectangle and egui draws on its own camera, so panels never cover the map.
+- The top bar, left information panel and right alert rail reserve their own space. A central egui panel draws the top-down vector plan and its labels together through one Bevy camera. A single projection handles pan, zoom, hit tests and display scaling.
 - Alarms follow three priorities adapted from IEC 60601-1-8 (inspiration only): high for possible falls, medium for zone events, low for technical conditions. Each has a colour, an icon shape and a text label. High alarms flash at no more than 3 Hz until acknowledged, or show a steady outline when reduced motion is on.
 - Palette rules: WCAG 2.2 AA contrast (checked by a unit test), Okabe–Ito track colours, and sequential colormaps from one shared function.
 
-No new crates are added: `serde` and `toml` were already workspace dependencies, and egui's built-in panels are used instead of a docking crate.
+The viewer uses the existing workspace crates `serde`, `toml`, `cc-sim` and `cc-pipeline`. No new third-party crate is required.
 
 ## Consequences
 
@@ -34,8 +34,8 @@ No new crates are added: `serde` and `toml` were already workspace dependencies,
 - Accessibility rules (contrast, colour not the only cue, target size, flash rate) are tested or built into shared components.
 - Everyone who changes the viewer must add a token rather than a colour literal; clippy enforces this.
 - The fonts add about 830 KB to the repository and the binary.
-- The viewer now has its own camera for egui, so code that projects scene positions to the screen must use the 3D camera, whose viewport no longer starts at the window corner.
-- PR #77 (alert panel and telemetry) overlaps with `alarms.rs` and the alert rail and must be rebased onto this, using the tokens.
+- The current build can omit Bevy's 3D material, audio and Bevy UI features. The planned orbit view (#27) will need to enable its renderer and use the central panel bounds as its viewport.
+- The alert log from PR #77 owns display confirmations, acknowledgements and technical conditions. Priority sorting and filtering affect presentation only. See the [viewer guide](../VIEWER.md) for the delivery contract.
 
 ## Alternatives considered
 
