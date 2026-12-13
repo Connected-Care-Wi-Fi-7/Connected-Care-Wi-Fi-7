@@ -70,6 +70,8 @@ to claim localisation accuracy because the positions come directly from the scri
 
 Each `PipelineOutput::Frame` carries `ingested_at`, the `Instant` the source received it, so a consumer such as the dashboard can show `ingested_at.elapsed()` as the frame's true end-to-end latency.
 
+For a visual run, use `cargo run -p cc-viewer -- --pipeline config/ground-truth.example.toml`. The [viewer](VIEWER.md) uses `factory::build_ground_truth_stages` to prepare the same paired source and mapping, then paces the source by capture time before starting the ingestion clock. The headless command keeps unpaced replay.
+
 `spawn` returns a `RunningPipeline` and the output receiver. The receiver must be drained or dropped. A receiver that is held but never read fills its channel, which blocks the alerts stage and, through backpressure, the whole pipeline. Dropping it is safe: outputs are then discarded.
 
 The pipeline stops when the source reports end of stream, when `StopHandle::stop` is called, or when a stage fails or panics. Any stage thread that ends sets the stop flag, so a source that keeps returning `Pending` still stops. In each case every stage drains its queue and exits, and `RunningPipeline::join` returns the report, or the first error in pipeline order, naming the stage that failed or panicked.
