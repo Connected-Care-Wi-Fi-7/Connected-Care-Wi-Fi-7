@@ -44,7 +44,7 @@ The rail lays out only visible rows of the 1,000-entry session history. Acknowle
 
 ### Coordinates and animation
 
-Project coordinates are in metres with z up ([ADR 0002](adr/0002-shared-data-contracts.md)). The plan subtracts the configured origin, maps project x to screen right and project y to screen up, and clips the plan and its labels to the same central panel. The current plan is top-down. The orbit view and heatmap accumulation belong to #27 and #31.
+Project coordinates are in metres with z up ([ADR 0002](adr/0002-shared-data-contracts.md)). The plan subtracts the configured origin, maps project x to screen right and project y to screen up, and clips the plan and its labels to the same central panel. The current plan is top-down. The orbit view belongs to #27. Occupancy over time (#31) is not built, so the viewer shows no heatmap or heatmap scale.
 
 A reactive window wakes for input and requests updates at approximately 60 Hz while focused and 30 Hz in the background. Track markers interpolate between measured positions without extrapolation. Long gaps, corrections and restarts reset the trail. Numeric positions, alarm timing and the session clock always use the source readings. Reduced motion disables interpolation and UI transitions and keeps urgent outlines steady.
 
@@ -64,9 +64,9 @@ The defaults follow the light blueprint palette from the Connected Care Figma pa
 | `alarm` | `high`, `high_soft`, `high_line`, `medium`, `low` | Alarm priorities |
 | `status` | `ok`, `warning` | Healthy and degraded conditions |
 | `size` | `body`, `spacing`, `radius`, `left_panel_width`, `right_panel_width` | Type scale (13 / 14 / 16 / 20 / 24 / 28 at body 14), 4-point spacing grid, corners, panel widths |
-| `behaviour` | `flash_hz`, `reduced_motion`, `motion_ms`, `trail_frames`, `heatmap_window_s`, `heatmap_opacity`, `colormap`, `grid_every` | Alarm flashing, track trails, heatmap legend, voxel grid density |
+| `behaviour` | `flash_hz`, `reduced_motion`, `motion_ms`, `trail_frames`, `grid_every` | Alarm flashing, track trails, voxel grid density |
 
-Track colours come from the Okabe–Ito palette by track ID (`theme::track_colour`). Heatmaps use one shared function, `Colormap::sample` (Blues by default, with viridis, cividis and inferno also available), with its legend in the information panel.
+Track colours come from the Okabe–Ito palette by track ID (`theme::track_colour`). There is no heatmap colour scale yet: the occupancy heatmap (#31) adds its colour scale, token and legend together with the layer that uses them.
 
 ### Rules
 
