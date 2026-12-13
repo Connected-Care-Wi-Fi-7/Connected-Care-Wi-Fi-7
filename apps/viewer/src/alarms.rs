@@ -90,6 +90,101 @@ pub struct Alarm {
     pub popup_dismissed: bool,
 }
 
+impl Alarm {
+    /// The key used for clicks, focus and animation.
+    pub fn id(&self) -> AlarmId {
+        match &self.source {
+            Source::Pipeline(alert) => alert.id.into(),
+            Source::Technical { id, .. } => AlarmId::Technical(*id),
+        }
+    }
+
+    /// Original ID for display confirmations, if any.
+    pub fn pipeline_id(&self) -> Option<u64> {
+        match self.id() {
+            AlarmId::Pipeline(id) => Some(id),
+            AlarmId::Technical(_) => None,
+        }
+    }
+
+    /// Urgency for sorting, labels and emphasis.
+    pub fn priority(&self) -> Priority {
+        match &self.source {
+            Source::Pipeline(alert) => match alert.kind {
+                AlertKind::PossibleFall => Priority::High,
+                AlertKind::ZoneEntry => Priority::Medium,
+            },
+            Source::Technical { .. } => Priority::Low,
+        }
+    }
+
+    /// Local condition, if any.
+    pub fn condition(&self) -> Option<Condition> {
+        match self.source {
+            Source::Technical { condition, .. } => Some(condition),
+            Source::Pipeline(_) => None,
+        }
+    }
+
+    /// Event time on the session clock, when available.
+    pub fn session_ns(&self) -> Option<u64> {
+        match &self.source {
+            Source::Pipeline(alert) => Some(alert.timestamp),
+            Source::Technical { session_ns, .. } => *session_ns,
+        }
+    }
+
+    /// Temporary track associated with the original event.
+    pub fn track_id(&self) -> Option<u64> {
+        match &self.source {
+            Source::Pipeline(alert) => alert.track_id,
+            Source::Technical { .. } => None,
+        }
+    }
+
+    /// Plain-English event name.
+    pub fn title(&self) -> &'static str {
+        match &self.source {
+            Source::Pipeline(alert) => match alert.kind {
+                AlertKind::PossibleFall => "Possible fall",
+                AlertKind::ZoneEntry => "Zone entry",
+            },
+            Source::Technical { condition, .. } => match condition {
+                Condition::FeedDisconnected => "Feed disconnected",
+                Condition::UpdatesDropped => "Updates dropped",
+                Condition::OverTarget => "High latency",
+            },
+        }
+    }
+
+    /// Detail for a visible card. Omit unavailable location claims.
+    pub fn detail(&self) -> String {
+        match &self.source {
+            Source::Pipeline(alert) => {
+                let track = alert
+                    .track_id
+                    .map_or_else(|| "Unknown track".to_owned(), |id| format!("Track {id}"));
+                match alert.zone_id {
+                    Some(zone) => format!("{track} · Zone {zone}"),
+                    None => track,
+                }
+            }
+            Source::Technical {
+                condition, count, ..
+            } => match condition {
+                Condition::FeedDisconnected => "Live positions unavailable".into(),
+                Condition::UpdatesDropped => format!(
+                    "{count} map update{} skipped",
+                    if *count == 1 { "" } else { "s" }
+                ),
+                Condition::OverTarget => {
+                    format!("Over the {} ms target", LATENCY_TARGET.as_millis())
+                }
+            },
+        }
+    }
+}
+
 /// Whether a flashing alarm is in its "on" phase at `seconds`. The rate is
 /// capped at [MAX_FLASH_HZ].
 pub fn flash_on(seconds: f64, hz: f32) -> bool {
