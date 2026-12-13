@@ -1,82 +1,131 @@
-//! Map labels drawn with egui over the Bevy scene: access point and track
-//! pills (Figma blueprint labels) and the room size.
+//! Diagram markers with short leaders and collision-aware label placement.
 
-use bevy::prelude::*;
-use bevy_egui::egui::{self, Align2, Painter, vec2};
-use cc_core::Track;
+use bevy_egui::egui::{self, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
 
-use super::widgets::{self, Marker};
+use super::{
+    Feed,
+    icons::Icon,
+    plan::{Plan, Projection, Selection},
+};
 use crate::{
-    scene::Room,
-    theme::{Theme, TypeStep},
+    alert_log::AlertLog,
+    theme::{Theme, TypeStep, track_colour},
 };
 
-/// Projects scene positions to egui points.
-pub(super) struct Projection<'a> {
-    pub camera: &'a Camera,
-    pub transform: &'a GlobalTransform,
-    /// Logical pixels per egui point, inverted.
-    pub factor: f32,
-}
-
-impl Projection<'_> {
-    fn project(&self, position: Vec3) -> Option<egui::Pos2> {
-        self.camera
-            .world_to_viewport(self.transform, position)
-            .ok()
-            .map(|point| egui::pos2(point.x * self.factor, point.y * self.factor))
-    }
+struct Mark {
+    position: Pos2,
+    selection: Option<Selection>,
+    label: String,
+    urgent: bool,
 }
 
 pub(super) fn show(
-    painter: &Painter,
+    ui: &Ui,
+    p: &Painter,
     theme: &Theme,
-    projection: &Projection,
-    room: &Room,
-    tracks: &[Track],
+    projection: Projection,
+    feed: &Feed,
+    log: &AlertLog,
+    plan: &mut Plan,
 ) {
-    for (index, &ap) in room.access_points().iter().enumerate() {
-        if let Some(point) = projection.project(ap) {
-            let text = format!("AP {}", index + 1);
-            widgets::pill(
-                painter,
-                theme,
-                point + vec2(12.0, 0.0),
-                Align2::LEFT_CENTER,
-                &text,
-                None,
-            );
+    let now = feed.time.elapsed_secs_f64();
+    let mut points = Vec::new();
+    let trails = &feed.trails.0;
+    for (&id, trail) in trails {
+        let position = projection.project(trail.position(now, theme));
+        if plan.trails {
+            let mut prev = None;
+            let len = trail.history.len();
+            let colour = track_colour(id);
+            for (index, point) in trail
+                .history
+                .iter()
+                .map(|&v| projection.project(v))
+                .chain([position])
+                .enumerate()
+            {
+                if let Some(previous) = prev {
+                    let t = index as f32 / len.max(1) as f32;
+                    p.line_segment(
+                        [previous, point],
+                        Stroke::new(
+                            1.5 + t * 2.0,
+                            theme.surface.canvas.mix(colour, 0.15 + t * 0.85).egui(),
+                        ),
+                    );
+                }
+                prev = Some(point);
+            }
+        }
+        let urgent = log
+            .ordered()
+            .take(log.unacknowledged_high())
+            .any(|a| a.track_id() == Some(id));
+        points.push(Mark {
+            position,
+            selection: Some(Selection::Track(id)),
+            label: format!("Track {id}"),
+            urgent,
+        });
+    }
+    for centre in feed
+        .room
+        .centroids(&feed.occupancy, feed.stats.positions_available())
+    {
+        // The demo delivers both an occupancy centroid and the corresponding
+        // track on each tick. Do not draw a second person at that reading.
+        if !trails.values().any(|t| t.latest == centre) {
+            points.push(Mark {
+                position: projection.project(centre),
+                selection: None,
+                label: "Person".into(),
+                urgent: false,
+            });
         }
     }
-
-    for track in tracks {
-        let (x, y) = (track.position.x, track.position.y);
-        if !(x.is_finite() && y.is_finite()) {
-            continue;
-        }
-        if let Some(point) = projection.project(room.floor_position(x, y)) {
-            let text = format!("Track {}", track.id);
-            let dot = Some(Marker::Track(track.id));
-            widgets::pill(
-                painter,
-                theme,
-                point + vec2(0.0, -16.0),
-                Align2::CENTER_BOTTOM,
-                &text,
-                dot,
-            );
-        }
+    for (i, &ap) in feed.room.access_points().iter().enumerate() {
+        points.push(Mark {
+            position: projection.project(ap),
+            selection: Some(Selection::AccessPoint(i)),
+            label: format!("AP {}", i + 1),
+            urgent: false,
+        });
     }
-
-    if let Some(corner) = projection.project(Vec3::ZERO) {
-        let [width, depth] = room.footprint().to_array();
-        painter.text(
-            corner + vec2(0.0, 10.0),
-            Align2::LEFT_TOP,
-            format!("{width} m × {depth} m"),
-            theme.font(TypeStep::Meta),
-            theme.text.muted.egui(),
-        );
+    for (i, (id, point)) in feed.room.receivers.iter().enumerate() {
+        points.push(Mark {
+            position: projection.project(*point),
+            selection: Some(Selection::Receiver(i)),
+            label: id.clone(),
+            urgent: false,
+        });
+    }
+    let bounds = p.clip_rect();
+    let size = theme.control();
+    points.retain(|point| bounds.contains(point.position));
+    let marker_rect = |position| Rect::from_center_size(position, vec2(size, size));
+    let mut occupied: Vec<_> = points.iter().map(|m| marker_rect(m.position)).collect();
+    for mark in &points {
+        let target = marker_rect(mark.position);
+        let selected = mark.selection.is_some() && mark.selection == plan.selection;
+        let mut hovered = false;
+        if let Some(selection) = mark.selection {
+            let response = ui
+                .interact(
+                    target.intersect(bounds),
+                    egui::Id::new(("marker", selection)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(&mark.label);
+            hovered = response.hovered() || response.has_focus();
+            if response.clicked() {
+                plan.select(selection);
+            }
+        }
+        marker(p, theme, mark, selected || hovered);
+        if plan.labels || selected || hovered {
+            label(p, theme, mark, &mut occupied, selected);
+        }
     }
 }
 
