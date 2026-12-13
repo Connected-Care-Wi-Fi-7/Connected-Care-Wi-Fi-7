@@ -1,35 +1,32 @@
-//! 2D user interface drawn with egui (ADR 0004) and styled by the theme (ADR 0006).
-//!
-//! [layout] draws the docked panels every frame: the top bar, the left
-//! information panel and the right alert rail with telemetry. The map is the
-//! rectangle left in the middle, and the 3D camera's viewport is set to it, so
-//! no panel covers the map. See "Adding a panel" in `docs/VIEWER.md`.
+//! Dock the viewer around one central floor plan. The map and labels share
+//! the same clipped, logical-point viewport on all display scales (ADR 0007).
 
 mod alert_rail;
+mod alerts;
+mod icons;
 mod info_panel;
+#[cfg(test)]
+mod interaction_tests;
 mod map_labels;
+mod plan;
 mod telemetry;
 mod top_bar;
 mod tuning;
 mod widgets;
 
 use bevy::{
-    camera::{CameraOutputMode, CameraUpdateSystems, Viewport, visibility::RenderLayers},
+    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     ecs::system::SystemParam,
     prelude::*,
-    render::render_resource::BlendState,
-    transform::TransformSystems,
-    window::PrimaryWindow,
 };
-use bevy_egui::{
-    EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass,
-    PrimaryEguiContext, egui,
-};
+use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 
 use crate::{
-    alarms::Alarms,
-    bridge::{BridgeStats, FeedName, LatestOccupancy, LatestTracks},
-    scene::Room,
+    alert_log::AlertLog,
+    bridge::{BridgeStats, FeedName, LatestOccupancy},
+    dashboard_sink::AlertConfirmations,
+    scene::{Room, TrackTrails},
+    telemetry::InputRate,
     theme::{ApplyTheme, Theme, ThemeFile, fonts_ready},
 };
 
@@ -73,6 +70,8 @@ pub struct PanelVisibility {
     alerts: bool,
     telemetry: bool,
     tuning: bool,
+    expanded: bool,
+    prefer_info: bool,
 }
 
 impl Default for PanelVisibility {
@@ -82,6 +81,8 @@ impl Default for PanelVisibility {
             alerts: true,
             telemetry: false,
             tuning: false,
+            expanded: false,
+            prefer_info: false,
         }
     }
 }
@@ -109,12 +110,37 @@ impl PanelVisibility {
     /// Shows or hides a panel.
     pub fn set(&mut self, id: PanelId, open: bool) {
         *self.slot(id) = open;
+        if open && id != PanelId::Tuning {
+            self.expanded = false;
+            self.prefer_info = id == PanelId::Information;
+        }
     }
 
     /// Flips a panel between shown and hidden.
     pub fn toggle(&mut self, id: PanelId) {
-        let slot = self.slot(id);
-        *slot = !*slot;
+        self.set(id, !self.is_open(id));
+    }
+
+    fn restore(&mut self) {
+        self.information = true;
+        self.alerts = true;
+        self.expanded = false;
+        self.prefer_info = false;
+    }
+
+    // At laptop widths keep a usable plan and the last requested side.
+    // Growing the window restores both without changing anyone's choices.
+    fn visible(&self, id: PanelId, width: f32, theme: &Theme) -> bool {
+        if id == PanelId::Tuning {
+            return self.tuning;
+        }
+        if self.expanded || !self.is_open(id) {
+            return false;
+        }
+        if !compact(width, theme) || !self.information || !(self.alerts || self.telemetry) {
+            return true;
+        }
+        (id == PanelId::Information) == self.prefer_info
     }
 }
 
@@ -129,55 +155,27 @@ pub enum ViewMode {
     Engineering,
 }
 
-/// Smoothed render rate in frames per second.
-#[derive(Resource, Debug, Default)]
-struct RenderRate(f32);
+fn compact(width: f32, theme: &Theme) -> bool {
+    width < 850.0 + theme.inset() * 4.0
+}
 
-/// Draws the viewer's panels.
+/// Owns the single camera used for the native floor plan and all controls.
 pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        // The 3D camera renders only the map rectangle, so egui gets its own
-        // full-window camera (as in bevy_egui's side_panel example).
-        app.insert_resource(EguiGlobalSettings {
-            auto_create_primary_context: false,
-            ..default()
-        })
-        .add_plugins(EguiPlugin::default())
-        .init_resource::<PanelVisibility>()
-        .init_resource::<ViewMode>()
-        .init_resource::<RenderRate>()
-        .add_systems(Startup, spawn_ui_camera)
-        .add_systems(Update, (toggle_tuning, measure_render_rate))
-        .add_systems(
-            EguiPrimaryContextPass,
-            layout.after(ApplyTheme).run_if(fonts_ready),
-        )
-        .configure_sets(
-            PostUpdate,
-            EguiPostUpdateSet::EndPass
-                .after(CameraUpdateSystems)
-                .after(TransformSystems::Propagate),
-        );
+        app.add_plugins(EguiPlugin::default())
+            .init_resource::<PanelVisibility>()
+            .init_resource::<ViewMode>()
+            .add_systems(Startup, |mut commands: Commands| {
+                commands.spawn((Camera2d, Msaa::Off));
+            })
+            .add_systems(Update, toggle_tuning)
+            .add_systems(
+                EguiPrimaryContextPass,
+                layout.after(ApplyTheme).run_if(fonts_ready),
+            );
     }
-}
-
-fn spawn_ui_camera(mut commands: Commands) {
-    commands.spawn((
-        PrimaryEguiContext,
-        Camera2d,
-        RenderLayers::none(),
-        Camera {
-            order: 1,
-            output_mode: CameraOutputMode::Write {
-                blend_state: Some(BlendState::ALPHA_BLENDING),
-                clear_color: ClearColorConfig::None,
-            },
-            clear_color: ClearColorConfig::Custom(Color::NONE),
-            ..default()
-        },
-    ));
 }
 
 fn toggle_tuning(keys: Res<ButtonInput<KeyCode>>, mut panels: ResMut<PanelVisibility>) {
@@ -186,38 +184,62 @@ fn toggle_tuning(keys: Res<ButtonInput<KeyCode>>, mut panels: ResMut<PanelVisibi
     }
 }
 
-fn measure_render_rate(time: Res<Time>, mut rate: ResMut<RenderRate>) {
-    let delta = time.delta_secs();
-    if delta > 0.0 {
-        let fps = 1.0 / delta;
-        rate.0 = if rate.0 <= 0.0 {
-            fps
-        } else {
-            rate.0 * 0.95 + fps * 0.05
-        };
-    }
-}
-
-/// Read-only data the panels show.
 #[derive(SystemParam)]
 struct Feed<'w> {
     stats: Res<'w, BridgeStats>,
     occupancy: Res<'w, LatestOccupancy>,
-    tracks: Res<'w, LatestTracks>,
+    trails: Res<'w, TrackTrails>,
     name: Res<'w, FeedName>,
-    render_rate: Res<'w, RenderRate>,
+    input_rate: Res<'w, InputRate>,
+    diagnostics: Res<'w, DiagnosticsStore>,
     room: Res<'w, Room>,
     time: Res<'w, Time>,
+    confirmations: Option<Res<'w, AlertConfirmations>>,
 }
 
-/// State the panels change.
+impl Feed<'_> {
+    fn render_fps(&self) -> Option<f64> {
+        self.diagnostics
+            .get(&FrameTimeDiagnosticsPlugin::FPS)
+            .and_then(|d| d.smoothed())
+    }
+    fn session_ns(&self) -> Option<u64> {
+        self.occupancy.0.as_ref().map(|frame| frame.timestamp)
+    }
+}
+
 #[derive(SystemParam)]
 struct ViewState<'w> {
     theme: ResMut<'w, Theme>,
-    theme_file: ResMut<'w, ThemeFile>,
+    file: ResMut<'w, ThemeFile>,
     panels: ResMut<'w, PanelVisibility>,
     mode: ResMut<'w, ViewMode>,
-    alarms: ResMut<'w, Alarms>,
+    log: ResMut<'w, AlertLog>,
+}
+
+#[derive(Default)]
+struct Controls {
+    plan: plan::Plan,
+    rail: alert_rail::Rail,
+    tuning_status: Option<String>,
+}
+
+fn layout(
+    mut contexts: EguiContexts,
+    feed: Feed,
+    mut view: ViewState,
+    mut controls: Local<Controls>,
+) -> Result {
+    let ctx = contexts.ctx_mut()?;
+    let mut root = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::new("viewer-root"),
+        egui::UiBuilder::new()
+            .layer_id(egui::LayerId::background())
+            .max_rect(ctx.viewport_rect()),
+    );
+    dashboard(&mut root, &feed, &mut view, &mut controls);
+    Ok(())
 }
 
 #[cfg(test)]
