@@ -209,3 +209,183 @@ pub(super) fn minimum_height(theme: &Theme) -> f32 {
     let gap = theme.space(1.5).clamp(8.0, 16.0);
     2.0 * (theme.inset() + theme.control() + gap) + 8.0 + card_height(theme)
 }
+
+/// The row height is independent of content, so a buried card costs nothing
+/// to lay out. The alert ID owns the action, never the mutable row index.
+fn card(ui: &Ui, theme: &Theme, rect: Rect, alarm: &Alarm, now: f64) -> (Rect, bool) {
+    let p = ui.painter();
+    let priority = alarm.priority();
+    let high = priority == Priority::High && !alarm.acknowledged;
+    let (accent, _) = widgets::priority_colours(theme, priority);
+    let pulse = high && !theme.behaviour.reduced_motion && flash_on(now, theme.behaviour.flash_hz);
+    let stroke = if high {
+        Stroke::new(
+            2.0,
+            if pulse || theme.behaviour.reduced_motion {
+                accent
+            } else {
+                theme.alarm.high_line.egui()
+            },
+        )
+    } else {
+        Stroke::new(1.0, theme.line.subtle.egui())
+    };
+    let fill = if pulse {
+        theme.surface.panel.mix(theme.alarm.high_soft, 0.45)
+    } else {
+        theme.surface.panel
+    };
+    p.rect(
+        rect,
+        theme.radius(),
+        fill.egui(),
+        stroke,
+        StrokeKind::Inside,
+    );
+    if !alarm.acknowledged {
+        let strip = Rect::from_min_size(
+            rect.min,
+            vec2(rect.width(), theme.space(0.4).clamp(2.0, 4.0)),
+        );
+        p.with_clip_rect(strip)
+            .rect_filled(rect, theme.radius(), accent);
+    }
+    let font = theme.size.body;
+    let inner = rect.shrink(theme.inset() * 0.75);
+    let icon_size = font * 1.85;
+    let badge = Rect::from_min_size(inner.min, vec2(icon_size, icon_size));
+    widgets::priority_icon(p, theme, priority, badge);
+    let time = alarm
+        .session_ns()
+        .map(widgets::clock)
+        .unwrap_or_else(|| "--:--:--".into());
+    let timestamp = p.text(
+        pos2(inner.right(), badge.center().y),
+        Align2::RIGHT_CENTER,
+        time,
+        theme.mono(),
+        theme.text.muted.egui(),
+    );
+    let label = Rect::from_min_max(
+        badge.right_top() + vec2(font * 0.5, 0.0),
+        pos2(timestamp.left() - font * 0.3, badge.bottom()),
+    );
+    let priority_text = if label.width() < font * 7.5 {
+        match priority {
+            Priority::High => "High",
+            Priority::Medium => "Medium",
+            Priority::Low => "Low",
+        }
+    } else {
+        priority.label()
+    };
+    widgets::line(
+        p,
+        label,
+        priority_text,
+        theme.strong(TypeStep::Meta),
+        accent,
+    );
+
+    let heading = Rect::from_min_size(
+        inner.min + vec2(0.0, font * 2.25),
+        vec2(inner.width(), font * 1.55),
+    );
+    let ink = if high {
+        theme.alarm.high
+    } else {
+        theme.text.primary
+    };
+    widgets::line(
+        p,
+        heading,
+        alarm.title(),
+        theme.strong(TypeStep::Section),
+        ink.egui(),
+    );
+    let detail = alarm.detail();
+    let line = heading.translate(vec2(0.0, font * 1.5));
+    widgets::line(
+        p,
+        line,
+        &detail,
+        theme.font(TypeStep::Body),
+        theme.text.muted.egui(),
+    );
+    let key = egui::Id::new(("event", alarm.id()));
+    ui.interact(line, key.with("detail"), Sense::hover())
+        .on_hover_text(detail);
+
+    let action = Rect::from_min_max(
+        pos2(inner.left(), inner.bottom() - theme.control()),
+        inner.max,
+    );
+    let time = telemetry::millis(alarm.latency);
+    let width = (font * 8.4).min(action.width());
+    let button = Rect::from_min_max(pos2(action.right() - width, action.top()), action.max);
+    let space = Rect::from_min_max(
+        action.min,
+        pos2(button.left() - theme.space(0.5), action.bottom()),
+    );
+    if alarm.latency.is_some() && space.width() >= font * 3.0 {
+        let colour = telemetry::latency_ink(theme, alarm.latency);
+        widgets::line(p, space, &time, theme.mono(), colour);
+        ui.interact(space, key.with("latency"), Sense::hover())
+            .on_hover_text(telemetry::description(alarm.latency));
+    }
+    if alarm.acknowledged {
+        let text = p.text(
+            button.right_center(),
+            Align2::RIGHT_CENTER,
+            "Acknowledged",
+            theme.strong(TypeStep::Meta),
+            theme.text.muted.egui(),
+        );
+        Icon::Check.paint(
+            p,
+            text.left_center() - vec2(font * 0.8, 0.0),
+            font,
+            theme.text.muted.egui(),
+        );
+        return (heading, false);
+    }
+    let response = ui
+        .interact(button, key.with("ack"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            format!("Acknowledge {}", alarm.title()),
+        )
+    });
+    let (bg, fg) = if high {
+        (theme.alarm.high, theme.text.on_accent)
+    } else if response.hovered() || response.has_focus() {
+        (theme.accent.selection, theme.text.on_accent)
+    } else {
+        (theme.accent.tint, theme.accent.selection)
+    };
+    let button = if response.is_pointer_button_down_on() {
+        button.shrink(1.0)
+    } else {
+        button
+    };
+    p.rect_filled(button, theme.radius(), bg.egui());
+    if response.has_focus() {
+        p.rect_stroke(
+            button.expand(2.0),
+            theme.radius(),
+            Stroke::new(1.5, accent),
+            StrokeKind::Outside,
+        );
+    }
+    p.text(
+        button.center(),
+        Align2::CENTER_CENTER,
+        "Acknowledge",
+        theme.strong(TypeStep::Meta),
+        fg.egui(),
+    );
+    (heading, response.clicked())
+}
