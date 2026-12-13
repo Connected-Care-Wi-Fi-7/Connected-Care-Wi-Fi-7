@@ -243,6 +243,94 @@ impl Plan {
         }
     }
 
+    fn tools(&mut self, ui: &Ui, theme: &Theme, rect: Rect, panels: &mut PanelVisibility) {
+        let h = theme.control();
+        let p = ui.painter();
+        let title = if rect.width() > theme.size.body * 21.0 {
+            "Floor plan"
+        } else {
+            "Plan"
+        };
+        p.text(
+            rect.left_top() + vec2(0.0, h * 0.5),
+            Align2::LEFT_CENTER,
+            title,
+            theme.strong(TypeStep::Section),
+            theme.text.primary.egui(),
+        );
+        let pair = Rect::from_min_size(rect.right_top() - vec2(h * 2.0, 0.0), vec2(h * 2.0, h));
+        p.add(theme.control_shadow().as_shape(pair, theme.radius()));
+        p.rect_filled(pair, theme.radius(), theme.surface.panel.egui());
+        let layer = widgets::tool(
+            ui,
+            theme,
+            pair.with_max_x(pair.center().x),
+            Icon::Layers,
+            "Map layers",
+        );
+        egui::Popup::menu(&layer).gap(theme.space(1.0)).show(|ui| {
+            ui.checkbox(&mut self.labels, "Labels");
+            ui.checkbox(&mut self.grid, "Grid");
+            ui.checkbox(&mut self.trails, "Movement trails");
+        });
+        let (icon, label) = if panels.expanded {
+            (Icon::Restore, "Restore panels")
+        } else {
+            (Icon::Expand, "Expand map")
+        };
+        if widgets::tool(ui, theme, pair.with_min_x(pair.center().x), icon, label).clicked() {
+            panels.expanded = !panels.expanded;
+        }
+        let wide = rect.width() > h * 8.2;
+        let w = if wide { h * 4.7 } else { h * 3.0 };
+        let region = Rect::from_min_size(rect.max - vec2(w, h), vec2(w, h));
+        p.add(theme.control_shadow().as_shape(region, theme.radius()));
+        p.rect_filled(region, theme.radius(), theme.surface.panel.egui());
+        let at = |x: f32| Rect::from_min_size(pos2(x, region.top()), vec2(h, h));
+        if widgets::tool(ui, theme, at(region.left()), Icon::Minus, "Zoom out").clicked() {
+            self.zoom_by(0.8, egui::Vec2::ZERO);
+        }
+        if wide {
+            p.text(
+                pos2(region.center().x - h * 0.5, region.center().y),
+                Align2::CENTER_CENTER,
+                format!("{:.0}%", self.zoom * 100.0),
+                theme.mono(),
+                theme.text.primary.egui(),
+            );
+        }
+        if widgets::tool(
+            ui,
+            theme,
+            at(region.right() - h * 2.0),
+            Icon::Plus,
+            "Zoom in",
+        )
+        .clicked()
+        {
+            self.zoom_by(1.25, egui::Vec2::ZERO);
+        }
+        if widgets::tool(
+            ui,
+            theme,
+            at(region.right() - h),
+            Icon::Fit,
+            "Fit room · double-click the map",
+        )
+        .clicked()
+        {
+            self.reset();
+        }
+        let border = Stroke::new(1.0, theme.line.subtle.egui());
+        for box_rect in [pair, region] {
+            p.rect_stroke(box_rect, theme.radius(), border, StrokeKind::Inside);
+            p.vline(
+                box_rect.right() - h,
+                box_rect.shrink(h * 0.25).y_range(),
+                border,
+            );
+        }
+    }
 }
 
 fn blueprint(
