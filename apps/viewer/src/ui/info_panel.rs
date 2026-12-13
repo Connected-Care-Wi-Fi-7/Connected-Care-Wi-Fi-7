@@ -101,6 +101,115 @@ pub(super) fn show(
                 );
             }
 
+            section(ui, theme, "Session");
+            let high = log.unacknowledged_high();
+            for (name, number, urgent) in [
+                ("Open alerts", log.unacknowledged() as u64, false),
+                ("Possible falls", high as u64, high > 0),
+                ("Total alerts", log.raised(), false),
+            ] {
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), body * 1.55), Sense::hover());
+                let colour = if urgent {
+                    theme.alarm.high
+                } else {
+                    theme.text.primary
+                };
+                let val = ui.painter().text(
+                    r.right_center(),
+                    Align2::RIGHT_CENTER,
+                    number.to_string(),
+                    theme.mono(),
+                    colour.egui(),
+                );
+                widgets::line(
+                    ui.painter(),
+                    r.with_max_x(val.left() - gap),
+                    name,
+                    theme.font(TypeStep::Body),
+                    theme.text.muted.egui(),
+                );
+            }
+
+            section(ui, theme, "Tracks");
+            if feed.trails.0.is_empty() {
+                let label = if !feed.stats.positions_available() {
+                    "Feed disconnected"
+                } else if count > 0 {
+                    "No track IDs supplied"
+                } else {
+                    "No active tracks"
+                };
+                ui.label(widgets::muted(theme, label));
+            }
+            for (&id, trail) in &feed.trails.0 {
+                item(
+                    ui,
+                    theme,
+                    plan,
+                    Selection::Track(id),
+                    &format!("Track {id}"),
+                    feed.room.project_position(trail.latest),
+                );
+            }
+            section(ui, theme, "Access points");
+            if feed.room.access_points().is_empty() {
+                ui.label(widgets::muted(theme, "None configured"));
+            }
+            for (i, &ap) in feed.room.access_points().iter().enumerate() {
+                item(
+                    ui,
+                    theme,
+                    plan,
+                    Selection::AccessPoint(i),
+                    &format!("AP {}", i + 1),
+                    feed.room.project_position(ap),
+                );
+            }
+
+            if mode == ViewMode::Engineering || !feed.room.receivers.is_empty() {
+                section(ui, theme, "Receivers");
+                if feed.room.receivers.is_empty() {
+                    ui.label(widgets::muted(theme, "No receiver layout supplied"));
+                }
+                for (i, (id, point)) in feed.room.receivers.iter().enumerate() {
+                    item(
+                        ui,
+                        theme,
+                        plan,
+                        Selection::Receiver(i),
+                        id,
+                        feed.room.project_position(*point),
+                    );
+                }
+            }
+
+            let legend_height = theme.size.body * 10.0 + gap * 4.0;
+            if mode == ViewMode::Care {
+                ui.add_space((ui.available_height() - legend_height).clamp(0.0, body * 7.0));
+            }
+            section(ui, theme, "Map key");
+            for (icon, name) in [
+                (Icon::Person, "Person"),
+                (Icon::Signal, "Access point"),
+                (Icon::Trail, "Movement trail"),
+            ] {
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), body * 1.55), Sense::hover());
+                icon.paint(
+                    ui.painter(),
+                    r.left_center() + vec2(body * 0.7, 0.0),
+                    body * 1.25,
+                    theme.accent.selection.egui(),
+                );
+                widgets::line(
+                    ui.painter(),
+                    r.with_min_x(r.left() + body * 2.0),
+                    name,
+                    theme.font(TypeStep::Meta),
+                    theme.text.muted.egui(),
+                );
+            }
             if mode == ViewMode::Engineering {
                 section(ui, theme, "Heatmap scale");
                 heatmap_legend(ui, theme);
