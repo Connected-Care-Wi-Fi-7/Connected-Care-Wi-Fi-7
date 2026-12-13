@@ -14,11 +14,18 @@ pub(super) enum Icon {
     Clock,
     Panels,
     Layers,
+    Expand,
+    Restore,
+    Plus,
+    Minus,
+    Fit,
     Check,
     More,
+    Trail,
     Warning,
     Zone,
     Info,
+    Pulse,
     Up,
     Down,
 }
@@ -128,11 +135,52 @@ impl Icon {
                     line(&[(2., y), (12., y + 5.5), (22., y)]);
                 }
             }
+            Self::Fit | Self::Expand | Self::Restore => {
+                for i in [-1., 1.] {
+                    for j in [-1., 1.] {
+                        let (a, b) = if matches!(self, Self::Restore) {
+                            (3., 9.)
+                        } else {
+                            (9., 3.)
+                        };
+                        line(&[
+                            (12. + a * i, 12. + b * j),
+                            (12. + a * i, 12. + a * j),
+                            (12. + b * i, 12. + a * j),
+                        ]);
+                    }
+                }
+                if matches!(self, Self::Fit) {
+                    ring(12., 12., 3.5);
+                }
+            }
+            Self::Plus | Self::Minus => {
+                line(&[(4., 12.), (20., 12.)]);
+                if matches!(self, Self::Plus) {
+                    line(&[(12., 4.), (12., 20.)]);
+                }
+            }
             Self::Check => line(&[(4., 12.), (9.5, 17.5), (20., 6.5)]),
             Self::More => {
                 for x in [5., 12., 19.] {
                     dot(x, 12., 1.8);
                 }
+            }
+            Self::Trail => {
+                dot(3., 17., 2.);
+                line(&[
+                    (3., 17.),
+                    (13., 17.),
+                    (15., 16.),
+                    (15., 13.),
+                    (13., 12.),
+                    (10., 12.),
+                    (8., 11.),
+                    (8., 8.),
+                    (10., 7.),
+                    (20., 7.),
+                ]);
+                ring(20., 7., 2.);
             }
             Self::Warning => {
                 line(&[
@@ -166,6 +214,14 @@ impl Icon {
                 line(&[(12., 11.), (12., 17.)]);
                 dot(12., 7.5, 1.25);
             }
+            Self::Pulse => line(&[
+                (1., 12.),
+                (6., 12.),
+                (9., 4.),
+                (14., 20.),
+                (17., 12.),
+                (23., 12.),
+            ]),
         }
     }
 }
