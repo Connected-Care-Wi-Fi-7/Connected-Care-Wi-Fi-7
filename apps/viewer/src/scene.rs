@@ -1,17 +1,18 @@
-//! Top-down floor plan with access points, a person marker and track trails.
-//! Every colour comes from the [Theme].
+//! Room geometry in metres, and display-only history for the floor plan.
+//! Coordinates stay independent of window pixels, the viewport and zoom.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
-use bevy::{camera::ScalingMode, core_pipeline::tonemapping::Tonemapping, prelude::*};
+use bevy::prelude::*;
 use cc_mapping::SpaceConfig;
 
 use crate::{
     bridge::{BridgeStats, LatestOccupancy, LatestTracks},
-    theme::{Theme, track_colour},
+    telemetry::LATENCY_TARGET,
+    theme::Theme,
 };
 
-/// Draws the configured space and its latest person position.
+/// Maintains the configured space and the current tracks.
 pub struct ScenePlugin {
     room: Room,
 }
@@ -21,24 +22,12 @@ pub struct ScenePlugin {
 pub(crate) struct Room {
     origin: [f64; 3],
     footprint: Vec2,
-    voxel_size: f64,
+    /// Grid pitch, in metres.
+    pub(crate) voxel_size: f64,
     access_points: Vec<Vec3>,
+    /// Configured receiver IDs and their positions, independent of tracking.
+    pub(crate) receivers: Vec<(String, Vec3)>,
 }
-
-#[derive(Component)]
-struct PersonMarker;
-
-/// Scene materials whose colours follow the theme.
-#[derive(Resource)]
-struct SceneMaterials {
-    floor: Handle<StandardMaterial>,
-    person: Handle<StandardMaterial>,
-    access_point: Handle<StandardMaterial>,
-}
-
-/// Recent floor positions of each track, oldest first.
-#[derive(Resource, Debug, Default)]
-struct TrackTrails(HashMap<u64, VecDeque<Vec3>>);
 
 impl ScenePlugin {
     /// Prepares the room geometry in Bevy coordinates.
@@ -48,6 +37,7 @@ impl ScenePlugin {
                 origin: space.origin,
                 footprint: Vec2::new(space.width as f32, space.depth as f32),
                 voxel_size: space.voxel_size,
+                receivers: Vec::new(),
                 access_points: space
                     .access_points
                     .iter()
@@ -56,22 +46,28 @@ impl ScenePlugin {
             },
         }
     }
+
+    /// Overlay receiver locations from the simulator's validated radio layout.
+    /// Access points still come from the mapped space.
+    pub fn with_layout(mut self, layout: &cc_sim::RadioLayout) -> anyhow::Result<Self> {
+        for (id, [x, y, _]) in layout.receivers() {
+            let p = self.room.floor_position(x, y);
+            let size = self.room.footprint();
+            anyhow::ensure!(
+                (0.0..=size.x).contains(&p.x) && (-size.y..=0.0).contains(&p.z),
+                "receiver {id:?} falls outside the configured floor plan"
+            );
+            self.room.receivers.push((id.to_owned(), p));
+        }
+        Ok(self)
+    }
 }
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.room.clone())
             .init_resource::<TrackTrails>()
-            .add_systems(Startup, setup)
-            .add_systems(
-                Update,
-                (
-                    sync_theme,
-                    draw_room,
-                    update_person_marker,
-                    (update_trails, draw_trails).chain(),
-                ),
-            );
+            .add_systems(Update, update_trails);
     }
 }
 
@@ -97,12 +93,23 @@ impl Room {
         floor_position(x, y, self.origin)
     }
 
-    fn person_marker_radius(&self) -> f32 {
-        self.footprint.max_element() * 0.023
+    /// Midpoint of the floor in Bevy coordinates.
+    pub(crate) fn centre(&self) -> Vec3 {
+        Vec3::new(self.footprint.x * 0.5, 0.0, -self.footprint.y * 0.5)
     }
 
-    fn centre(&self) -> Vec3 {
-        Vec3::new(self.footprint.x * 0.5, 0.0, -self.footprint.y * 0.5)
+    /// All current centroids, including those from a source without track IDs.
+    pub(crate) fn centroids<'a>(
+        &'a self,
+        feed: &'a LatestOccupancy,
+        connected: bool,
+    ) -> impl Iterator<Item = Vec3> + 'a {
+        feed.0
+            .iter()
+            .filter(move |_| connected)
+            .flat_map(|frame| &frame.centroids)
+            .map(|p| self.floor_position(p.x, p.y))
+            .filter(|p| p.is_finite())
     }
 }
 
@@ -111,7 +118,8 @@ fn floor_position(x: f64, y: f64, [ox, oy, _]: [f64; 3]) -> Vec3 {
     Vec3::new((x - ox) as f32, 0.0, (oy - y) as f32)
 }
 
-fn grid_lines(extent: f32, voxel_size: f64, every: u32) -> impl Iterator<Item = f32> {
+/// Evenly thin dense grids while keeping lines on actual voxel boundaries.
+pub(crate) fn grid_lines(extent: f32, voxel_size: f64, every: u32) -> impl Iterator<Item = f32> {
     let cells = (f64::from(extent) / voxel_size).ceil() as usize;
     // Thin dense grids without moving any line off a voxel boundary.
     let stride = cells.div_ceil(80).max(every as usize).max(1);
@@ -119,77 +127,6 @@ fn grid_lines(extent: f32, voxel_size: f64, every: u32) -> impl Iterator<Item = 
         .step_by(stride)
         .map(move |index| (index as f64 * voxel_size) as f32)
         .filter(move |&position| position < extent)
-}
-
-fn update_person_marker(
-    room: Res<Room>,
-    occupancy: Res<LatestOccupancy>,
-    stats: Res<BridgeStats>,
-    marker: Single<(&mut Transform, &mut Visibility), With<PersonMarker>>,
-) {
-    let (mut transform, mut visibility) = marker.into_inner();
-    if !stats.connected {
-        *visibility = Visibility::Hidden;
-        return;
-    }
-
-    let Some(person) = occupancy
-        .0
-        .as_ref()
-        .and_then(|frame| frame.centroids.first())
-        .filter(|person| person.x.is_finite() && person.y.is_finite())
-    else {
-        *visibility = Visibility::Hidden;
-        return;
-    };
-
-    transform.translation = room
-        .floor_position(person.x, person.y)
-        .with_y(room.person_marker_radius());
-    *visibility = Visibility::Visible;
-}
-
-/// Keeps the last `behaviour.trail_frames` positions of every current track.
-fn update_trails(
-    tracks: Res<LatestTracks>,
-    room: Res<Room>,
-    theme: Res<Theme>,
-    mut trails: ResMut<TrackTrails>,
-) {
-    if !tracks.is_changed() && !theme.is_changed() {
-        return;
-    }
-    let keep = theme.behaviour.trail_frames as usize + 1;
-    trails
-        .0
-        .retain(|id, _| tracks.0.iter().any(|track| track.id == *id));
-    for track in &tracks.0 {
-        let (x, y) = (track.position.x, track.position.y);
-        let trail = trails.0.entry(track.id).or_default();
-        if tracks.is_changed() && x.is_finite() && y.is_finite() {
-            trail.push_back(room.floor_position(x, y));
-        }
-        while trail.len() > keep {
-            trail.pop_front();
-        }
-    }
-}
-
-/// Draws each trail in its Okabe–Ito track colour, with an outlined ring at
-/// the newest position so light colours still reach 3:1 contrast.
-fn draw_trails(trails: Res<TrackTrails>, room: Res<Room>, theme: Res<Theme>, mut gizmos: Gizmos) {
-    let lift = room.footprint.max_element() * 0.001;
-    let radius = room.person_marker_radius() * 1.5;
-    let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    for (&id, trail) in &trails.0 {
-        let colour = track_colour(id).bevy();
-        gizmos.linestrip(trail.iter().map(|p| p.with_y(lift)), colour);
-        if let Some(&head) = trail.back() {
-            let centre = Isometry3d::new(head.with_y(lift), flat);
-            gizmos.circle(centre, radius, colour);
-            gizmos.circle(centre, radius * 1.15, theme.text.primary.bevy());
-        }
-    }
 }
 
 #[cfg(test)]
