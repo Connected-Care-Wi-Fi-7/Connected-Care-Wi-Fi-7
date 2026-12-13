@@ -129,6 +129,99 @@ pub(crate) fn grid_lines(extent: f32, voxel_size: f64, every: u32) -> impl Itera
         .filter(move |&position| position < extent)
 }
 
+/// Current tracks in stable ID order, shared by the legend and plan.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct TrackTrails(pub(crate) BTreeMap<u64, Trail>);
+
+/// Display state for a single temporary track ID.
+#[derive(Debug)]
+pub(crate) struct Trail {
+    /// Measured positions before the latest reading, oldest first.
+    pub(crate) history: VecDeque<Vec3>,
+    /// Last measured position. Numeric readouts always use this.
+    pub(crate) latest: Vec3,
+    timestamp: u64,
+    from: Vec3,
+    started: f64,
+    duration: f64,
+}
+
+impl Trail {
+    fn new(point: Vec3, timestamp: u64) -> Self {
+        Self {
+            history: VecDeque::new(),
+            latest: point,
+            timestamp,
+            from: point,
+            started: 0.0,
+            duration: 0.0,
+        }
+    }
+
+    fn record(&mut self, point: Vec3, timestamp: u64, now: f64, theme: &Theme) {
+        if timestamp != self.timestamp || point != self.latest {
+            let interval =
+                std::time::Duration::from_nanos(timestamp.saturating_sub(self.timestamp));
+            if interval.is_zero() || interval > LATENCY_TARGET {
+                // No invented motion across a restart, correction or long outage.
+                *self = Self::new(point, timestamp);
+            } else {
+                self.from = self.position(now, theme);
+                self.history.push_back(self.latest);
+                self.latest = point;
+                self.timestamp = timestamp;
+                self.started = now;
+                self.duration = interval.as_secs_f64().min(f64::from(theme.motion()));
+            }
+        }
+        while self.history.len() > theme.behaviour.trail_frames as usize {
+            self.history.pop_front();
+        }
+    }
+
+    /// Interpolate only between readings. Never predict a future position.
+    pub(crate) fn position(&self, now: f64, theme: &Theme) -> Vec3 {
+        if self.duration <= 0.0 || theme.motion() == 0.0 {
+            return self.latest;
+        }
+        let t = ((now - self.started) / self.duration).clamp(0.0, 1.0);
+        self.from.lerp(self.latest, t as f32)
+    }
+}
+
+fn update_trails(
+    tracks: Res<LatestTracks>,
+    stats: Res<BridgeStats>,
+    room: Res<Room>,
+    theme: Res<Theme>,
+    time: Res<Time>,
+    mut trails: ResMut<TrackTrails>,
+) {
+    if !stats.positions_available() {
+        trails.0.clear();
+        return;
+    }
+    if !tracks.is_changed() && !theme.is_changed() {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    trails
+        .0
+        .retain(|id, _| tracks.0.iter().any(|t| t.id == *id));
+    for track in &tracks.0 {
+        let point = room.floor_position(track.position.x, track.position.y);
+        if point.is_finite() {
+            trails
+                .0
+                .entry(track.id)
+                .or_insert_with(|| Trail::new(point, track.timestamp))
+                .record(point, track.timestamp, now, &theme);
+        } else {
+            trails.0.remove(&track.id);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
