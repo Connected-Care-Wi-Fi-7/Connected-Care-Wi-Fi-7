@@ -195,3 +195,199 @@ impl Estimator {
             Side::Left => cosine.acos(),
             Side::Right => -cosine.acos(),
         };
+
+        Some(ReflectionObservation {
+            tx: 0,
+            rxs: [0, 1],
+            path_length_m,
+            bearing_rad: wrap(antennas.orientation_rad + angle),
+        })
+    }
+}
+
+/// fit a straight line to phase against frequency and average the direction readings
+fn fit_path(points: &[(f64, f64, f64)], tolerance: f64) -> Option<(f64, f64)> {
+    let n = points.len() as f64;
+    let mean_frequency = points.iter().map(|p| p.0).sum::<f64>() / n;
+    let mean_phase = points.iter().map(|p| p.1).sum::<f64>() / n;
+    let cosine = points.iter().map(|p| p.2).sum::<f64>() / n;
+
+    let mut numerator = 0.0;
+    let mut denominator = 0.0;
+    for &(frequency, phase, _) in points {
+        let offset = frequency - mean_frequency;
+        numerator += offset * (phase - mean_phase);
+        denominator += offset * offset;
+    }
+
+    // skip the frame if the subcarriers disagree on distance or direction
+    let slope = numerator / denominator;
+    for &(frequency, phase, direction) in points {
+        let expected = mean_phase + slope * (frequency - mean_frequency);
+        if (phase - expected).abs() > tolerance || (direction - cosine).abs() > tolerance {
+            return None;
+        }
+    }
+
+    (cosine.abs() < 1.0).then_some((slope, cosine))
+}
+
+/// time between two captures in nanoseconds
+fn interval(newer: &SignalFrame, older: &SignalFrame) -> Option<u64> {
+    newer.captured_at_ns().checked_sub(older.captured_at_ns())
+}
+
+/// rebuild a complex sample from the raw amplitude and phase
+fn sample(frame: &SignalFrame, index: usize) -> Option<Iq> {
+    let amplitude = frame.amplitudes()[index]?;
+    let (sin, cos) = frame.phases()[index]?.sin_cos();
+
+    Some((amplitude * cos, amplitude * sin))
+}
+
+/// keeps the angle between -pi and pi
+fn wrap(angle: f64) -> f64 {
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+/// gets the phase of the moving reflection and how much it changed in one step
+fn moving_phase(frames: [&SignalFrame; 3], index: usize) -> Option<(f64, f64)> {
+    let a = sample(frames[0], index)?;
+    let b = sample(frames[1], index)?;
+    let c = sample(frames[2], index)?;
+
+    // subtract consecutive samples so reflections from stationary objects cancel out
+    let first = (b.0 - a.0, b.1 - a.1);
+    let last = (c.0 - b.0, c.1 - b.1);
+    let phase = last.1.atan2(last.0);
+    let step = wrap(phase - first.1.atan2(first.0));
+
+    // the two changes should be similar in size
+    // a turn close to zero or half a turn makes the direction hard to tell
+    let ratio = last.0.hypot(last.1) / first.0.hypot(first.1);
+    if !(0.95..=1.05).contains(&ratio) || !(0.05..PI - 0.05).contains(&step.abs()) {
+        return None;
+    }
+
+    // undo the phase shift introduced by subtracting the previous sample
+    Some((phase - step.sin().atan2(1.0 - step.cos()), step))
+}
+
+/// the current frame and the 16 previous frames kept by default
+const WINDOW: usize = 17;
+
+/// real and imaginary parts of one CSI sample
+type Iq = (f64, f64);
+
+/// squared amplitude of a sample
+fn power((i, q): Iq) -> f64 {
+    i * i + q * q
+}
+
+/// removes the average signal and returns the energy left over
+fn centre(values: &mut [Iq]) -> f64 {
+    let n = values.len() as f64;
+    let mean_i = values.iter().map(|v| v.0).sum::<f64>() / n;
+    let mean_q = values.iter().map(|v| v.1).sum::<f64>() / n;
+
+    let mut energy = 0.0;
+    for value in values {
+        value.0 -= mean_i;
+        value.1 -= mean_q;
+        energy += power(*value);
+    }
+
+    energy
+}
+
+/// compare the measured signal with a wave at one possible Doppler frequency
+fn project(data: &[Iq], wave: &[Iq]) -> Iq {
+    let mut i = 0.0;
+    let mut q = 0.0;
+
+    for (&(x, y), &(a, b)) in data.iter().zip(wave) {
+        i += x * a + y * b;
+        q += y * a - x * b;
+    }
+
+    (i, q)
+}
+
+/// find the wave that best matches the movement across all subcarriers
+fn best_wave(channels: &[[Iq; WINDOW]]) -> [Iq; WINDOW] {
+    // try both shortening and lengthening paths
+    // skip changes too close to zero or half a turn per frame
+    let mut best = 0.;
+    let mut basis = [(0., 0.); WINDOW];
+
+    for bin in -63..=63 {
+        if i32::abs(bin) < 3 {
+            continue;
+        }
+
+        let mut candidate = std::array::from_fn(|j| {
+            let (sin, cos) = (-TAU * f64::from(bin) * j as f64 / 128.).sin_cos();
+            (cos, sin)
+        });
+        let norm = centre(&mut candidate);
+
+        // compare how much of the movement each wave explains across all samples
+        let explained = channels
+            .iter()
+            .map(|data| power(project(data, &candidate)))
+            .sum::<f64>()
+            / norm;
+
+        if explained > best {
+            best = explained;
+            basis = candidate;
+        }
+    }
+
+    basis
+}
+
+/// use the same Doppler frequency for both antennas
+fn fit_doppler(frames: &[&SignalFrame], tones: usize) -> Option<Vec<[f64; 2]>> {
+    let mut channels = Vec::new();
+    let mut energies = Vec::new();
+
+    // keep both RX antennas together for each subcarrier
+    for k in 0..tones {
+        for index in [k, tones + k] {
+            let mut data = [(0., 0.); WINDOW];
+            for (value, frame) in data.iter_mut().zip(frames) {
+                *value = sample(frame, index)?;
+            }
+
+            energies.push(centre(&mut data));
+            channels.push(data);
+        }
+    }
+
+    let wave = best_wave(&channels);
+    let norm = wave.iter().copied().map(power).sum::<f64>();
+    if norm == 0.0 {
+        return None;
+    }
+
+    // require a good match on each antenna as well as across the whole frame
+    let mut phases = Vec::new();
+    let mut total = 0.0;
+    for (channel, &energy) in channels.iter().zip(&energies) {
+        let (i, q) = project(channel, &wave);
+        let matched = power((i, q)) / norm;
+        if matched <= 0.5 * energy {
+            return None;
+        }
+
+        total += matched;
+        phases.push(q.atan2(i));
+    }
+
+    if total <= 0.8 * energies.iter().sum::<f64>() {
+        return None;
+    }
+
+    Some(phases.as_chunks::<2>().0.to_vec())
+}
