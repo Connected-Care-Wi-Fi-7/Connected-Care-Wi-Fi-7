@@ -18,6 +18,7 @@ A completed pipeline leaves the final frame labelled **Replay complete** for ins
 ## Using the dashboard
 
 - **Care** shows current information, the plan and the alert rail. **Engineering** adds telemetry, pointer coordinates, receiver information and the shared colour scale. Both modes share the same session.
+- Use **View → Scenario** to switch between the walking demo, the `--pipeline` file and the `cc-sim` example scenes (walk, long walk, sit down, fall, two occupants) without rebuilding or restarting. **Restart scenario** replays the current one. Each switch starts a new session: positions, trails, alerts and counters are cleared. The example scenes are built into the viewer and replay in the room on screen, with the threshold fall classifier from `config/viewer-walk.example.toml`.
 - Use **View** to toggle panels. In a narrow window the last requested side remains visible. Widening the window restores both sides. Short windows let you expand Telemetry and return through Alerts. The bell jumps to open alerts even from an expanded map.
 - Click a track or device on the plan or in the left panel to focus it. Click again or double-click the plan to fit the room. Scroll to zoom at the pointer and drag to pan. The layers menu toggles the grid, occupied cells, labels and trails. Occupied cells shade each floor cell with an occupied voxel at any height, clipped at the room edge. The expand button temporarily hides the side panels.
 - **Open** lists alerts requiring acknowledgement. **All alerts** also shows acknowledged cards. Open falls come first, then zone entries and technical conditions, newest first in each group. The actions menu can acknowledge medium and low alerts together.
@@ -28,6 +29,7 @@ A completed pipeline leaves the final frame labelled **Replay complete** for ins
 | Module | Responsibility |
 | --- | --- |
 | `fake_source.rs` | `FakeSourcePlugin` sends demo occupancy, tracks and unique alert IDs. |
+| `scenario.rs` | `ScenarioPlugin` stops the current producer, clears the session and starts the scenario chosen in the View menu. |
 | `pipeline_source.rs` | Loads the runner's configuration. Scripted replay starts `spawn_ground_truth` after the first render, with the simulator's real-time pacing. A worker consumes the ordered output and stops the pipeline on exit. |
 | `bridge.rs` | `BridgePlugin` drains bounded state updates and a separate alert lane in PreUpdate. `LatestOccupancy`, `LatestTracks`, `BridgeStats` and `AlertReceived` are shared with the other plugins. |
 | `dashboard_sink.rs` | `DashboardSink` waits on the producer thread for a matching display confirmation. |
