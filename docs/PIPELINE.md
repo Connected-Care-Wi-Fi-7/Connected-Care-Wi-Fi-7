@@ -62,7 +62,7 @@ at the configured real-time capture rate.
 At each CSI capture timestamp, mapping samples the same scene. Each occupant marks
 the voxel column from the floor at z = 0 up to their scripted height, with a centroid
 halfway up. Its z coordinate is height above the floor at the centroid, equal to
-half the scripted full body height. The space must contain the full poses. This mode supplies no track IDs.
+half the scripted full body height. The space must include the floor at z = 0 and contain the full poses. Each frame carries tracks with the scripted occupant IDs and centroid positions.
 It is a fake for integration and a reference for comparisons. It must not be used
 to claim localisation accuracy because the positions come directly from the script.
 

@@ -128,7 +128,28 @@ fn rejects_grids_that_exceed_the_queue_budget_before_startup() {
 }
 
 #[test]
-fn produces_the_scripted_centroids_at_simulator_capture_times() {
+fn rejects_spaces_that_exclude_the_floor_before_startup() {
+    let config = PluginConfig::load(format!("{ROOT}/config/plugins.example.toml")).unwrap();
+    let mut space = example_space();
+    space.access_points.clear();
+    for origin_z in [1.0, -space.height] {
+        space.origin[2] = origin_z;
+        space.validate().unwrap();
+        let scene = Scene::from_toml("duration_ms = 1\noccupants = []").unwrap();
+        let source = SimulatedSource::new(scene, 4, 42).unwrap();
+        let result = spawn_ground_truth(&config, &FakeOptions::default(), source, &space);
+        assert!(matches!(
+            result,
+            Err(SpawnGroundTruthError::FloorOutsideSpace {
+                origin_z: actual_origin,
+                ceiling,
+            }) if actual_origin == origin_z && ceiling == origin_z + space.height
+        ));
+    }
+}
+
+#[test]
+fn produces_the_scripted_centroids_and_tracks_at_simulator_capture_times() {
     let config = PluginConfig::load(format!("{ROOT}/config/plugins.example.toml")).unwrap();
     let cases: [(&str, u64, &[[f64; 3]]); 4] = [
         ("walk", 1_000_000_000, &[[1.5, 1.0, 0.875]]),
@@ -161,7 +182,6 @@ fn produces_the_scripted_centroids_at_simulator_capture_times() {
                 continue;
             };
             assert_eq!(occupancy.timestamp, seq * 250_000_000, "{name}");
-            assert!(tracks.is_empty(), "{name}");
             let actual: Vec<_> = occupancy
                 .centroids
                 .iter()
@@ -170,9 +190,24 @@ fn produces_the_scripted_centroids_at_simulator_capture_times() {
             let scripted: Vec<_> = truth
                 .sample_at_ns(occupancy.timestamp)
                 .unwrap()
-                .map(|pose| [pose.x_m, pose.y_m, pose.height_m / 2.0])
+                .map(|pose| (pose.id, [pose.x_m, pose.y_m, pose.height_m / 2.0]))
                 .collect();
-            assert_eq!(actual, scripted, "{name} at {} ns", occupancy.timestamp);
+            assert_eq!(tracks.len(), scripted.len(), "{name}");
+            assert_eq!(actual.len(), scripted.len(), "{name}");
+            for ((track, centroid), (id, position)) in tracks.iter().zip(&actual).zip(scripted) {
+                assert_eq!(track.id, id, "{name}");
+                assert_eq!(track.timestamp, occupancy.timestamp, "{name}");
+                assert_eq!(
+                    [
+                        track.position.x,
+                        track.position.y,
+                        track.position.z.unwrap()
+                    ],
+                    position,
+                    "{name}"
+                );
+                assert_eq!(*centroid, position, "{name}");
+            }
             if occupancy.timestamp == check_at {
                 assert_eq!(actual, expected, "{name}");
                 checked_pose = true;

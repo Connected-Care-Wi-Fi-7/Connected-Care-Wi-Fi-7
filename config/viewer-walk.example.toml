@@ -1,0 +1,11 @@
+# Play the longer floor-plan demo. Paths are relative to this config.
+csi_source = "fake"
+fall_classifier = "threshold"
+aux_sensor = "fake"
+alert_sink = "fake"
+
+[ground_truth]
+scene = "../crates/cc-sim/scenes/viewer-walk.toml"
+space = "space.example.toml"
+frame_rate_hz = 30
+seed = 42

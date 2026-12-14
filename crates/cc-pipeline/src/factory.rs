@@ -16,10 +16,10 @@ use crate::{
         FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeFallClassifier,
         FakeOptions, FakeOptionsError, fake_dsp, fake_mapping,
     },
-    ground_truth_occupancy,
+    ground_truth::ground_truth_mapping,
     pipeline::{
-        MappingOutput, MappingStage, PipelineError, PipelineOptions, PipelineOutput,
-        RunningPipeline, StageError, Stages, spawn,
+        MappingStage, PipelineError, PipelineOptions, PipelineOutput, RunningPipeline, StageError,
+        Stages, spawn,
     },
 };
 
@@ -55,6 +55,16 @@ pub fn build_stages(
 /// A failure starting the scripted occupancy pipeline.
 #[derive(Debug, Error)]
 pub enum SpawnGroundTruthError {
+    /// The space excludes the floor used by scripted occupants.
+    #[error(
+        "ground-truth replay uses a floor at z = 0 m, outside the configured vertical range [{origin_z}, {ceiling}) m"
+    )]
+    FloorOutsideSpace {
+        /// Lowest height in the space, in metres.
+        origin_z: f64,
+        /// Exclusive ceiling height, in metres.
+        ceiling: f64,
+    },
     /// The space configuration or its grid memory budget is invalid.
     #[error(transparent)]
     Grid(#[from] VoxelGridError),
@@ -66,10 +76,10 @@ pub enum SpawnGroundTruthError {
     Pipeline(#[from] PipelineError),
 }
 
-/// Starts a simulator pipeline that maps each capture to occupancy from its own scene.
+/// Starts a simulator pipeline that maps each capture to occupancy and tracks from its own scene.
 ///
 /// # Errors
-/// Returns an error if the space exceeds the occupancy budget, the settings
+/// Returns an error if the space excludes the floor at z = 0 or exceeds the occupancy budget, the settings
 /// are invalid, or the pipeline threads cannot be started.
 pub fn spawn_ground_truth(
     config: &PluginConfig,
@@ -93,6 +103,12 @@ pub fn build_ground_truth_stages(
     source: SimulatedSource,
     space: &SpaceConfig,
 ) -> Result<(Stages, PipelineOptions), SpawnGroundTruthError> {
+    let origin_z = space.origin[2];
+    let ceiling = origin_z + space.height;
+    if origin_z > 0.0 || ceiling <= 0.0 {
+        return Err(SpawnGroundTruthError::FloorOutsideSpace { origin_z, ceiling });
+    }
+
     const OCCUPANCY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
     // Mapping, classifier and output queues carry full occupancy grids.
     // Check these counts against the channels and stage bodies in pipeline::spawn.
@@ -113,12 +129,8 @@ pub fn build_ground_truth_stages(
     let grid = VoxelGrid::new(&space)?;
     let scene = source.shared_scene();
     let mapping = Box::new(move |frame: &cc_core::ProcessedFrame| {
-        let occupancy = ground_truth_occupancy(&scene, &grid, frame.captured_at_ns)
-            .map_err(|error| StageError(Box::new(error)))?;
-        Ok(MappingOutput {
-            occupancy,
-            tracks: Vec::new(),
-        })
+        ground_truth_mapping(&scene, &grid, frame.captured_at_ns)
+            .map_err(|error| StageError(Box::new(error)))
     });
     let stages = assemble_stages(config, fakes, Box::new(source), mapping)?;
     Ok((stages, options))
