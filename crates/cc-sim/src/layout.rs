@@ -309,4 +309,68 @@ mod tests {
             }
         }
     }
+
+    const PAIR: &str = "\n[receivers.antennas]\ncount=2\nspacing_m=0.5\norientation_deg=90";
+
+    #[test]
+    fn second_antenna_follows_spacing_and_orientation() {
+        let layout = RadioLayout::from_toml(&format!("{VALID}{PAIR}")).unwrap();
+        let receivers: Vec<_> = layout.antenna_positions().collect();
+        assert_eq!(receivers.len(), 1);
+        let (id, antennas) = &receivers[0];
+        assert_eq!(*id, "desk");
+        assert_eq!(antennas[0], [2., 0., 1.]);
+        let expected = [2., 0.5, 1.];
+        assert!(
+            antennas[1]
+                .iter()
+                .zip(expected)
+                .all(|(a, e)| (a - e).abs() < 1e-12)
+        );
+        let single = RadioLayout::from_toml(VALID).unwrap();
+        assert_eq!(single.antenna_positions().next().unwrap().1, [[2., 0., 1.]]);
+        assert_eq!(single.channel(), Channel::default());
+    }
+
+    #[test]
+    fn rejects_invalid_antennas() {
+        for antennas in [
+            "count=3\nspacing_m=0.5\norientation_deg=0",
+            "count=2\nspacing_m=0.5",
+            "count=2\nspacing_m=0\norientation_deg=0",
+            "count=2\nspacing_m=-1\norientation_deg=0",
+            "count=2\nspacing_m=nan\norientation_deg=0",
+            "count=2\nspacing_m=0.5\norientation_deg=inf",
+            "count=1\nspacing_m=0.5",
+            "count=2\nspacing_m=2\norientation_deg=180",
+            "count=2\nspacing_m=0.5\norientation_deg=0\nextra=1",
+        ] {
+            let text = format!("{VALID}\n[receivers.antennas]\n{antennas}");
+            assert!(RadioLayout::from_toml(&text).is_err(), "{antennas}");
+        }
+    }
+
+    #[test]
+    fn parses_and_validates_the_channel() {
+        let text = format!(
+            "{VALID}\n[channel]\nbandwidth_mhz=160\ncenter_frequency_mhz=6105\nsampling='uniform'\ntone_step=8"
+        );
+        let channel = RadioLayout::from_toml(&text).unwrap().channel();
+        assert_eq!(
+            channel,
+            Channel::new(6_105_000_000, 160, Sampling::Uniform { step: 8 }).unwrap()
+        );
+        for invalid in [
+            "bandwidth_mhz=60",
+            "sampling='uniform'",
+            "tone_step=4",
+            "sampling='uniform'\ntone_step=0",
+            "sampling='sparse'",
+            "center_frequency_mhz=5",
+            "unknown=1",
+        ] {
+            let text = format!("{VALID}\n[channel]\n{invalid}");
+            assert!(RadioLayout::from_toml(&text).is_err(), "{invalid}");
+        }
+    }
 }
