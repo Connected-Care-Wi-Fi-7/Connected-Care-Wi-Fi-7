@@ -357,11 +357,9 @@ pub fn drain_pipeline(
                     .or_else(|| latency_since(session_start, alert.timestamp, now));
                 alerts.write(AlertReceived { alert, latency });
             }
-            Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Disconnected) => {
-                connected = false;
-                break;
-            }
+            // Both lanes close together. Only the state lane decides, once
+            // its queued frames have been shown.
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
         }
     }
 
