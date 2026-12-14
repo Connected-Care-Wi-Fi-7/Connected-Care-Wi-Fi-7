@@ -36,7 +36,8 @@ impl ViewerArgs {
     fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut options = Self::default();
         while let Some(arg) = args.next() {
-            let slot = if arg == "--pipeline" {
+            // `--ground-truth` is the name #96 used for the same option.
+            let slot = if arg == "--pipeline" || arg == "--ground-truth" {
                 &mut options.pipeline
             } else if arg == "--layout" {
                 &mut options.layout
@@ -130,12 +131,18 @@ mod tests {
         let configured = parse(&["--pipeline", "plugins.toml", "--layout", "radios.toml"]).unwrap();
         assert_eq!(configured.pipeline.unwrap(), PathBuf::from("plugins.toml"));
         assert_eq!(configured.layout.unwrap(), PathBuf::from("radios.toml"));
+        let replay = parse(&["--ground-truth", "config/viewer-walk.example.toml"]).unwrap();
+        assert_eq!(
+            replay.pipeline.unwrap(),
+            PathBuf::from("config/viewer-walk.example.toml")
+        );
         for invalid in [
             &["--pipeline"][..],
             &["--layout"],
             &["--unknown"],
             &["a", "b"],
             &["--pipeline", "a", "--pipeline", "b"],
+            &["--pipeline", "a", "--ground-truth", "b"],
         ] {
             assert!(parse(invalid).is_err());
         }

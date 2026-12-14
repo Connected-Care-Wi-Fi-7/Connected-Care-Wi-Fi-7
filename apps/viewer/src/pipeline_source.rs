@@ -78,20 +78,10 @@ pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Res
         let space_path = parent.join(settings.space);
         let scene = Scene::load(&scene_path)
             .with_context(|| format!("could not load {}", scene_path.display()))?;
-        let mut space = SpaceConfig::load(&space_path)
+        let space = SpaceConfig::load(&space_path)
             .with_context(|| format!("could not load {}", space_path.display()))?;
-        // The factory budgets 11 grids. Allow four more queued by the viewer
-        // and one on screen while keeping total cell data within 64 MiB.
-        space.max_grid_bytes = space.max_grid_bytes.min(4 * 1024 * 1024);
-        // The clock starts at the first poll, after the window has drawn.
-        let source = SimulatedSource::new(scene, settings.frame_rate_hz, settings.seed)?
-            .with_pacing(Pacing::RealTime);
-        let launch = Launch::Scripted {
-            config,
-            source: Box::new(source),
-            space: space.clone(),
-            period: Duration::from_nanos(1_000_000_000 / settings.frame_rate_hz),
-        };
+        let (space, launch) =
+            prepare_scripted(config, scene, space, settings.frame_rate_hz, settings.seed)?;
         (space, launch, "Scripted replay")
     } else {
         let space =
@@ -103,6 +93,33 @@ pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Res
             "Fake pipeline",
         )
     };
+    install(app, launch, name);
+    Ok(space)
+}
+
+/// Prepare scripted replay and return the space it maps into.
+fn prepare_scripted(
+    config: PluginConfig,
+    scene: Scene,
+    mut space: SpaceConfig,
+    rate_hz: u64,
+    seed: u64,
+) -> Result<(SpaceConfig, Launch)> {
+    // The factory budgets 11 grids. Allow four more queued by the viewer
+    // and one on screen while keeping total cell data within 64 MiB.
+    space.max_grid_bytes = space.max_grid_bytes.min(4 * 1024 * 1024);
+    // The clock starts at the first poll, after the window has drawn.
+    let source = SimulatedSource::new(scene, rate_hz, seed)?.with_pacing(Pacing::RealTime);
+    let launch = Launch::Scripted {
+        config,
+        source: Box::new(source),
+        space: space.clone(),
+        period: Duration::from_nanos(1_000_000_000 / rate_hz),
+    };
+    Ok((space, launch))
+}
+
+fn install(app: &mut App, launch: Launch, name: &'static str) {
     // Keep the bridge connected while the first render and the following
     // font upload complete. Start the capture clock on the next pass.
     let (tx, mut rx) = bridge::with_capacity(4);
@@ -119,7 +136,6 @@ pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Res
                 .before(bridge::drain_pipeline)
                 .run_if(after_initial_render),
         );
-    Ok(space)
 }
 
 fn after_initial_render(mut pass: Local<u8>) -> bool {
@@ -238,7 +254,7 @@ mod tests {
 
     use super::*;
     use crate::alert_log::{AlertLog, AlertLogPlugin};
-    use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy, ReplayStatus};
+    use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy, LatestTracks, ReplayStatus};
 
     #[test]
     fn scripted_pipeline_has_a_final_frame_and_preserves_the_alert() {
@@ -278,5 +294,113 @@ mod tests {
         let log = app.world().resource::<AlertLog>();
         assert_eq!(log.unacknowledged_high(), 1);
         assert!(log.worst_latency().is_some());
+    }
+
+    fn walk_plugins() -> PluginConfig {
+        let config = include_str!("../../../config/viewer-walk.example.toml");
+        cc_pipeline::parse_pipeline_config(config).unwrap().0
+    }
+
+    fn example_space() -> SpaceConfig {
+        SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap()
+    }
+
+    /// An app whose scripted pipeline starts on the third update.
+    fn replay_app(scene: Scene, space: SpaceConfig) -> App {
+        let mut app = App::new();
+        app.add_plugins(BridgePlugin);
+        let (_, launch) = prepare_scripted(walk_plugins(), scene, space, 30, 0).unwrap();
+        install(&mut app, launch, "Scripted replay");
+        app
+    }
+
+    #[test]
+    fn replay_reports_a_space_that_excludes_the_ground_truth_floor() {
+        let mut space = example_space();
+        space.origin[2] = 1.0;
+        space.validate().unwrap();
+        let scene = Scene::from_toml("duration_ms = 1\noccupants = []").unwrap();
+        let mut app = replay_app(scene, space);
+        for _ in 0..3 {
+            app.update();
+        }
+        let stats = app.world().resource::<BridgeStats>();
+        assert!(!stats.connected);
+        assert!(
+            matches!(&stats.replay, ReplayStatus::Failed(reason) if reason.contains("floor at z = 0 m"))
+        );
+    }
+
+    #[test]
+    fn invalid_pose_clears_the_last_valid_replay_frame() {
+        let scene = Scene::from_toml(
+            r#"
+            duration_ms = 150
+            [[occupants]]
+            id = 9
+            keyframes = [
+                { time_ms = 0, x_m = 1.0, y_m = 1.0, height_m = 1.75 },
+                { time_ms = 50, x_m = 2.0, y_m = 1.0, height_m = 1.75 },
+                { time_ms = 150, x_m = 12.0, y_m = 1.0, height_m = 1.75 },
+            ]
+        "#,
+        )
+        .unwrap();
+        let mut app = replay_app(scene, example_space());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut showed_valid_frame = false;
+        loop {
+            app.update();
+            let stats = app.world().resource::<BridgeStats>();
+            if let ReplayStatus::Failed(reason) = &stats.replay {
+                assert!(reason.contains("occupant 9"), "{reason}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "invalid replay did not fail");
+            if app.world().resource::<LatestOccupancy>().0.is_some() {
+                assert_eq!(app.world().resource::<LatestTracks>().0[0].id, 9);
+                showed_valid_frame = true;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(showed_valid_frame);
+        app.update();
+        assert!(!app.world().resource::<BridgeStats>().positions_available());
+        assert!(app.world().resource::<LatestOccupancy>().0.is_none());
+        assert!(app.world().resource::<LatestTracks>().0.is_empty());
+    }
+
+    #[test]
+    fn two_occupants_stay_in_sync_with_each_presented_capture_after_a_stall() {
+        let scene = include_str!("../../../crates/cc-sim/scenes/two-occupants.toml");
+        let mut app = replay_app(Scene::from_toml(scene).unwrap(), example_space());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        for expected in 1..=2 {
+            while app.world().resource::<BridgeStats>().frames < expected {
+                assert!(Instant::now() < deadline, "no capture {expected}");
+                app.update();
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(app.world().resource::<BridgeStats>().frames, expected);
+            let frame = app
+                .world()
+                .resource::<LatestOccupancy>()
+                .0
+                .as_ref()
+                .unwrap();
+            assert_eq!(frame.timestamp, (expected - 1) * 1_000_000_000 / 30);
+            let tracks = &app.world().resource::<LatestTracks>().0;
+            assert_eq!(tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 2]);
+            for (track, centroid) in tracks.iter().zip(&frame.centroids) {
+                assert_eq!(track.timestamp, frame.timestamp);
+                assert_eq!(
+                    (track.position.x, track.position.y),
+                    (centroid.x, centroid.y)
+                );
+            }
+            if expected == 1 {
+                thread::sleep(Duration::from_millis(300));
+            }
+        }
     }
 }
