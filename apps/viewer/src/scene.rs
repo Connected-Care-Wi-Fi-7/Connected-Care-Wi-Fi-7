@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use bevy::prelude::*;
+use cc_core::{OccupancyGrid, OccupancyState};
 use cc_mapping::SpaceConfig;
 
 use crate::{
@@ -98,6 +99,16 @@ impl Room {
         Vec3::new(self.footprint.x * 0.5, 0.0, -self.footprint.y * 0.5)
     }
 
+    /// Floor cells with an occupied voxel in any layer, as opposite corners
+    /// on the floor plane. Partial cells at the grid edge are clipped.
+    pub(crate) fn occupied_cells<'a>(
+        &self,
+        grid: &'a OccupancyGrid,
+    ) -> impl Iterator<Item = [Vec3; 2]> + 'a {
+        occupied_floor_cells(grid, self.origin)
+            .map(|cell| [cell.min, cell.max].map(|corner| Vec3::new(corner.x, 0.0, -corner.y)))
+    }
+
     /// All current centroids, including those from a source without track IDs.
     pub(crate) fn centroids<'a>(
         &'a self,
@@ -116,6 +127,45 @@ impl Room {
 // Project +x is screen right and project +y is screen up.
 fn floor_position(x: f64, y: f64, [ox, oy, _]: [f64; 3]) -> Vec3 {
     Vec3::new((x - ox) as f32, 0.0, (oy - y) as f32)
+}
+
+/// Occupied x/y columns in room-local metres, from #96's floor-cell outline.
+fn occupied_floor_cells(
+    grid: &OccupancyGrid,
+    room_origin: [f64; 3],
+) -> impl Iterator<Item = Rect> + '_ {
+    let [nx, ny, nz] = grid.dimensions.map(|value| value as usize);
+    let layer_size = nx.checked_mul(ny).unwrap_or(0);
+    (0..layer_size.min(grid.cells.len())).filter_map(move |column| {
+        // Grid storage is x-fastest. The same x/y cell repeats in each z layer.
+        if !grid.cells[column..]
+            .iter()
+            .step_by(layer_size)
+            .take(nz)
+            .any(|cell| matches!(cell, OccupancyState::Occupied))
+        {
+            return None;
+        }
+        let [x, y] = [column % nx, column / nx];
+        let bounds = |axis: usize, index: usize| {
+            let step = grid.voxel_size[axis];
+            let extent = grid.extent[axis];
+            let offset = grid.origin[axis] - room_origin[axis];
+            let lower = index as f64 * step;
+            let upper = (lower + step).min(extent);
+            let start = (offset + lower) as f32;
+            let end = (offset + upper) as f32;
+            (step.is_finite()
+                && extent.is_finite()
+                && start.is_finite()
+                && end.is_finite()
+                && start < end)
+                .then_some([start, end])
+        };
+        let [left, right] = bounds(0, x)?;
+        let [near, far] = bounds(1, y)?;
+        Some(Rect::new(left, near, right, far))
+    })
 }
 
 /// Evenly thin dense grids while keeping lines on actual voxel boundaries.
@@ -226,6 +276,29 @@ fn update_trails(
 mod tests {
     use super::*;
 
+    #[test]
+    fn floor_outlines_merge_stacked_voxels_and_clip_partial_edge_cells() {
+        let mut grid = OccupancyGrid {
+            origin: [11.0, -2.0, 3.0],
+            dimensions: [3, 2, 2],
+            extent: [1.25, 0.75, 0.8],
+            voxel_size: [0.5; 3],
+            cells: vec![OccupancyState::Unknown; 12],
+        };
+        grid.cells[0] = OccupancyState::Occupied;
+        grid.cells[1] = OccupancyState::Empty;
+        grid.cells[6] = OccupancyState::Occupied;
+        grid.cells[11] = OccupancyState::Occupied;
+
+        let outlines: Vec<_> = occupied_floor_cells(&grid, [10.0, -3.0, 2.0]).collect();
+        assert_eq!(
+            outlines,
+            [
+                Rect::new(1.0, 1.0, 1.5, 1.5),
+                Rect::new(2.0, 1.5, 2.25, 1.75)
+            ]
+        );
+    }
     #[test]
     fn receivers_use_the_actual_layout_and_the_same_bounds_as_the_plan() {
         let space =

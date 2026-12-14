@@ -26,6 +26,7 @@ pub(super) struct Plan {
     zoom: f32,
     offset: egui::Vec2,
     grid: bool,
+    cells: bool,
     pub(super) labels: bool,
     pub(super) trails: bool,
 }
@@ -38,6 +39,7 @@ impl Default for Plan {
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
             grid: true,
+            cells: true,
             labels: true,
             trails: true,
         }
@@ -160,6 +162,9 @@ impl Plan {
         let projection = self.navigate(ui, theme, viewport, base, feed);
         let area = p.with_clip_rect(viewport);
         blueprint(&area, theme, projection, &feed.room, self.grid, dimensions);
+        if self.cells {
+            occupied_cells(&area, theme, projection, feed);
+        }
         map_labels::show(ui, &area, theme, projection, feed, log, self);
         self.tools(ui, theme, inner, panels);
         scale_bar(&p, theme, inner, projection.scale);
@@ -271,6 +276,7 @@ impl Plan {
         egui::Popup::menu(&layer).gap(theme.space(1.0)).show(|ui| {
             ui.checkbox(&mut self.labels, "Labels");
             ui.checkbox(&mut self.grid, "Grid");
+            ui.checkbox(&mut self.cells, "Occupied cells");
             ui.checkbox(&mut self.trails, "Movement trails");
         });
         let (icon, label) = if panels.expanded {
@@ -407,6 +413,22 @@ fn blueprint(
             rim.left_bottom() - vec2(shift, 0.),
             d,
         );
+    }
+}
+
+/// Floor cells under any occupied voxel in the latest frame.
+fn occupied_cells(p: &Painter, t: &Theme, projection: Projection, feed: &Feed) {
+    let Some(frame) = feed.occupancy.0.as_ref() else {
+        return;
+    };
+    if !feed.stats.positions_available() {
+        return;
+    }
+    let fill = t.marker.person.egui_alpha(36);
+    let edge = Stroke::new(1.0, t.marker.person.egui_alpha(120));
+    for [a, b] in feed.room.occupied_cells(&frame.grid) {
+        let cell = Rect::from_two_pos(projection.project(a), projection.project(b));
+        p.rect(cell, 0.0, fill, edge, StrokeKind::Inside);
     }
 }
 
