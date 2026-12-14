@@ -1,5 +1,7 @@
 [package]
 name = "cc-dsp"
+# The pipeline suite checks private snapshots via lib.rs in test builds.
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,13 +10,10 @@ publish.workspace = true
 [dependencies]
 cc-core.workspace = true
 thiserror.workspace = true
-epaint_default_fonts = { version = "0.36", optional = true }
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-plotters = { version = "0.3.7", default-features = false, features = ["ab_glyph", "bitmap_backend", "colormaps", "full_palette"], optional = true }
-
-[features]
-history-heatmap = ["dep:epaint_default_fonts", "dep:image", "dep:plotters"]
+epaint_default_fonts = "0.36"
+image = { version = "0.25", default-features = false, features = ["png"] }
+plotters = { version = "0.3.7", default-features = false, features = ["ab_glyph", "bitmap_backend", "colormaps", "full_palette"] }
 
 [dev-dependencies]
-rand = { version = "0.10", default-features = false }
-rand_distr = { version = "0.6", default-features = false }
+anyhow.workspace = true
+cc-sim.workspace = true
