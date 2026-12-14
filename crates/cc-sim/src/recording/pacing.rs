@@ -1,12 +1,12 @@
 use std::time::{Duration, Instant};
 
-/// How quickly a replay source releases frames.
+/// How quickly a simulator or replay source releases frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Pacing {
     /// Return every frame as soon as it is polled.
     #[default]
     AsFastAsPossible,
-    /// Return each frame once its recorded offset from the first frame has
+    /// Return each frame once its capture offset from the first frame has
     /// elapsed on the clock, counted from the first poll. Earlier polls return
     /// `Pending`. A consumer that falls behind receives every due frame in
     /// order, one per poll, with none dropped.

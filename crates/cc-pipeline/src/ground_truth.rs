@@ -1,9 +1,11 @@
 //! Scripted occupancy for tests and simulator runs.
 
-use cc_core::{OccupancyFrame, OccupancyGrid, OccupancyState, Position};
+use cc_core::{OccupancyFrame, OccupancyGrid, OccupancyState, Position, Track};
 use cc_mapping::{VoxelGrid, VoxelGridError};
 use cc_sim::Scene;
 use thiserror::Error;
+
+use crate::pipeline::MappingOutput;
 
 /// A scene sample that cannot be represented in the configured grid.
 #[derive(Debug, Error)]
@@ -42,6 +44,14 @@ pub fn ground_truth_occupancy(
     grid: &VoxelGrid,
     timestamp_ns: u64,
 ) -> Result<OccupancyFrame, GroundTruthError> {
+    ground_truth_mapping(scene, grid, timestamp_ns).map(|mapped| mapped.occupancy)
+}
+
+pub(crate) fn ground_truth_mapping(
+    scene: &Scene,
+    grid: &VoxelGrid,
+    timestamp_ns: u64,
+) -> Result<MappingOutput, GroundTruthError> {
     let poses = scene
         .sample_at_ns(timestamp_ns)
         .ok_or(GroundTruthError::OutsideScene { timestamp_ns })?;
@@ -54,6 +64,7 @@ pub fn ground_truth_occupancy(
         cells: vec![OccupancyState::Empty; template.cells.len()],
     };
     let mut centroids = Vec::new();
+    let mut tracks = Vec::new();
 
     for pose in poses {
         let cell_at = |z| {
@@ -77,16 +88,25 @@ pub fn ground_truth_occupancy(
                     })?;
             occupancy.cells[index] = OccupancyState::Occupied;
         }
-        centroids.push(Position {
+        let position = Position {
             x: pose.x_m,
             y: pose.y_m,
             z: Some(pose.height_m / 2.0),
+        };
+        centroids.push(position.clone());
+        tracks.push(Track {
+            id: pose.id,
+            position,
+            timestamp: timestamp_ns,
         });
     }
 
-    Ok(OccupancyFrame {
-        timestamp: timestamp_ns,
-        grid: occupancy,
-        centroids,
+    Ok(MappingOutput {
+        occupancy: OccupancyFrame {
+            timestamp: timestamp_ns,
+            grid: occupancy,
+            centroids,
+        },
+        tracks,
     })
 }

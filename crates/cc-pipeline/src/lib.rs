@@ -9,7 +9,10 @@ pub mod metrics;
 pub mod pipeline;
 mod stages;
 
-pub use config::{GroundTruthConfig, PipelineConfigError, parse_pipeline_config};
+pub use config::{
+    GroundTruthConfig, GroundTruthInputs, PipelineConfigError, PipelineConfigLoadError,
+    load_pipeline_config, parse_pipeline_config,
+};
 pub use factory::{BuildStagesError, SpawnGroundTruthError, build_stages, spawn_ground_truth};
 pub use fakes::{
     FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeFallClassifier, FakeOptions,

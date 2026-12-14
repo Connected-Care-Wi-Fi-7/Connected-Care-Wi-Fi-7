@@ -1,5 +1,16 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
 use cc_core::{CsiFrame, CsiPoll, CsiSource};
-use cc_sim::{Scene, SimulatedSource, SyntheticSignal};
+use cc_sim::{
+    Scene, SimulatedSource, SyntheticSignal,
+    recording::{Pacing, ReplayClock},
+};
 
 const ONE_OCCUPANT: &str = include_str!("fixtures/valid.toml");
 
@@ -52,6 +63,40 @@ fn rounds_each_timestamp_from_the_frame_index() {
     for time_ns in [0, 33_333_333, 66_666_666, 100_000_000] {
         assert_eq!(next_frame(&mut source).captured_at_ns, time_ns);
     }
+    assert!(matches!(source.poll_frame().unwrap(), CsiPoll::EndOfStream));
+}
+
+#[test]
+fn real_time_source_releases_due_frames_in_order_without_changing_timestamps() {
+    struct ManualClock(Arc<AtomicU64>);
+
+    impl ReplayClock for ManualClock {
+        fn now(&self) -> Duration {
+            Duration::from_nanos(self.0.load(Ordering::Relaxed))
+        }
+    }
+
+    let now = Arc::new(AtomicU64::new(0));
+    let scene = Scene::from_toml("duration_ms = 101\noccupants = []").unwrap();
+    let mut source = SimulatedSource::new(scene, 30, 0)
+        .unwrap()
+        .with_pacing(Pacing::RealTime)
+        .with_clock(ManualClock(Arc::clone(&now)));
+
+    // A delay between construction and the first poll cannot release a burst.
+    let start = 1_000_000_000;
+    now.store(start, Ordering::Relaxed);
+    assert_eq!(next_frame(&mut source).captured_at_ns, 0);
+    assert!(matches!(source.poll_frame().unwrap(), CsiPoll::Pending));
+
+    now.store(start + 33_333_332, Ordering::Relaxed);
+    assert!(matches!(source.poll_frame().unwrap(), CsiPoll::Pending));
+    now.store(start + 33_333_333, Ordering::Relaxed);
+    assert_eq!(next_frame(&mut source).captured_at_ns, 33_333_333);
+
+    now.store(start + 101_000_000, Ordering::Relaxed);
+    assert_eq!(next_frame(&mut source).captured_at_ns, 66_666_666);
+    assert_eq!(next_frame(&mut source).captured_at_ns, 100_000_000);
     assert!(matches!(source.poll_frame().unwrap(), CsiPoll::EndOfStream));
 }
 

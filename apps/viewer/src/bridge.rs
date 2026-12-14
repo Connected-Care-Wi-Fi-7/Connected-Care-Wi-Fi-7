@@ -1,6 +1,6 @@
 //! Pipeline bridge: moves `cc-core` output from pipeline threads into Bevy.
 //!
-//! A producer (today the fake source, later `cc-pipeline`) sends
+//! The viewer's fake producer sends
 //! [`PipelineOutput`] values through two lanes:
 //!
 //! - **State** (occupancy and tracks) uses a bounded channel. Only the newest
@@ -12,6 +12,8 @@
 //! blocking and exposes it as resources (latest state) and messages (every
 //! alert). Other plugins read only those, so they never deal with threads or
 //! channels.
+//! The ground-truth mode drains the bounded `cc-pipeline` output queue directly
+//! and updates the same occupancy resource.
 //!
 //! Timestamps count nanoseconds from the session's first capture. The producer
 //! calls [`PipelineSender::start_session`] with the wall-clock instant of that
@@ -20,10 +22,8 @@
 //!
 //! `start_session` is for producers without their own latency clock, today the
 //! fake source. `cc-pipeline` already stamps each frame with `ingested_at`, the
-//! `Instant` its source received the frame, and measures latency from it. When
-//! the viewer is fed from `cc-pipeline` (#5), the viewer must measure from
-//! `ingested_at` too, so there is one latency figure and not two that
-//! disagree; `start_session` goes with the fake source.
+//! `Instant` its source received the frame, and measures latency from it.
+//! Ground-truth mode leaves viewer latency unset for the scripted demo.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use cc_core::{Alert, OccupancyFrame, Track};
+
+use crate::{ground_truth::GroundTruthFeed, track_trails::TrackTrails};
 
 /// How many state updates the channel holds before the producer starts dropping.
 pub const CHANNEL_CAPACITY: usize = 256;
@@ -75,9 +77,7 @@ impl PipelineSender {
     /// machine's clock. Only the first call has an effect. Until it is called,
     /// the viewer reports latency as unknown.
     ///
-    /// Only for producers without a latency clock of their own, such as the
-    /// fake source. Once `cc-pipeline` feeds the viewer (#5), latency is
-    /// measured from its `ingested_at` instead (see the module docs).
+    /// Used by the viewer's fake producer, which supplies its own session clock.
     pub fn start_session(&self, first_capture: Instant) {
         // A second session start is ignored: the first defines time zero.
         let _ = self.session_start.set(first_capture);
@@ -156,6 +156,20 @@ pub struct AlertReceived {
     pub latency: Option<Duration>,
 }
 
+/// The scripted feed's lifecycle, independent of the default demo.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ReplayStatus {
+    /// The viewer is using its default demo feed.
+    #[default]
+    Inactive,
+    /// The script is playing.
+    Playing,
+    /// The script ended and the last frame is available.
+    Finished,
+    /// The pipeline stopped with an error.
+    Failed(String),
+}
+
 /// Counters describing the health of the bridge.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct BridgeStats {
@@ -167,8 +181,17 @@ pub struct BridgeStats {
     pub dropped: u64,
     /// Whether a producer is still attached.
     pub connected: bool,
+    /// State of the scripted feed.
+    pub replay: ReplayStatus,
     /// End-to-end latency of the most recent state update, or `None` if unknown.
     pub state_latency: Option<Duration>,
+}
+
+impl BridgeStats {
+    /// Whether the map should display the latest data, if any.
+    pub fn shows_occupancy(&self) -> bool {
+        self.connected || self.replay == ReplayStatus::Finished
+    }
 }
 
 /// Time from `timestamp_ns` (session time) to `now`, given when the session
@@ -193,6 +216,7 @@ impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LatestOccupancy>()
             .init_resource::<LatestTracks>()
+            .init_resource::<TrackTrails>()
             .init_resource::<BridgeStats>()
             .add_message::<AlertReceived>()
             .add_systems(PreUpdate, drain_pipeline);
@@ -200,13 +224,19 @@ impl Plugin for BridgePlugin {
 }
 
 /// Moves all waiting pipeline output into Bevy resources and messages.
-pub fn drain_pipeline(
+fn drain_pipeline(
     receiver: Option<Res<PipelineReceiver>>,
+    ground_truth: Option<NonSendMut<GroundTruthFeed>>,
     mut stats: ResMut<BridgeStats>,
     mut occupancy: ResMut<LatestOccupancy>,
     mut tracks: ResMut<LatestTracks>,
+    mut trails: ResMut<TrackTrails>,
     mut alerts: MessageWriter<AlertReceived>,
 ) {
+    if let Some(mut feed) = ground_truth {
+        drain_ground_truth(&mut feed, &mut stats, occupancy, tracks, trails);
+        return;
+    }
     let Some(receiver) = receiver else {
         stats.connected = false;
         return;
@@ -235,6 +265,7 @@ pub fn drain_pipeline(
                         if let Some(newest) = latest.iter().map(|t| t.timestamp).max() {
                             stats.state_latency = latency_since(session_start, newest, now);
                         }
+                        trails.record(&latest);
                         tracks.0 = latest;
                     }
                     // `send` routes alerts to their own lane; handle one here anyway.
@@ -268,6 +299,57 @@ pub fn drain_pipeline(
     }
 
     stats.connected = connected;
+}
+
+fn drain_ground_truth(
+    feed: &mut GroundTruthFeed,
+    stats: &mut BridgeStats,
+    mut occupancy: ResMut<LatestOccupancy>,
+    mut tracks: ResMut<LatestTracks>,
+    mut trails: ResMut<TrackTrails>,
+) {
+    if !feed.is_running() {
+        return;
+    }
+    stats.connected = true;
+    stats.replay = ReplayStatus::Playing;
+    let now = Instant::now();
+    for _ in 0..MAX_OUTPUTS_PER_FRAME {
+        match feed.try_recv(now) {
+            Ok(cc_pipeline::PipelineOutput::Frame {
+                occupancy: frame,
+                tracks: frame_tracks,
+                ..
+            }) => {
+                stats.received += 1;
+                stats.frames += 1;
+                trails.record(&frame_tracks);
+                tracks.0 = frame_tracks;
+                occupancy.0 = Some(frame);
+                break;
+            }
+            // The walking demo's fake classifier can raise timer-based alerts.
+            // Alert integration is tracked separately in #80.
+            Ok(cc_pipeline::PipelineOutput::Alert(_)) => {}
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                stats.connected = false;
+                if let Some(result) = feed.finish() {
+                    stats.replay = match result {
+                        Ok(_) => ReplayStatus::Finished,
+                        Err(error) => {
+                            error!("ground-truth pipeline stopped: {error}");
+                            occupancy.0 = None;
+                            tracks.0.clear();
+                            ReplayStatus::Failed(error.to_string())
+                        }
+                    };
+                    trails.clear();
+                }
+                break;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
