@@ -2,7 +2,6 @@
 //! real-time pacing; the headless runner keeps its unpaced, deterministic replay.
 
 use std::{
-    fs,
     path::Path,
     sync::{
         Arc,
@@ -13,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use bevy::prelude::{
     App, IntoScheduleConfigs, Local, PreUpdate, Resource, World, error, info, warn,
 };
@@ -64,24 +63,20 @@ struct Prepared(Launch, bridge::PipelineSender);
 /// Load the same config as the headless runner. Start after the window is ready
 /// so GPU initialisation time is never counted as a frame delay.
 pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Result<SpaceConfig> {
-    let contents = fs::read_to_string(path)
-        .with_context(|| format!("could not read pipeline config {}", path.display()))?;
-    let (config, scripted) = cc_pipeline::parse_pipeline_config(&contents)
-        .with_context(|| format!("invalid pipeline config {}", path.display()))?;
-    let (space, launch, name) = if let Some(settings) = scripted {
+    // The headless runner's loader, so both resolve the scene and space alike.
+    let (config, scripted) = cc_pipeline::load_pipeline_config(path)?;
+    let (space, launch, name) = if let Some(inputs) = scripted {
         ensure!(
             space.is_none(),
             "the ground_truth section already specifies the space"
         );
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let scene_path = parent.join(settings.scene);
-        let space_path = parent.join(settings.space);
-        let scene = Scene::load(&scene_path)
-            .with_context(|| format!("could not load {}", scene_path.display()))?;
-        let space = SpaceConfig::load(&space_path)
-            .with_context(|| format!("could not load {}", space_path.display()))?;
-        let (space, launch) =
-            prepare_scripted(config, scene, space, settings.frame_rate_hz, settings.seed)?;
+        let (space, launch) = prepare_scripted(
+            config,
+            inputs.scene,
+            inputs.space,
+            inputs.frame_rate_hz,
+            inputs.seed,
+        )?;
         (space, launch, "Scripted replay")
     } else {
         let space =
