@@ -154,6 +154,44 @@ pub struct PipelineReceiver {
     replay: Arc<Mutex<ReplayStatus>>,
     dropped: Arc<AtomicU64>,
     session_start: Arc<OnceLock<Instant>>,
+    playback: Mutex<Option<PlaybackSchedule>>,
+}
+
+impl PipelineReceiver {
+    /// Show at most one frame per render update, no faster than one per
+    /// `period`. Only for scripted replay; a live source shows the newest frame.
+    pub(crate) fn with_playback(self, period: Duration) -> Self {
+        Self {
+            playback: Mutex::new(Some(PlaybackSchedule {
+                period,
+                next_due: None,
+            })),
+            ..self
+        }
+    }
+}
+
+/// Scripted replay cadence on the viewer side.
+#[derive(Debug)]
+struct PlaybackSchedule {
+    period: Duration,
+    next_due: Option<Instant>,
+}
+
+impl PlaybackSchedule {
+    fn is_due(&self, now: Instant) -> bool {
+        self.next_due.is_none_or(|due| now >= due)
+    }
+
+    fn presented(&mut self, now: Instant) {
+        // Keep the cadence for ordinary render jitter. A longer stall resets
+        // the deadline so the viewer never races through queued captures.
+        let base = self
+            .next_due
+            .filter(|&due| now.saturating_duration_since(due) < self.period)
+            .unwrap_or(now);
+        self.next_due = Some(base + self.period);
+    }
 }
 
 /// Creates a connected sender and receiver. The state lane has
@@ -183,6 +221,7 @@ pub(crate) fn with_capacity(capacity: usize) -> (PipelineSender, PipelineReceive
             replay,
             dropped,
             session_start,
+            playback: Mutex::new(None),
         },
     )
 }
@@ -306,8 +345,14 @@ pub fn drain_pipeline(
     let mut connected = true;
     let session_start = receiver.session_start.get();
     let now = Instant::now();
+    let mut playback = receiver.playback.lock().ok();
+    let mut schedule = playback.as_mut().and_then(|guard| (**guard).as_mut());
+    let state_budget = match &schedule {
+        Some(schedule) if !schedule.is_due(now) => 0,
+        _ => MAX_OUTPUTS_PER_FRAME,
+    };
 
-    for _ in 0..MAX_OUTPUTS_PER_FRAME {
+    for _ in 0..state_budget {
         match state_rx.try_recv() {
             Ok(output) => {
                 stats.received += 1;
@@ -321,6 +366,10 @@ pub fn drain_pipeline(
                         stats.state_latency = Some(now.saturating_duration_since(ingested_at));
                         occupancy.0 = Some(frame);
                         tracks.0 = latest;
+                        if let Some(schedule) = schedule.as_mut() {
+                            schedule.presented(now);
+                            break;
+                        }
                     }
                     PipelineOutput::Occupancy(frame) => {
                         stats.frames += 1;
@@ -455,6 +504,26 @@ mod tests {
         let mut cursor = messages.get_cursor();
         let incoming = cursor.read(messages).next().unwrap();
         assert_eq!(incoming.latency, stats.state_latency);
+    }
+
+    #[test]
+    fn playback_preserves_cadence_and_recovers_after_a_stall() {
+        let start = Instant::now();
+        let period = Duration::from_millis(33);
+        let mut schedule = PlaybackSchedule {
+            period,
+            next_due: None,
+        };
+        schedule.presented(start);
+        assert!(!schedule.is_due(start + Duration::from_millis(32)));
+        schedule.presented(start + Duration::from_millis(36));
+        assert!(schedule.is_due(start + period * 2));
+
+        let resumed = start + Duration::from_millis(300);
+        assert!(schedule.is_due(resumed));
+        schedule.presented(resumed);
+        assert!(!schedule.is_due(resumed + Duration::from_millis(16)));
+        assert!(schedule.is_due(resumed + period));
     }
 
     #[test]

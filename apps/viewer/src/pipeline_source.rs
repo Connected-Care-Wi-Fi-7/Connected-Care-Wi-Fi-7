@@ -1,7 +1,7 @@
 //! Optional local pipeline input. Scripted replay uses the simulator's
 //! real-time pacing; the headless runner keeps its unpaced, deterministic replay.
 
-use std::{fs, path::Path, sync::mpsc::Receiver, thread};
+use std::{fs, path::Path, sync::mpsc::Receiver, thread, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use bevy::prelude::{
@@ -26,6 +26,8 @@ enum Launch {
         config: PluginConfig,
         source: Box<SimulatedSource>,
         space: SpaceConfig,
+        /// Time between captures, used to present them at the same cadence.
+        period: Duration,
     },
     /// Fake stages with the default options.
     Stages(Stages, PipelineOptions),
@@ -38,6 +40,7 @@ impl Launch {
                 config,
                 source,
                 space,
+                ..
             } => {
                 cc_pipeline::spawn_ground_truth(&config, &FakeOptions::default(), *source, &space)?
             }
@@ -77,6 +80,7 @@ pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Res
             config,
             source: Box::new(source),
             space: space.clone(),
+            period: Duration::from_nanos(1_000_000_000 / settings.frame_rate_hz),
         };
         (space, launch, "Scripted replay")
     } else {
@@ -91,7 +95,10 @@ pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Res
     };
     // Keep the bridge connected while the first render and the following
     // font upload complete. Start the capture clock on the next pass.
-    let (tx, rx) = bridge::with_capacity(4);
+    let (tx, mut rx) = bridge::with_capacity(4);
+    if let Launch::Scripted { period, .. } = &launch {
+        rx = rx.with_playback(*period);
+    }
     tx.begin_replay();
     app.insert_non_send(Prepared(launch, tx))
         .insert_resource(rx)
