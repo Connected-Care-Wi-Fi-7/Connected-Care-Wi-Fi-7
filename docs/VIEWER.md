@@ -7,16 +7,19 @@ Run the native Bevy application from the repository root. Everything runs locall
 | `cargo run -p cc-viewer` | Continuous walking demo in `config/space.example.toml`. One track updates at 10 Hz, zone entries arrive every 5 s and possible falls every 17 s. |
 | `cargo run -p cc-viewer -- path/to/space.toml` | Same demo in a different configured space. |
 | `cargo run -p cc-viewer -- --pipeline config/ground-truth.example.toml` | The scripted walk through the local pipeline. Scene and space paths resolve relative to the pipeline file. This example uses a timer-based fake classifier, so the fall during walking is intentional. |
+| `cargo run -p cc-viewer -- --ground-truth config/viewer-walk.example.toml` | The 18-second walk from #96. It pauses for one second, walks at a steady pace and stops at the centre of a cell. `--ground-truth` is another name for `--pipeline`. |
 | `cargo run -p cc-viewer -- --pipeline config/plugins.example.toml` | The headless runner's short fake session. An optional positional space chooses the viewport when the pipeline does not specify one. |
 | `cargo run -p cc-viewer -- --layout crates/cc-sim/layouts/one-receiver.toml` | Overlay configured receivers on the plan. Can be combined with either input. This displays geometry only. The space still owns the access points. |
 
-A completed pipeline leaves the final frame labelled **Replay complete** for inspection. An unexpected disconnect clears live positions and raises a technical alert. Restart the viewer for a new session. Acknowledgements and alert history stay in memory.
+Scripted replay shows each capture once, at most one per render update, at the scene's capture rate. After a render stall it resumes in order instead of skipping captures, so the run can take longer than the scene. Ground-truth scenes use a floor at z = 0 m. A space that excludes that floor fails when the replay starts.
+
+A completed pipeline leaves the final frame labelled **Replay complete** for inspection. A failed replay shows **Replay failed** in the header, with the reason on hover, and clears positions. An unexpected disconnect clears live positions and raises a technical alert. Restart the viewer for a new session. Acknowledgements and alert history stay in memory.
 
 ## Using the dashboard
 
 - **Care** shows current information, the plan and the alert rail. **Engineering** adds telemetry, pointer coordinates, receiver information and the shared colour scale. Both modes share the same session.
 - Use **View** to toggle panels. In a narrow window the last requested side remains visible. Widening the window restores both sides. Short windows let you expand Telemetry and return through Alerts. The bell jumps to open alerts even from an expanded map.
-- Click a track or device on the plan or in the left panel to focus it. Click again or double-click the plan to fit the room. Scroll to zoom at the pointer and drag to pan. The layers menu toggles the grid, labels and trails. The expand button temporarily hides the side panels.
+- Click a track or device on the plan or in the left panel to focus it. Click again or double-click the plan to fit the room. Scroll to zoom at the pointer and drag to pan. The layers menu toggles the grid, occupied cells, labels and trails. Occupied cells shade each floor cell with an occupied voxel at any height, clipped at the room edge. The expand button temporarily hides the side panels.
 - **Open** lists alerts requiring acknowledgement. **All alerts** also shows acknowledged cards. Open falls come first, then zone entries and technical conditions, newest first in each group. The actions menu can acknowledge medium and low alerts together.
 - **Dismiss for now**, Escape and **Show alerts** leave a possible fall open. **Acknowledge** marks that individual event as seen. It makes no claim about the person's condition.
 
@@ -25,7 +28,7 @@ A completed pipeline leaves the final frame labelled **Replay complete** for ins
 | Module | Responsibility |
 | --- | --- |
 | `fake_source.rs` | `FakeSourcePlugin` sends demo occupancy, tracks and unique alert IDs. |
-| `pipeline_source.rs` | Loads the runner's configuration and stage factory. Scripted frames wait for their capture offsets before ingestion. A worker consumes the ordered output and stops the pipeline on exit. |
+| `pipeline_source.rs` | Loads the runner's configuration. Scripted replay starts `spawn_ground_truth` after the first render, with the simulator's real-time pacing. A worker consumes the ordered output and stops the pipeline on exit. |
 | `bridge.rs` | `BridgePlugin` drains bounded state updates and a separate alert lane in PreUpdate. `LatestOccupancy`, `LatestTracks`, `BridgeStats` and `AlertReceived` are shared with the other plugins. |
 | `dashboard_sink.rs` | `DashboardSink` waits on the producer thread for a matching display confirmation. |
 | `alert_log.rs`, `alarms.rs` | `AlertLogPlugin` keeps one bounded history, deduplicates retries, groups technical conditions and tracks acknowledgement separately from display. |
@@ -38,7 +41,7 @@ A completed pipeline leaves the final frame labelled **Replay complete** for ins
 
 For the walking demo, the bridge measures elapsed time from the session start plus each event's timestamp. Pipeline frames and their alerts share the frame's `ingested_at` instant. The dashboard measures through arrival at the bridge. The headless runner reports its own stage timings through the configured sink. The dashboard consumes the output separately. An unknown measurement displays a dash. Engineering shows dropped updates, current frame latency and the session's worst alert latency against the 250 ms target.
 
-A full state queue counts skipped updates. The demo allows 256 updates with at most 256 KiB of cell data per grid. The pipeline adapter queues four complete frames, each pairing tracks with occupancy. Scripted grids are limited to 4 MiB apiece to respect the combined 64 MiB cell budget. Alerts have their own unbounded channel. Each pass handles at most 1,024 items per lane.
+A full state queue counts skipped updates. Scripted replay waits for room instead, so it skips none. The demo allows 256 updates with at most 256 KiB of cell data per grid. The pipeline adapter queues four complete frames, each pairing tracks with occupancy. Scripted grids are limited to 4 MiB apiece to respect the combined 64 MiB cell budget. Alerts have their own unbounded channel. Each pass handles at most 1,024 items per lane.
 
 The rail lays out only visible rows of the 1,000-entry session history. Acknowledged entries are evicted first, then routine events before open falls. A retry of a retained ID keeps its acknowledgement. The sink succeeds only after a visible card title is drawn on a retained egui pass. A closed rail fails immediately. A filtered or scrolled-out card cannot confirm delivery and the default timeout is 100 ms. In either case the alert is still logged. Seeing the pop-up alone does not confirm the rail.
 
