@@ -36,6 +36,11 @@ pub enum PipelineError {
     /// Output conversion failed.
     #[error(transparent)]
     Output(#[from] ProcessedFrameError),
+    /// Invalid geometry, RF settings or insufficient history for reflection measurements.
+    #[error(
+        "reflection measurements require two calibrated RX antennas, unambiguous tones and two past captures"
+    )]
+    InvalidAntennas,
     /// A stage is missing.
     #[error("all stages must complete before finishing a capture")]
     Incomplete,
@@ -49,6 +54,8 @@ enum Progress {
 
 /// Processes successive captures in one session.
 pub struct Pipeline {
+    // only measure reflections when we know how the antennas are arranged
+    estimator: Option<crate::feature_extraction::Estimator>,
     session: SignalSession,
     snapshots: Vec<SignalFrame>,
     stage: Progress,
@@ -58,10 +65,31 @@ impl Pipeline {
     /// Starts one session for a CSI stream. Reuse it for successive captures.
     pub fn new(layout: &CsiLayout, config: SessionConfig) -> Result<Self, PipelineError> {
         Ok(Self {
+            estimator: None,
             session: SignalSession::new(layout, config)?,
             snapshots: Vec::new(),
             stage: Progress::Idle,
         })
+    }
+
+    /// Uses TX antenna 0 and RX antennas 0 and 1 for one reflection per capture.
+    pub fn with_antennas(
+        session: &cc_core::CsiSession,
+        config: SessionConfig,
+        antennas: crate::Antennas,
+    ) -> Result<Self, PipelineError> {
+        // the shortest fit needs two previous frames and the current one
+        if config.history_length < 2 {
+            return Err(PipelineError::InvalidAntennas);
+        }
+
+        let estimator = crate::feature_extraction::Estimator::new(session, antennas)
+            .ok_or(PipelineError::InvalidAntennas)?;
+
+        let mut pipeline = Self::new(&session.layout, config)?;
+        pipeline.estimator = Some(estimator);
+
+        Ok(pipeline)
     }
 
     #[cfg(test)]
@@ -91,6 +119,13 @@ impl Pipeline {
             Some(Stage::Background) => (s.background_removed(), "Background subtraction"),
         };
         render_heatmap(history.frames(), s.layout(), tx, rx, title, stage.is_none())
+    }
+
+    /// Runs all stages and commits one capture.
+    pub fn process(&mut self, capture: CsiFrame) -> Result<ProcessedFrame, PipelineError> {
+        self.start_frame(capture)?;
+        while self.next_stage()?.is_some() {}
+        self.finish()
     }
 
     /// Discards any unfinished capture and converts the new input.
@@ -146,9 +181,15 @@ impl Pipeline {
         Ok(Some((stage, self.snapshots.push_mut(frame))))
     }
 
-    /// Commits a complete capture without reflection observations.
+    /// Estimates reflections from raw snapshots before committing the capture.
     pub fn finish(&mut self) -> Result<ProcessedFrame, PipelineError> {
-        self.finish_with_reflections(Vec::new())
+        // the first snapshot still has the phase slope removed by PhaseResiduals later on
+        let observation = self
+            .estimator
+            .as_ref()
+            .and_then(|estimator| estimator.estimate(&self.session, self.snapshots.first()?));
+
+        self.finish_with_reflections(observation.into_iter().collect())
     }
 
     /// Validates the output before committing all snapshots and the updated background.
@@ -164,11 +205,14 @@ impl Pipeline {
         let frames: [SignalFrame; 7] = snapshots
             .try_into()
             .map_err(|_| PipelineError::Incomplete)?;
+
+        // take amplitude from Wavelet and the change in amplitude from Background
         let [.., denoised, residual] = &frames;
         let output = ProcessedFrame::from_signal_frame_with_reflections(
             self.session.layout(),
             residual,
             denoised.amplitudes(),
+            self.session.background_removed(),
             reflections,
         )?;
         self.session.commit_capture(frames)?;

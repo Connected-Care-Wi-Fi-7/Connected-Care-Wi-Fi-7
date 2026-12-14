@@ -1,6 +1,6 @@
 use cc_core::{CsiLayout, CsiTensor, ProcessedFrame, ProcessedSample, ReflectionObservation};
 
-use crate::{SignalFrame, signal_frame::SignalFrameError};
+use crate::{FrameBuffer, SignalFrame, signal_frame::SignalFrameError};
 
 /// A capture or reflection that cannot be represented in the active layout.
 #[derive(Debug, thiserror::Error)]
@@ -25,6 +25,7 @@ pub trait ProcessedFrameExt: Sized {
         layout: &CsiLayout,
         frame: &SignalFrame,
         denoised_amplitudes: &[Option<f64>],
+        history: &FrameBuffer,
         reflections: Vec<ReflectionObservation>,
     ) -> Result<Self, ProcessedFrameError>;
 }
@@ -34,6 +35,7 @@ impl ProcessedFrameExt for ProcessedFrame {
         layout: &CsiLayout,
         frame: &SignalFrame,
         denoised_amplitudes: &[Option<f64>],
+        history: &FrameBuffer,
         reflections: Vec<ReflectionObservation>,
     ) -> Result<Self, ProcessedFrameError> {
         frame.validate_for(layout)?;
@@ -54,25 +56,33 @@ impl ProcessedFrameExt for ProcessedFrame {
         }
 
         let amplitudes = denoised_amplitudes.iter().zip(frame.amplitudes());
-        let samples = amplitudes
+
+        // use the same index in each earlier frame to get variance for this subcarrier
+        let samples: Vec<_> = amplitudes
             .zip(frame.phases())
-            .map(|((amplitude, residual), phase)| {
+            .enumerate()
+            .map(|(index, ((amplitude, residual), phase))| {
                 let amplitude = amplitude.filter(|value| value.is_finite())?;
                 let dynamic_amplitude = residual.filter(|value| value.is_finite())?;
                 Some(ProcessedSample {
                     amplitude,
                     dynamic_amplitude,
                     phase_rad: phase.filter(|value| value.is_finite()),
-                    variance: None,
+                    variance: crate::feature_extraction::variance(
+                        history,
+                        index,
+                        dynamic_amplitude,
+                    ),
                 })
             })
             .collect();
 
         Ok(Self {
             captured_at_ns: frame.captured_at_ns(),
+            // motion energy is shared by the whole frame
+            motion_energy: crate::feature_extraction::motion_energy(&samples),
             signals: CsiTensor::new(layout, samples)
                 .map_err(|_| SignalFrameError::LengthMismatch)?,
-            motion_energy: None,
             reflections,
         })
     }

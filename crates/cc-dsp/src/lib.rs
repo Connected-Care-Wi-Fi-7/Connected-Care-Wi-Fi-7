@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod background_remover;
+mod feature_extraction;
 mod frame_buffer;
 mod graphs;
 mod hampel_filter;
@@ -12,6 +13,7 @@ mod signal_frame;
 mod signal_session;
 mod wavelet_denoiser;
 
+pub use feature_extraction::{Antennas, Side};
 pub use graphs::HeatmapError;
 pub use pipeline::{Pipeline, PipelineError, Stage};
 pub use signal_frame::SignalFrame;
