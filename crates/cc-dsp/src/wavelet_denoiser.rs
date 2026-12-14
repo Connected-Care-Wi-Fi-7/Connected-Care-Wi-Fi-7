@@ -54,7 +54,7 @@ impl WaveletConfig {
     }
 
     fn validate_levels(levels: u32) -> Result<(), WaveletConfigError> {
-        if (levels > 2) {
+        if levels > 2 {
             return Err(WaveletConfigError::InvalidHaarLevels(levels));
         }
         Ok(())

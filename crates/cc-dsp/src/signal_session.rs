@@ -132,6 +132,11 @@ impl SignalSession {
         &self.background_removed
     }
 
+    /// Returns a mutable reference to the background.
+    pub fn background_mut(&mut self) -> &mut Background {
+        &mut self.background
+    }
+
     /// Checks all snapshot shapes and timestamps before advancing the buffers.
     pub fn commit_capture(
         &mut self,
