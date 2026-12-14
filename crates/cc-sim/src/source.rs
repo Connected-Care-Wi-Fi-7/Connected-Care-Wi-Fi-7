@@ -1,8 +1,11 @@
 use cc_core::{CsiFrame, CsiPoll, CsiSession, CsiSource, CsiSourceError};
 use thiserror::Error;
 
-use crate::{RadioLayout, Scene, SyntheticSignal};
-use std::{collections::BTreeMap, sync::Arc};
+use crate::{
+    RadioLayout, Scene, SyntheticSignal,
+    recording::{Pacing, ReplayClock, SystemClock},
+};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -17,14 +20,17 @@ pub struct InvalidFrameRate {
 /// An on-demand CSI source that plays one scene on its simulated timeline.
 ///
 /// Capture timestamps start at zero and each frame falls strictly before the
-/// scene endpoint. Polling generates the next frame immediately, with no
-/// wall-clock pacing and no `Pending` results.
+/// scene endpoint. By default polling generates the next frame immediately.
+/// Real-time pacing returns `Pending` until the next capture is due.
 pub struct SimulatedSource {
     scene: Arc<Scene>,
     signal: SyntheticSignal,
     frame_rate_hz: u64,
     next_frame: u64,
     frame_limit: Option<u64>,
+    pacing: Pacing,
+    clock: Box<dyn ReplayClock>,
+    started_at: Option<Duration>,
 }
 
 impl SimulatedSource {
@@ -42,6 +48,9 @@ impl SimulatedSource {
             frame_rate_hz,
             next_frame: 0,
             frame_limit: None,
+            pacing: Pacing::default(),
+            clock: Box::new(SystemClock::new()),
+            started_at: None,
         })
     }
     /// Returns the immutable scene shared by this source.
@@ -52,6 +61,18 @@ impl SimulatedSource {
     /// Limits the stream to at most this many frames when set.
     pub fn with_frame_limit(mut self, frame_limit: Option<u64>) -> Self {
         self.frame_limit = frame_limit;
+        self
+    }
+
+    /// Selects how frames are released. Call before the first poll.
+    pub fn with_pacing(mut self, pacing: Pacing) -> Self {
+        self.pacing = pacing;
+        self
+    }
+
+    /// Replaces the clock used for real-time pacing. Call before the first poll.
+    pub fn with_clock(mut self, clock: impl ReplayClock + 'static) -> Self {
+        self.clock = Box::new(clock);
         self
     }
 
@@ -84,6 +105,9 @@ impl SimulatedSource {
                         frame_rate_hz,
                         next_frame: 0,
                         frame_limit: None,
+                        pacing: Pacing::default(),
+                        clock: Box::new(SystemClock::new()),
+                        started_at: None,
                     },
                 )
             })
@@ -115,6 +139,13 @@ impl CsiSource for SimulatedSource {
             return Ok(CsiPoll::EndOfStream);
         }
         let captured_at_ns = time_ns as u64;
+        if self.pacing == Pacing::RealTime {
+            let now = self.clock.now();
+            let started_at = *self.started_at.get_or_insert(now);
+            if now.saturating_sub(started_at) < Duration::from_nanos(captured_at_ns) {
+                return Ok(CsiPoll::Pending);
+            }
+        }
         let csi = self
             .signal
             .coefficients_at(&self.scene, captured_at_ns)
