@@ -194,3 +194,202 @@ fn histories(session: &SignalSession) -> [&crate::FrameBuffer; 7] {
     ]
 }
 
+/// asserts that two SignalSessions have the exact same state,
+/// but not necessarily the same data in memory
+fn assert_same_state(actual: &SignalSession, control: &SignalSession) {
+    assert_eq!(
+        actual.background().amplitudes(),
+        control.background().amplitudes()
+    );
+    for (left, right) in histories(actual).into_iter().zip(histories(control)) {
+        assert_eq!(left.frames().len(), right.frames().len());
+        for (a, b) in left.frames().iter().zip(right.frames()) {
+            assert_eq!(a.captured_at_ns(), b.captured_at_ns());
+            assert_eq!(a.amplitudes(), b.amplitudes());
+            assert_eq!(a.phases(), b.phases());
+        }
+    }
+}
+
+/// asserts that two ProcessedFrames have the exact same signal after going through the pipeline
+/// verifies that the pipeline is deterministic
+fn assert_same_output(layout: &CsiLayout, actual: ProcessedFrame, control: ProcessedFrame) {
+    assert_eq!(actual.captured_at_ns, control.captured_at_ns);
+    for tx in 0..layout.tx_count {
+        for rx in 0..layout.rx_count {
+            for tone in 0..layout.subcarrier_indices.len() {
+                let sample = |frame: &ProcessedFrame| {
+                    frame
+                        .signals
+                        .get(layout, tx, rx, tone)
+                        .unwrap()
+                        .as_ref()
+                        .map(|s| (s.amplitude, s.dynamic_amplitude, s.phase_rad))
+                };
+                assert_eq!(sample(&actual), sample(&control));
+            }
+        }
+    }
+}
+
+#[path = "support/generated.rs"]
+mod generated;
+#[path = "support/propositions.rs"]
+mod propositions;
+
+/// asserts an invalid frame doesn't change the session state
+/// asserts that session state doesn't change after each stage of the pipeline
+/// asserts that pipelines are deterministic in their output, and their final state
+/// by comparing against a control pipeline with the same input frame
+#[test]
+fn rejected_and_abandoned_captures_leave_the_next_output_unchanged() {
+    let layout = synthetic_layout(10, 10, 30);
+    let mut pipeline = test_pipeline(&layout, 1);
+    let mut control = test_pipeline(&layout, 1);
+    stepped(&mut pipeline, capture(&layout, 0));
+    stepped(&mut control, capture(&layout, 0));
+    let short = synthetic_layout(1, 1, 1);
+    let invalid = frame(&short, 1, vec![None]);
+    assert!(matches!(
+        pipeline.start_frame(invalid),
+        Err(PipelineError::Frame(_))
+    ));
+    assert_same_state(pipeline.session(), control.session());
+    for count in 0..=ORDER.len() {
+        pipeline.start_frame(capture(&layout, 1)).unwrap();
+        for _ in 0..count {
+            pipeline.next_stage().unwrap().unwrap();
+        }
+        assert_same_state(pipeline.session(), control.session());
+    }
+    let output = stepped(&mut pipeline, capture(&layout, 2));
+    assert_eq!(output.captured_at_ns, 2);
+    let expected = stepped(&mut control, capture(&layout, 2));
+    assert_same_output(&layout, output, expected);
+    assert_same_state(pipeline.session(), control.session());
+}
+
+/// asserts that calling finish() on the pipeline before all stages were called
+/// produces an Incomplete error, and the session state is unchanged
+/// asserts that finishing the pipeline with invalid reflections produces
+/// an Output error, and the session state is unchanged
+#[test]
+fn early_finish_and_failed_output_do_not_commit() {
+    let layout = synthetic_layout(10, 10, 30);
+    let mut pipeline = test_pipeline(&layout, 1);
+    let control = test_pipeline(&layout, 1);
+    pipeline.start_frame(capture(&layout, 0)).unwrap();
+    pipeline.next_stage().unwrap();
+    assert!(matches!(pipeline.finish(), Err(PipelineError::Incomplete)));
+    assert_same_state(pipeline.session(), control.session());
+    pipeline.start_frame(capture(&layout, 1)).unwrap();
+    while pipeline.next_stage().unwrap().is_some() {}
+    let invalid = ReflectionObservation {
+        tx: 0,
+        rxs: [0, 0],
+        path_length_m: 1.0,
+        bearing_rad: 0.0,
+    };
+    let result = pipeline.finish_with_reflections(vec![invalid]);
+    assert!(matches!(result, Err(PipelineError::Output(_))));
+    assert_same_state(pipeline.session(), control.session());
+}
+
+/// asserts that disabling frame history doesn't prevent background subtraction
+/// or adaptation from working
+#[test]
+fn zero_history_keeps_both_amplitudes_and_adapts_background() {
+    let layout = synthetic_layout(1, 1, 1);
+    let mut pipeline = test_pipeline(&layout, 0);
+    for (timestamp, amplitude) in [(0, 10.0), (1, 12.0)] {
+        let sample = ComplexCsi {
+            real: amplitude,
+            imaginary: 0.0,
+        };
+        let input = frame(&layout, timestamp, vec![Some(sample)]);
+        let output = stepped(&mut pipeline, input);
+        let position = output.signals.get(&layout, 0, 0, 0).unwrap();
+        let signal = position.as_ref().unwrap();
+        assert_eq!(signal.amplitude, amplitude);
+        assert_eq!(signal.dynamic_amplitude, amplitude - 10.0);
+    }
+    assert_eq!(pipeline.session().background().amplitudes(), [Some(10.2)]);
+    assert!(
+        histories(pipeline.session())
+            .iter()
+            .all(|b| b.frames().is_empty())
+    );
+}
+
+/// checks that replaying a seed gives the same samples including gaps and spikes
+#[test]
+fn seeded_captures_are_repeatable() {
+    let layout = synthetic_layout(10, 10, 30);
+    let replay = || SignalFrame::from_csi_frame(&layout, &capture(&layout, 2)).unwrap();
+    let first = replay();
+    let second = replay();
+    assert_eq!(first.amplitudes(), second.amplitudes());
+    assert_eq!(first.phases(), second.phases());
+    assert!(first.amplitudes().iter().any(Option::is_none));
+    assert!(first.amplitudes().iter().flatten().any(|&a| a > 7.0));
+}
+
+/// checks that bad coefficients are treated as missing without losing the valid one
+#[test]
+fn non_finite_samples_leave_gaps_in_the_output() {
+    let layout = synthetic_layout(1, 1, 3);
+    let mut pipeline = test_pipeline(&layout, 1);
+    let samples = [(f64::NAN, 0.0), (3.0, 4.0), (0.0, f64::INFINITY)]
+        .map(|(real, imaginary)| Some(ComplexCsi { real, imaginary }));
+    let output = stepped(&mut pipeline, frame(&layout, 0, samples.into()));
+    for i in [0, 2] {
+        assert!(output.signals.get(&layout, 0, 0, i).unwrap().is_none());
+    }
+    assert_eq!(
+        pipeline.session().background().amplitudes(),
+        [None, Some(5.0), None]
+    );
+}
+
+/// checks that invalid settings are rejected before they can be used in a session
+#[test]
+fn rejects_invalid_stage_settings() {
+    let layout = synthetic_layout(1, 1, 1);
+    let defaults = SessionConfig::default();
+    let reject = |config| {
+        assert!(matches!(
+            Pipeline::new(&layout, config),
+            Err(PipelineError::Session(_))
+        ))
+    };
+    reject(SessionConfig {
+        hampel_window: 2,
+        ..defaults
+    });
+    reject(SessionConfig {
+        wavelet_levels: 3,
+        ..defaults
+    });
+    reject(SessionConfig {
+        background_rate: 1.1,
+        ..defaults
+    });
+    for x in [-0.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        reject(SessionConfig {
+            hampel_threshold: x,
+            ..defaults
+        });
+        reject(SessionConfig {
+            amplitude_threshold: x,
+            ..defaults
+        });
+        reject(SessionConfig {
+            phase_threshold: x,
+            ..defaults
+        });
+        reject(SessionConfig {
+            background_rate: x,
+            ..defaults
+        });
+    }
+}
