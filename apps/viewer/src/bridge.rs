@@ -317,13 +317,14 @@ fn drain_ground_truth(
     for _ in 0..MAX_OUTPUTS_PER_FRAME {
         match feed.try_recv(now) {
             Ok(cc_pipeline::PipelineOutput::Frame {
-                occupancy: frame, ..
+                occupancy: frame,
+                tracks: frame_tracks,
+                ..
             }) => {
                 stats.received += 1;
                 stats.frames += 1;
-                let scripted_tracks = feed.tracks_at(frame.timestamp);
-                trails.record(&scripted_tracks);
-                tracks.0 = scripted_tracks;
+                trails.record(&frame_tracks);
+                tracks.0 = frame_tracks;
                 occupancy.0 = Some(frame);
                 break;
             }
@@ -338,6 +339,8 @@ fn drain_ground_truth(
                         Ok(_) => ReplayStatus::Finished,
                         Err(error) => {
                             error!("ground-truth pipeline stopped: {error}");
+                            occupancy.0 = None;
+                            tracks.0.clear();
                             ReplayStatus::Failed(error.to_string())
                         }
                     };

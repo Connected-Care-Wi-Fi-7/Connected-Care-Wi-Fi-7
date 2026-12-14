@@ -10,8 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
-use cc_core::{PluginConfig, Position, Track};
+use anyhow::{Context, Result};
+use cc_core::PluginConfig;
 use cc_mapping::SpaceConfig;
 use cc_pipeline::{
     FakeOptions, PipelineError, PipelineOutput, PipelineReport, RunningPipeline,
@@ -26,7 +26,6 @@ use cc_sim::{
 pub(crate) struct GroundTruthFeed {
     pipeline: Option<(RunningPipeline, Receiver<PipelineOutput>)>,
     clock: ViewerReplayClock,
-    scene: Arc<Scene>,
     playback: PlaybackSchedule,
 }
 
@@ -93,17 +92,10 @@ impl GroundTruthFeed {
         rate_hz: u64,
         seed: u64,
     ) -> Result<Self> {
-        let origin_z = space.origin[2];
-        let ceiling = origin_z + space.height;
-        ensure!(
-            origin_z <= 0.0 && ceiling > 0.0,
-            "ground-truth replay uses a floor at z = 0 m, outside the configured vertical range [{origin_z}, {ceiling}) m"
-        );
         let clock = ViewerReplayClock::default();
         let source = SimulatedSource::new(scene, rate_hz, seed)?
             .with_pacing(Pacing::RealTime)
             .with_clock(clock.clone());
-        let scene = source.shared_scene();
         let feed = spawn_ground_truth(plugins, &FakeOptions::default(), source, space)?;
         let playback = PlaybackSchedule {
             period: Duration::from_nanos(1_000_000_000 / rate_hz),
@@ -112,7 +104,6 @@ impl GroundTruthFeed {
         Ok(Self {
             pipeline: Some(feed),
             clock,
-            scene,
             playback,
         })
     }
@@ -134,24 +125,6 @@ impl GroundTruthFeed {
             self.playback.presented(now);
         }
         Ok(output)
-    }
-
-    /// Reads the scripted occupant IDs and centroids at the frame's capture time.
-    pub(crate) fn tracks_at(&self, timestamp: u64) -> Vec<Track> {
-        self.scene
-            .sample_at_ns(timestamp)
-            .into_iter()
-            .flatten()
-            .map(|occupant| Track {
-                id: occupant.id,
-                timestamp,
-                position: Position {
-                    x: occupant.x_m,
-                    y: occupant.y_m,
-                    z: Some(occupant.height_m / 2.0),
-                },
-            })
-            .collect()
     }
 
     /// Stops and joins the pipeline once, preserving the outcome for the UI.
@@ -219,16 +192,17 @@ mod tests {
     }
 
     #[test]
-    fn invalid_pose_remains_a_replay_failure_in_the_bridge() {
+    fn invalid_pose_clears_the_last_valid_replay_frame() {
         let (space, plugins) = space_and_plugins();
         let scene = Scene::from_toml(
             r#"
-            duration_ms = 100
+            duration_ms = 150
             [[occupants]]
             id = 9
             keyframes = [
-                { time_ms = 0, x_m = 7.0, y_m = 1.0, height_m = 1.75 },
-                { time_ms = 100, x_m = 7.0, y_m = 1.0, height_m = 1.75 },
+                { time_ms = 0, x_m = 1.0, y_m = 1.0, height_m = 1.75 },
+                { time_ms = 50, x_m = 2.0, y_m = 1.0, height_m = 1.75 },
+                { time_ms = 150, x_m = 12.0, y_m = 1.0, height_m = 1.75 },
             ]
         "#,
         )
@@ -237,20 +211,28 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(BridgePlugin).insert_non_send(feed);
         let deadline = Instant::now() + Duration::from_secs(3);
+        let mut showed_valid_frame = false;
         loop {
             app.update();
             if matches!(
                 &app.world().resource::<BridgeStats>().replay,
                 ReplayStatus::Failed(_)
             ) {
+                assert!(app.world().resource::<LatestOccupancy>().0.is_none());
+                assert!(app.world().resource::<LatestTracks>().0.is_empty());
                 break;
             }
             assert!(
                 Instant::now() < deadline,
                 "invalid replay did not report a failure"
             );
+            if app.world().resource::<LatestOccupancy>().0.is_some() {
+                assert_eq!(app.world().resource::<LatestTracks>().0[0].id, 9);
+                showed_valid_frame = true;
+            }
             thread::sleep(Duration::from_millis(1));
         }
+        assert!(showed_valid_frame);
         app.update();
         let stats = app.world().resource::<BridgeStats>();
         assert!(!stats.connected);
@@ -258,6 +240,7 @@ mod tests {
             matches!(&stats.replay, ReplayStatus::Failed(reason) if reason.contains("occupant 9"))
         );
         assert!(app.world().resource::<LatestOccupancy>().0.is_none());
+        assert!(app.world().resource::<LatestTracks>().0.is_empty());
     }
 
     #[test]
