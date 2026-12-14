@@ -178,6 +178,200 @@ fn mean_energy(script: &str) -> f64 {
     energies.iter().sum::<f64>() / energies.len() as f64
 }
 
+#[test]
+fn walking_has_more_motion_than_an_empty_room() {
+    let empty = mean_energy(EMPTY);
+    let walking = mean_energy(WALK);
+
+    println!("empty={empty:.8} walking={walking:.8}");
+    assert!(empty < 0.0001 && walking > 10.0 * empty);
+}
+
+/// use the scripted walk to check the distance and direction measured from TX 0 and RX 0
+fn check_walk(noisy: bool, side: Side) {
+    let scene = Scene::from_toml(WALK).unwrap();
+    let radio = Radio::new(noisy, side);
+    let mut dsp = pipeline(&radio);
+
+    let captures = scene.duration_ns() / STEP_NS + 1;
+    let mut paths = Vec::new();
+    let mut angles = Vec::new();
+
+    for n in 0..captures {
+        let t = n * STEP_NS;
+        let frame = dsp.process(radio.frame_at(&scene, t).unwrap()).unwrap();
+        assert_eq!(frame.captured_at_ns, t);
+        assert!(frame.reflections.len() <= 1);
+
+        // the first two frames only build up the history
+        if n < 2 {
+            assert!(frame.reflections.is_empty());
+        }
+
+        let Some(path) = frame.reflections.first() else {
+            continue;
+        };
+        assert_eq!((path.tx, path.rxs), (0, [0, 1]));
+
+        // the walker reflects the signal at the same height as the antennas
+        let pose = scene.sample_at_ns(t).unwrap().next().unwrap();
+        let (x, y) = (pose.x_m, pose.y_m);
+        let expected = (x - 3.).hypot(y) + x.hypot(y);
+        paths.push((path.path_length_m - expected).abs());
+
+        // take the shorter angle if the bearings are either side of pi
+        let delta = path.bearing_rad - y.atan2(x);
+        angles.push(delta.sin().atan2(delta.cos()).abs());
+    }
+
+    println!(
+        "{side:?} noise={noisy} observations={}/{captures}",
+        paths.len()
+    );
+    assert!(paths.len() > 600);
+    check_errors("path length (m)", paths, 1., (!noisy).then_some(0.1));
+    check_errors("bearing (rad)", angles, 0.1, (!noisy).then_some(0.05));
+}
+
+/// check the 90th percentile and the worst error on the noise-free walk
+fn check_errors(name: &str, mut errors: Vec<f64>, limit: f64, max: Option<f64>) {
+    errors.sort_by(f64::total_cmp);
+    let n = errors.len();
+
+    let median = errors[n / 2];
+    let p90 = errors[n * 9 / 10];
+    let worst = errors[n - 1];
+
+    println!("{name} median={median:.6} p90={p90:.6} max={worst:.6}");
+    assert!(p90 < limit);
+    if let Some(bound) = max {
+        assert!(worst < bound);
+    }
+}
+
+#[test]
+fn walking_path_and_bearing_match_simulator_ground_truth() {
+    check_walk(false, Side::Left);
+    check_walk(false, Side::Right);
+    check_walk(true, Side::Left);
+}
+
+#[test]
+fn empty_room_has_no_usable_reflection() {
+    let scene = Scene::from_toml(EMPTY).unwrap();
+
+    for noisy in [false, true] {
+        let radio = Radio::new(noisy, Side::Left);
+        let mut dsp = pipeline(&radio);
+
+        for n in 0..50 {
+            let frame = radio.frame_at(&scene, n * STEP_NS).unwrap();
+            assert!(dsp.process(frame).unwrap().reflections.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rejects_ambiguous_spacing_and_tone_gaps() {
+    let radio = Radio::new(false, Side::Left);
+
+    // the RX antennas are either in the same place or more than half a wavelength apart
+    for spacing in [0., 0.04] {
+        let mut antennas = radio.antennas;
+        antennas.spacing_m = spacing;
+
+        let result = Pipeline::with_antennas(&radio.session, Default::default(), antennas);
+        assert!(matches!(result, Err(PipelineError::InvalidAntennas)));
+    }
+
+    // a path this long can hide half a turn between two sampled subcarriers
+    let mut antennas = radio.antennas;
+    antennas.max_path_m = 150.;
+
+    let result = Pipeline::with_antennas(&radio.session, Default::default(), antennas);
+    assert!(matches!(result, Err(PipelineError::InvalidAntennas)));
+}
+
+#[test]
+fn missing_rx_antenna_and_irregular_timing_interrupt_reflections() {
+    let scene = Scene::from_toml(WALK).unwrap();
+    let radio = Radio::new(false, Side::Left);
+    let mut dsp = pipeline(&radio);
+
+    for n in 0..20 {
+        dsp.process(radio.frame_at(&scene, n * STEP_NS).unwrap())
+            .unwrap();
+    }
+
+    // drop RX antenna 1 for both TX antennas, leaving RX 0 for motion
+    let mut capture = radio.frame_at(&scene, 20 * STEP_NS).unwrap();
+    let layout = &radio.session.layout;
+    let mut samples = Vec::new();
+
+    for tx in 0..2 {
+        for k in 0..layout.subcarrier_indices.len() {
+            samples.push(capture.csi.get(layout, tx, 0, k).unwrap().clone());
+        }
+        samples.extend(vec![None; layout.subcarrier_indices.len()]);
+    }
+
+    capture.csi = CsiTensor::new(layout, samples).unwrap();
+    let out = dsp.process(capture).unwrap();
+    assert!(out.reflections.is_empty());
+    assert!(out.motion_energy.is_some());
+
+    // three complete frames in a row are enough to measure a reflection again
+    for n in 21..=23 {
+        let capture = radio.frame_at(&scene, n * STEP_NS).unwrap();
+        assert_eq!(dsp.process(capture).unwrap().reflections.is_empty(), n < 23);
+    }
+
+    let late = radio.frame_at(&scene, 24 * STEP_NS + 1).unwrap();
+    assert!(dsp.process(late).unwrap().reflections.is_empty());
+}
+
+#[test]
+fn stepping_through_the_pipeline_preserves_features() {
+    let scene = Scene::from_toml(WALK).unwrap();
+    let radio = Radio::new(true, Side::Left);
+    let mut stepped = pipeline(&radio);
+    let mut direct = pipeline(&radio);
+    let mut saw_reflection = false;
+
+    for n in 0..40 {
+        let capture = radio.frame_at(&scene, n * STEP_NS).unwrap();
+        let expected = direct.process(capture.clone()).unwrap();
+        stepped.start_frame(capture).unwrap();
+
+        // keep the first subcarrier before and after background subtraction
+        let mut amplitude = None;
+        let mut residual = None;
+
+        while let Some((stage, frame)) = stepped.next_stage().unwrap() {
+            match stage {
+                Stage::Wavelet => amplitude = frame.amplitudes()[0],
+                Stage::Background => residual = frame.amplitudes()[0],
+                _ => {}
+            }
+        }
+
+        let out = stepped.finish().unwrap();
+        let layout = &radio.session.layout;
+        let reference = sample(&expected, layout, 0, 0, 0);
+        let sample = sample(&out, layout, 0, 0, 0);
+
+        assert_eq!(Some(sample.amplitude), amplitude);
+        assert_eq!(Some(sample.dynamic_amplitude), residual);
+        assert_eq!(sample.variance, reference.variance);
+        assert_eq!(out.motion_energy, expected.motion_energy);
+
+        assert_eq!(measurement(&out), measurement(&expected));
+        saw_reflection |= !out.reflections.is_empty();
+    }
+
+    assert!(saw_reflection);
+}
+
 /// the first few frames won't have a usable reflection yet
 fn measurement(frame: &ProcessedFrame) -> Option<(f64, f64)> {
     let path = frame.reflections.first()?;
