@@ -1,7 +1,6 @@
 //! Connects the scripted occupancy pipeline to the viewer.
 
 use std::{
-    fs,
     path::Path,
     sync::{
         Arc, OnceLock,
@@ -15,7 +14,7 @@ use cc_core::PluginConfig;
 use cc_mapping::SpaceConfig;
 use cc_pipeline::{
     FakeOptions, PipelineError, PipelineOutput, PipelineReport, RunningPipeline,
-    parse_pipeline_config, spawn_ground_truth,
+    load_pipeline_config, spawn_ground_truth,
 };
 use cc_sim::{
     Scene, SimulatedSource,
@@ -62,27 +61,17 @@ impl PlaybackSchedule {
 impl GroundTruthFeed {
     /// Opens the pipeline and returns the same space config used to build its occupancy grid.
     pub(crate) fn open(path: &Path) -> Result<(SpaceConfig, Self)> {
-        let contents = fs::read_to_string(path)
-            .with_context(|| format!("could not load pipeline config {}", path.display()))?;
-        let (plugins, settings) = parse_pipeline_config(&contents)
-            .with_context(|| format!("invalid pipeline config {}", path.display()))?;
-        let settings = settings.context("ground-truth mode requires a [ground_truth] table")?;
-        let directory = path.parent().unwrap_or_else(|| Path::new("."));
-        let scene_path = directory.join(settings.scene);
-        let space_path = directory.join(settings.space);
-        let scene = Scene::load(&scene_path)
-            .with_context(|| format!("could not load scene {}", scene_path.display()))?;
-        let space = SpaceConfig::load(&space_path)
-            .with_context(|| format!("could not load space config {}", space_path.display()))?;
+        let (plugins, inputs) = load_pipeline_config(path)?;
+        let inputs = inputs.context("ground-truth mode requires a [ground_truth] table")?;
         let feed = Self::start(
             &plugins,
-            scene,
-            &space,
-            settings.frame_rate_hz,
-            settings.seed,
+            inputs.scene,
+            &inputs.space,
+            inputs.frame_rate_hz,
+            inputs.seed,
         )
         .with_context(|| format!("could not start replay from {}", path.display()))?;
-        Ok((space, feed))
+        Ok((inputs.space, feed))
     }
 
     fn start(
@@ -148,6 +137,7 @@ mod tests {
     use std::thread;
 
     use bevy::prelude::App;
+    use cc_pipeline::parse_pipeline_config;
 
     use super::*;
     use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy, LatestTracks, ReplayStatus};
