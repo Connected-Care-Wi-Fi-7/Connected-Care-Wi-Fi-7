@@ -294,7 +294,7 @@ mod tests {
     fn a_completed_replay_is_not_an_outage() {
         let mut log = AlertLog::default();
         let stats = BridgeStats {
-            finished: true,
+            replay: crate::bridge::ReplayStatus::Finished,
             ..BridgeStats::default()
         };
         log.observe_feed(&stats, Some(3_000_000_000));

@@ -69,6 +69,7 @@ pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Res
     // Keep the bridge connected while the first render and the following
     // font upload complete. Start the capture clock on the next pass.
     let (tx, rx) = bridge::with_capacity(4);
+    tx.begin_replay();
     app.insert_non_send(Prepared(stages, options, tx))
         .insert_resource(rx)
         .insert_resource(FeedName(name))
@@ -140,6 +141,7 @@ fn start(world: &mut World) {
         Ok(running) => running,
         Err(err) => {
             error!("could not start pipeline: {err}");
+            tx.fail(err.to_string());
             return;
         }
     };
@@ -185,7 +187,10 @@ fn start(world: &mut World) {
                     );
                     tx.finish();
                 }
-                Err(err) => error!("pipeline stopped: {err}"),
+                Err(err) => {
+                    error!("pipeline stopped: {err}");
+                    tx.fail(err.to_string());
+                }
             }
         });
     match worker {
@@ -207,7 +212,7 @@ fn start(world: &mut World) {
 mod tests {
     use super::*;
     use crate::alert_log::{AlertLog, AlertLogPlugin};
-    use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy};
+    use crate::bridge::{BridgePlugin, BridgeStats, LatestOccupancy, ReplayStatus};
 
     #[test]
     fn scripted_pipeline_has_a_final_frame_and_preserves_the_alert() {
@@ -227,7 +232,7 @@ mod tests {
         loop {
             app.update();
             let stats = app.world().resource::<BridgeStats>();
-            if stats.finished {
+            if stats.replay == ReplayStatus::Finished {
                 break;
             }
             assert!(stats.connected && Instant::now() < end);

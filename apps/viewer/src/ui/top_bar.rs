@@ -5,7 +5,7 @@ use bevy_egui::egui::{self, Align2, Frame, Rect, Sense, Stroke, StrokeKind, Ui, 
 use super::{PanelId, PanelVisibility, ViewMode, icons::Icon, widgets};
 use crate::{
     alert_log::AlertLog,
-    bridge::BridgeStats,
+    bridge::{BridgeStats, ReplayStatus},
     theme::{Theme, TypeStep},
 };
 
@@ -173,12 +173,11 @@ fn feed_status(ui: &Ui, theme: &Theme, rect: Rect, status: &Status) -> bool {
         y - theme.size.body * 0.6..=y + theme.size.body * 0.6,
         Stroke::new(1.0, theme.line.subtle.egui()),
     );
-    let (name, colour) = if status.stats.finished {
-        ("Replay complete", theme.text.muted)
-    } else if status.stats.connected {
-        (status.feed_name, theme.status.ok)
-    } else {
-        ("Disconnected", theme.status.warning)
+    let (name, colour) = match &status.stats.replay {
+        ReplayStatus::Finished => ("Replay complete", theme.text.muted),
+        ReplayStatus::Failed(_) => ("Replay failed", theme.status.warning),
+        _ if status.stats.connected => (status.feed_name, theme.status.ok),
+        _ => ("Disconnected", theme.status.warning),
     };
     let name_rect = p.text(
         pos2(line_x - gap, y),
@@ -187,6 +186,10 @@ fn feed_status(ui: &Ui, theme: &Theme, rect: Rect, status: &Status) -> bool {
         font.clone(),
         colour.egui(),
     );
+    if let ReplayStatus::Failed(reason) = &status.stats.replay {
+        ui.interact(name_rect, ui.id().with("replay-failure"), Sense::hover())
+            .on_hover_text(reason);
+    }
     let dot = pos2(name_rect.left() - gap, y);
     p.circle_filled(dot, theme.size.body * 0.53, colour.egui_alpha(25));
     p.circle_filled(dot, theme.size.body * 0.26, colour.egui());

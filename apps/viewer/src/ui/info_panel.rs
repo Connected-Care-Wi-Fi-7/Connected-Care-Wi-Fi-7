@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     alert_log::AlertLog,
+    bridge::ReplayStatus,
     theme::{Theme, TypeStep, track_colour},
 };
 
@@ -72,7 +73,7 @@ pub(super) fn show(
             widgets::line(
                 p,
                 label,
-                if feed.stats.finished {
+                if feed.stats.replay == ReplayStatus::Finished {
                     "Final occupancy"
                 } else {
                     "Occupancy"

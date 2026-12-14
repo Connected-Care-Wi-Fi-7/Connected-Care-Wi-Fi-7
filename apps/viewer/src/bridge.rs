@@ -21,7 +21,7 @@
 //! `start_session` is for the walking demo. Pipeline frames carry their own
 //! `ingested_at` clock, shared with the corresponding alerts.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -72,7 +72,7 @@ pub enum SendError {
 pub struct PipelineSender {
     state: SyncSender<PipelineOutput>,
     alerts: Sender<(Alert, Option<Instant>)>,
-    finished: Arc<AtomicBool>,
+    replay: Arc<Mutex<ReplayStatus>>,
     dropped: Arc<AtomicU64>,
     session_start: Arc<OnceLock<Instant>>,
 }
@@ -89,10 +89,27 @@ impl PipelineSender {
         let _ = self.session_start.set(first_capture);
     }
 
+    /// Marks a configured pipeline session, so the interface can tell it
+    /// apart from the walking demo.
+    pub(crate) fn begin_replay(&self) {
+        self.set_replay(ReplayStatus::Playing);
+    }
+
     /// A completed replay can keep its last frame on screen. An unexpected
     /// disconnect must clear it and trigger a technical alarm.
     pub(crate) fn finish(&self) {
-        self.finished.store(true, Ordering::Release);
+        self.set_replay(ReplayStatus::Finished);
+    }
+
+    /// A failed replay clears its positions and shows the reason.
+    pub(crate) fn fail(&self, reason: String) {
+        self.set_replay(ReplayStatus::Failed(reason));
+    }
+
+    fn set_replay(&self, status: ReplayStatus) {
+        if let Ok(mut replay) = self.replay.lock() {
+            *replay = status;
+        }
     }
 
     /// Send an alert with the clock of its originating frame if available.
@@ -134,7 +151,7 @@ pub struct PipelineReceiver {
     // `Receiver` is not `Sync`; the mutexes make it usable as a resource.
     state: Mutex<Receiver<PipelineOutput>>,
     alerts: Mutex<Receiver<(Alert, Option<Instant>)>>,
-    finished: Arc<AtomicBool>,
+    replay: Arc<Mutex<ReplayStatus>>,
     dropped: Arc<AtomicU64>,
     session_start: Arc<OnceLock<Instant>>,
 }
@@ -150,20 +167,20 @@ pub(crate) fn with_capacity(capacity: usize) -> (PipelineSender, PipelineReceive
     let (state_tx, state_rx) = mpsc::sync_channel(capacity);
     let (alert_tx, alert_rx) = mpsc::channel();
     let dropped = Arc::new(AtomicU64::new(0));
-    let finished = Arc::new(AtomicBool::new(false));
+    let replay = Arc::new(Mutex::new(ReplayStatus::Inactive));
     let session_start = Arc::new(OnceLock::new());
     (
         PipelineSender {
             state: state_tx,
             alerts: alert_tx,
-            finished: Arc::clone(&finished),
+            replay: Arc::clone(&replay),
             dropped: Arc::clone(&dropped),
             session_start: Arc::clone(&session_start),
         },
         PipelineReceiver {
             state: Mutex::new(state_rx),
             alerts: Mutex::new(alert_rx),
-            finished,
+            replay,
             dropped,
             session_start,
         },
@@ -198,6 +215,21 @@ impl Default for FeedName {
     }
 }
 
+/// The lifecycle of a configured pipeline session. The walking demo stays
+/// [`ReplayStatus::Inactive`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ReplayStatus {
+    /// The viewer is using its default demo feed.
+    #[default]
+    Inactive,
+    /// The configured pipeline is running.
+    Playing,
+    /// The source ended and the last frame is available.
+    Finished,
+    /// The pipeline stopped with an error.
+    Failed(String),
+}
+
 /// Counters describing the health of the bridge.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct BridgeStats {
@@ -209,8 +241,8 @@ pub struct BridgeStats {
     pub dropped: u64,
     /// Whether a producer is still attached.
     pub connected: bool,
-    /// The source ended successfully and the final frame is a still image.
-    pub finished: bool,
+    /// State of a configured pipeline session.
+    pub replay: ReplayStatus,
     /// End-to-end latency of the most recent state update, or `None` if unknown.
     pub state_latency: Option<Duration>,
 }
@@ -218,7 +250,7 @@ pub struct BridgeStats {
 impl BridgeStats {
     /// A current frame or a clearly labelled final frame may be inspected.
     pub fn positions_available(&self) -> bool {
-        self.connected || self.finished
+        self.connected || self.replay == ReplayStatus::Finished
     }
 }
 
@@ -261,14 +293,14 @@ pub fn drain_pipeline(
 ) {
     let Some(receiver) = receiver else {
         stats.connected = false;
-        stats.finished = false;
+        stats.replay = ReplayStatus::Inactive;
         return;
     };
     stats.dropped = receiver.dropped.load(Ordering::Relaxed);
     let (Ok(state_rx), Ok(alert_rx)) = (receiver.state.lock(), receiver.alerts.lock()) else {
         // Only possible if a panic occurred while a lock was held.
         stats.connected = false;
-        stats.finished = false;
+        stats.replay = ReplayStatus::Failed("the bridge lock was poisoned".into());
         return;
     };
     let mut connected = true;
@@ -334,7 +366,24 @@ pub fn drain_pipeline(
     }
 
     stats.connected = connected;
-    stats.finished = !connected && receiver.finished.load(Ordering::Acquire);
+    let replay = receiver
+        .replay
+        .lock()
+        .map(|status| status.clone())
+        .unwrap_or_else(|_| ReplayStatus::Failed("the replay state was poisoned".into()));
+    stats.replay = match replay {
+        // Queued frames are still playing. Show them before the outcome.
+        ReplayStatus::Finished | ReplayStatus::Failed(_) if connected => ReplayStatus::Playing,
+        other => other,
+    };
+    if matches!(stats.replay, ReplayStatus::Failed(_)) {
+        if occupancy.0.is_some() {
+            occupancy.0 = None;
+        }
+        if !tracks.0.is_empty() {
+            tracks.0.clear();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -399,7 +448,7 @@ mod tests {
         drop(tx);
         app.update();
         let stats = app.world().resource::<BridgeStats>();
-        assert!(stats.finished && !stats.connected);
+        assert!(stats.replay == ReplayStatus::Finished && !stats.connected);
         assert!(stats.positions_available());
         assert_eq!(stats.frames, 1);
         assert!(stats.state_latency.unwrap() >= Duration::from_millis(370));
@@ -408,6 +457,28 @@ mod tests {
         let mut cursor = messages.get_cursor();
         let incoming = cursor.read(messages).next().unwrap();
         assert_eq!(incoming.latency, stats.state_latency);
+    }
+
+    #[test]
+    fn failed_replay_clears_positions_and_keeps_the_reason() {
+        let (mut app, tx) = test_app();
+        tx.begin_replay();
+        tx.send(PipelineOutput::Tracks(vec![track(4)])).unwrap();
+        app.update();
+        assert_eq!(
+            app.world().resource::<BridgeStats>().replay,
+            ReplayStatus::Playing
+        );
+        tx.fail("occupant 4 left the grid".into());
+        drop(tx);
+        app.update();
+        let stats = app.world().resource::<BridgeStats>();
+        assert!(!stats.positions_available());
+        assert!(
+            matches!(&stats.replay, ReplayStatus::Failed(reason) if reason.contains("occupant 4"))
+        );
+        assert!(app.world().resource::<LatestOccupancy>().0.is_none());
+        assert!(app.world().resource::<LatestTracks>().0.is_empty());
     }
 
     #[test]
