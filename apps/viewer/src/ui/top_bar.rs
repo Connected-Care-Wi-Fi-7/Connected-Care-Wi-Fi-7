@@ -6,6 +6,7 @@ use super::{PanelId, PanelVisibility, ViewMode, icons::Icon, widgets};
 use crate::{
     alert_log::AlertLog,
     bridge::{BridgeStats, ReplayStatus},
+    scenario::Scenarios,
     theme::{Theme, TypeStep},
 };
 
@@ -24,6 +25,7 @@ pub(super) fn show(
     status: &Status,
     mode: &mut ViewMode,
     panels: &mut PanelVisibility,
+    scenarios: Option<&mut Scenarios>,
 ) -> bool {
     let w = root.available_width();
     let body = theme.size.body;
@@ -83,7 +85,7 @@ pub(super) fn show(
                 Rect::from_center_size(pos2(x + width * 0.5, y), vec2(width, h))
             };
             let view = button(right - view_w, view_w);
-            view_menu(ui, theme, view, panels, w);
+            view_menu(ui, theme, view, panels, scenarios, w);
             let alerts = button(view.left() - gap * 0.75 - alert_width, alert_width);
             let jump = alert_button(ui, theme, alerts, status.alarms);
             if jump {
@@ -214,7 +216,14 @@ fn feed_status(ui: &Ui, theme: &Theme, rect: Rect, status: &Status) -> bool {
     false
 }
 
-fn view_menu(ui: &Ui, theme: &Theme, rect: Rect, panels: &mut PanelVisibility, width: f32) {
+fn view_menu(
+    ui: &Ui,
+    theme: &Theme,
+    rect: Rect,
+    panels: &mut PanelVisibility,
+    scenarios: Option<&mut Scenarios>,
+    width: f32,
+) {
     let response = ui
         .interact(rect, ui.id().with("view"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -249,6 +258,10 @@ fn view_menu(ui: &Ui, theme: &Theme, rect: Rect, panels: &mut PanelVisibility, w
         .gap(theme.space(1.0))
         .show(|ui| {
             ui.set_min_width(theme.size.body * 15.5);
+            if let Some(scenarios) = scenarios {
+                scenario_menu(ui, scenarios);
+                ui.separator();
+            }
             for panel in PanelId::ALL {
                 let mut checked = panels.visible(panel, width, theme);
                 if ui.checkbox(&mut checked, panel.title()).changed() {
@@ -262,6 +275,22 @@ fn view_menu(ui: &Ui, theme: &Theme, rect: Rect, panels: &mut PanelVisibility, w
             }
         });
     response.on_hover_text("View panels and theme settings");
+}
+
+/// Replace or restart the feed without restarting the viewer.
+fn scenario_menu(ui: &mut Ui, scenarios: &mut Scenarios) {
+    ui.label(egui::RichText::new("Scenario").strong());
+    let current = scenarios.current;
+    for scenario in scenarios.available() {
+        if ui.radio(scenario == current, scenario.label()).clicked() {
+            scenarios.request(scenario);
+            ui.close();
+        }
+    }
+    if ui.button("Restart scenario").clicked() {
+        scenarios.request(current);
+        ui.close();
+    }
 }
 
 fn alert_button(ui: &Ui, theme: &Theme, rect: Rect, alarms: &AlertLog) -> bool {

@@ -74,7 +74,7 @@ fn top_bar_never_pushes_session_or_actions_out_of_a_narrow_window() {
     };
     for width in [640.0, 860.0, 1120.0] {
         let mut output = ctx.run_ui(input(width, 560.0), |ui| {
-            top_bar::show(ui, &theme, &status, &mut mode, &mut panels);
+            top_bar::show(ui, &theme, &status, &mut mode, &mut panels, None);
         });
         output.textures_delta.clear();
         let mut labels = Vec::new();

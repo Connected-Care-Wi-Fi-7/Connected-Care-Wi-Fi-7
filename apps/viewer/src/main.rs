@@ -9,6 +9,7 @@ mod bridge;
 mod dashboard_sink;
 mod fake_source;
 mod pipeline_source;
+mod scenario;
 mod scene;
 mod telemetry;
 mod theme;
@@ -63,8 +64,9 @@ impl ViewerArgs {
 fn main() -> Result<()> {
     let args = ViewerArgs::parse(env::args_os().skip(1))?;
     let mut app = App::new();
-    let space = if let Some(path) = args.pipeline {
-        pipeline_source::configure(&mut app, &path, args.space.as_deref())?
+    let (space, configured) = if let Some(path) = args.pipeline {
+        let space = pipeline_source::configure(&mut app, &path, args.space.as_deref())?;
+        (space, Some((path, args.space)))
     } else {
         let path = args
             .space
@@ -74,8 +76,9 @@ fn main() -> Result<()> {
         app.add_plugins(
             fake_source::FakeSourcePlugin::new(&space).context("could not build demo grid")?,
         );
-        space
+        (space, None)
     };
+    app.add_plugins(scenario::ScenarioPlugin::new(space.clone(), configured));
     let mut scene = scene::ScenePlugin::new(space);
     if let Some(path) = args.layout {
         let layout = cc_sim::RadioLayout::load(&path)

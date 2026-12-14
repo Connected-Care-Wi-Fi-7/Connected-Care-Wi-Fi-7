@@ -158,6 +158,20 @@ pub(crate) fn queue(world: &mut World, launch: Launch, name: &'static str) {
     world.insert_resource(FeedName(name));
 }
 
+/// Stop the running or queued pipeline, waiting for its threads to end.
+pub(crate) fn stop(world: &mut World) {
+    world.remove_non_send::<Prepared>();
+    world.remove_resource::<Worker>();
+}
+
+/// Show a pipeline that could not be started as a failed replay.
+pub(crate) fn fail(world: &mut World, name: &'static str, reason: String) {
+    let (tx, rx) = bridge::with_capacity(1);
+    tx.fail(reason);
+    world.insert_resource(rx);
+    world.insert_resource(FeedName(name));
+}
+
 fn after_initial_render(mut pass: Local<u8>) -> bool {
     *pass = pass.saturating_add(1);
     *pass >= 3

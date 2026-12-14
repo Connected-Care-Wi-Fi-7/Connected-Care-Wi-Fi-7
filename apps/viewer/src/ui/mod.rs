@@ -25,6 +25,7 @@ use crate::{
     alert_log::AlertLog,
     bridge::{BridgeStats, FeedName, LatestOccupancy},
     dashboard_sink::AlertConfirmations,
+    scenario::Scenarios,
     scene::{Room, TrackTrails},
     telemetry::InputRate,
     theme::{ApplyTheme, Theme, ThemeFile, fonts_ready},
@@ -215,6 +216,7 @@ struct ViewState<'w> {
     panels: ResMut<'w, PanelVisibility>,
     mode: ResMut<'w, ViewMode>,
     log: ResMut<'w, AlertLog>,
+    scenarios: Option<ResMut<'w, Scenarios>>,
 }
 
 #[derive(Default)]
@@ -249,6 +251,7 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
         panels,
         mode,
         log,
+        scenarios,
     } = view;
     let width = root.available_width();
     let now = feed.time.elapsed_secs_f64();
@@ -261,7 +264,7 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
         theme_message: file.message.as_deref(),
         alarms: log,
     };
-    if top_bar::show(root, theme, &status, mode, panels) {
+    if top_bar::show(root, theme, &status, mode, panels, scenarios.as_deref_mut()) {
         controls.rail.show_open();
     }
     let gap = if width < 1100.0 {
