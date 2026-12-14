@@ -21,9 +21,10 @@
 //! `start_session` is for the walking demo. Pipeline frames carry their own
 //! `ingested_at` clock, shared with the corresponding alerts.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
@@ -121,6 +122,30 @@ impl PipelineSender {
         self.alerts
             .send((alert, ingested_at))
             .map_err(|_| SendError::Disconnected)
+    }
+
+    /// Waits for room in the state lane instead of dropping, so scripted
+    /// replay shows every capture in order. Gives up once `cancelled` is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SendError::Disconnected`] when the viewer has gone away or
+    /// the wait was cancelled.
+    pub(crate) fn send_in_order(
+        &self,
+        mut output: PipelineOutput,
+        cancelled: &AtomicBool,
+    ) -> Result<(), SendError> {
+        loop {
+            match self.state.try_send(output) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(back)) if !cancelled.load(Ordering::Acquire) => {
+                    output = back;
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => return Err(SendError::Disconnected),
+            }
+        }
     }
 
     /// Sends without blocking. Alerts always go through; a state update is
@@ -506,6 +531,24 @@ mod tests {
         assert_eq!(incoming.latency, stats.state_latency);
     }
 
+    fn frame(timestamp: u64) -> PipelineOutput {
+        PipelineOutput::Frame {
+            occupancy: OccupancyFrame {
+                timestamp,
+                centroids: vec![],
+                grid: cc_core::OccupancyGrid {
+                    origin: [0.; 3],
+                    dimensions: [1; 3],
+                    extent: [1.; 3],
+                    voxel_size: [1.; 3],
+                    cells: vec![cc_core::OccupancyState::Empty],
+                },
+            },
+            tracks: vec![track(timestamp)],
+            ingested_at: Instant::now(),
+        }
+    }
+
     #[test]
     fn playback_preserves_cadence_and_recovers_after_a_stall() {
         let start = Instant::now();
@@ -524,6 +567,53 @@ mod tests {
         schedule.presented(resumed);
         assert!(!schedule.is_due(resumed + Duration::from_millis(16)));
         assert!(schedule.is_due(resumed + period));
+    }
+
+    #[test]
+    fn scripted_replay_shows_every_frame_in_order_and_a_live_feed_the_newest() {
+        let mut app = App::new();
+        app.add_plugins(BridgePlugin);
+        let (tx, rx) = with_capacity(2);
+        app.insert_resource(rx.with_playback(Duration::from_millis(1)));
+        let cancelled = AtomicBool::new(false);
+        let producer = thread::spawn(move || {
+            for timestamp in 1..=4 {
+                tx.send_in_order(frame(timestamp), &cancelled).unwrap();
+            }
+        });
+        let mut shown = Vec::new();
+        while shown.len() < 4 {
+            app.update();
+            let tracks = &app.world().resource::<LatestTracks>().0;
+            if let Some(track) = tracks.first()
+                && shown.last() != Some(&track.id)
+            {
+                shown.push(track.id);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        producer.join().unwrap();
+        assert_eq!(shown, [1, 2, 3, 4]);
+        assert_eq!(app.world().resource::<BridgeStats>().dropped, 0);
+
+        let (mut live, tx) = test_app();
+        for timestamp in 1..=3 {
+            tx.send(frame(timestamp)).unwrap();
+        }
+        live.update();
+        assert_eq!(live.world().resource::<LatestTracks>().0[0].id, 3);
+    }
+
+    #[test]
+    fn cancelled_ordered_send_stops_waiting() {
+        let (tx, _rx) = with_capacity(1);
+        let cancelled = AtomicBool::new(false);
+        tx.send_in_order(frame(1), &cancelled).unwrap();
+        cancelled.store(true, Ordering::Release);
+        assert!(matches!(
+            tx.send_in_order(frame(2), &cancelled),
+            Err(SendError::Disconnected)
+        ));
     }
 
     #[test]

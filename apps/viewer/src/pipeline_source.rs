@@ -1,7 +1,17 @@
 //! Optional local pipeline input. Scripted replay uses the simulator's
 //! real-time pacing; the headless runner keeps its unpaced, deterministic replay.
 
-use std::{fs, path::Path, sync::mpsc::Receiver, thread, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Receiver,
+    },
+    thread,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use bevy::prelude::{
@@ -120,11 +130,14 @@ fn after_initial_render(mut pass: Local<u8>) -> bool {
 #[derive(Resource)]
 struct Worker {
     stop: StopHandle,
+    cancel: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // Release a scripted send waiting for room before joining.
+        self.cancel.store(true, Ordering::Release);
         self.stop.stop();
         if let Some(worker) = self.thread.take()
             && worker.join().is_err()
@@ -138,6 +151,10 @@ fn start(world: &mut World) {
     let Some(Prepared(launch, tx)) = world.remove_non_send::<Prepared>() else {
         return;
     };
+    // Scripted replay shows every capture; a live source drops stale state.
+    let in_order = matches!(launch, Launch::Scripted { .. });
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::clone(&cancel);
     let (pipeline, outputs) = match launch.spawn() {
         Ok(running) => running,
         Err(err) => {
@@ -168,7 +185,12 @@ fn start(world: &mut World) {
                             tracks,
                             ingested_at,
                         };
-                        if let Err(SendError::Disconnected) = tx.send(frame) {
+                        let sent = if in_order {
+                            tx.send_in_order(frame, &cancelled)
+                        } else {
+                            tx.send(frame)
+                        };
+                        if let Err(SendError::Disconnected) = sent {
                             pipeline.stop_handle().stop();
                             break;
                         }
@@ -199,6 +221,7 @@ fn start(world: &mut World) {
             world.insert_resource(confirmations);
             world.insert_resource(Worker {
                 stop,
+                cancel,
                 thread: Some(thread),
             });
         }
@@ -242,7 +265,7 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         let stats = app.world().resource::<BridgeStats>();
-        assert_eq!(stats.frames + stats.dropped, 120);
+        assert_eq!((stats.frames, stats.dropped), (120, 0));
         assert!(stats.state_latency.is_some());
         let frame = app
             .world()
