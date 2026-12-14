@@ -1,9 +1,10 @@
-use cc_core::{CsiFrame, ProcessedFrame, ReflectionObservation};
+use cc_core::{CsiFrame, CsiLayout, ProcessedFrame, ReflectionObservation};
 
 use crate::{
-    Background, ProcessedFrameError, ProcessedFrameExt, SignalFrame, SignalFrameError,
-    SignalSession, SignalSessionError, hampel_filter, remove_background, remove_linear_offset,
-    unwrap_over_frames, unwrap_over_subcarriers, wavelet_denoise,
+    Background, HeatmapError, ProcessedFrameError, ProcessedFrameExt, SessionConfig, SignalFrame,
+    SignalFrameError, SignalSession, SignalSessionError, hampel_filter, remove_background,
+    remove_linear_offset, render_heatmap, unwrap_over_frames, unwrap_over_subcarriers,
+    wavelet_denoise,
 };
 
 /// The transform that produced a snapshot.
@@ -29,7 +30,7 @@ pub enum PipelineError {
     /// Conversion or phase unwrapping failed.
     #[error(transparent)]
     Frame(#[from] SignalFrameError),
-    /// Background or history validation failed.
+    /// Session configuration, background or history validation failed.
     #[error(transparent)]
     Session(#[from] SignalSessionError),
     /// Output conversion failed.
@@ -54,18 +55,42 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Starts with the supplied session and its existing history.
-    pub fn new(session: SignalSession) -> Self {
-        Self {
-            session,
+    /// Starts one session for a CSI stream. Reuse it for successive captures.
+    pub fn new(layout: &CsiLayout, config: SessionConfig) -> Result<Self, PipelineError> {
+        Ok(Self {
+            session: SignalSession::new(layout, config)?,
             snapshots: Vec::new(),
             stage: Progress::Idle,
-        }
+        })
     }
 
-    /// Borrows the committed session, excluding any pending capture.
-    pub fn session(&self) -> &SignalSession {
+    #[cfg(test)]
+    pub(crate) fn session(&self) -> &SignalSession {
         &self.session
+    }
+
+    /// Returns a PNG of committed amplitude and phase history for a zero-based
+    /// transmitter and receiver pair. Select a stage or use None for raw input.
+    /// Requires a nonempty history with increasing capture timestamps.
+    pub fn heatmap(
+        &self,
+        stage: Option<Stage>,
+        tx: usize,
+        rx: usize,
+    ) -> Result<Vec<u8>, HeatmapError> {
+        let s = &self.session;
+        let (history, title) = match stage {
+            None => (s.inputs(), "Raw CSI"),
+            Some(Stage::SubcarrierUnwrap) => {
+                (s.unwrapped_subcarriers(), "Unwrapped across subcarriers")
+            }
+            Some(Stage::TemporalUnwrap) => (s.unwrapped_frames(), "Unwrapped across captures"),
+            Some(Stage::PhaseResiduals) => (s.phase_residuals(), "Phase residuals"),
+            Some(Stage::Hampel) => (s.hampel_filtered(), "Outlier filtering"),
+            Some(Stage::Wavelet) => (s.wavelet_denoised(), "Wavelet denoising"),
+            Some(Stage::Background) => (s.background_removed(), "Background subtraction"),
+        };
+        render_heatmap(history.frames(), s.layout(), tx, rx, title, stage.is_none())
     }
 
     /// Discards any unfinished capture and converts the new input.
@@ -127,7 +152,7 @@ impl Pipeline {
     }
 
     /// Validates the output before committing all snapshots and the updated background.
-    pub fn finish_with_reflections(
+    pub(crate) fn finish_with_reflections(
         &mut self,
         reflections: Vec<ReflectionObservation>,
     ) -> Result<ProcessedFrame, PipelineError> {
