@@ -60,6 +60,10 @@ impl Launch {
 
 struct Prepared(Launch, bridge::PipelineSender);
 
+/// Plug-in choices for the built-in example scenes. The threshold classifier
+/// raises a possible fall from the scripted fall.
+const EXAMPLE_PLUGINS: &str = include_str!("../../../config/viewer-walk.example.toml");
+
 /// Starts queued pipelines once the window has drawn, so GPU initialisation
 /// time is never counted as a frame delay.
 pub(crate) struct PipelineSourcePlugin;
@@ -113,6 +117,13 @@ pub(crate) fn load(
         )
     };
     Ok((space, launch, name))
+}
+
+/// Scripted replay of a built-in example scene in `space`.
+pub(crate) fn example(scene: &str, space: SpaceConfig) -> Result<Launch> {
+    let (config, _) = cc_pipeline::parse_pipeline_config(EXAMPLE_PLUGINS)?;
+    let (_, launch) = prepare_scripted(config, Scene::from_toml(scene)?, space, 30, 42)?;
+    Ok(launch)
 }
 
 /// Prepare scripted replay and return the space it maps into.

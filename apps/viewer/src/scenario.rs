@@ -1,5 +1,5 @@
-//! Switch the feed between the walking demo and the configured pipeline
-//! without restarting the viewer.
+//! Switch the feed between the walking demo, the configured pipeline and the
+//! simulator's example scenes without restarting the viewer.
 
 use std::path::PathBuf;
 
@@ -17,6 +17,31 @@ use crate::{
     telemetry::InputRate,
 };
 
+/// The `cc-sim` example scenes, built into the viewer so the menu works from
+/// any directory.
+const EXAMPLES: [(&str, &str); 5] = [
+    (
+        "Walk",
+        include_str!("../../../crates/cc-sim/scenes/walk.toml"),
+    ),
+    (
+        "Long walk",
+        include_str!("../../../crates/cc-sim/scenes/viewer-walk.toml"),
+    ),
+    (
+        "Sit down",
+        include_str!("../../../crates/cc-sim/scenes/sit.toml"),
+    ),
+    (
+        "Fall",
+        include_str!("../../../crates/cc-sim/scenes/fall.toml"),
+    ),
+    (
+        "Two occupants",
+        include_str!("../../../crates/cc-sim/scenes/two-occupants.toml"),
+    ),
+];
+
 /// A feed the caregiver can select from the View menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scenario {
@@ -24,6 +49,8 @@ pub(crate) enum Scenario {
     Demo,
     /// The file passed with `--pipeline`.
     Configured,
+    /// One of the built-in example scenes, by index.
+    Example(usize),
 }
 
 impl Scenario {
@@ -32,6 +59,7 @@ impl Scenario {
         match self {
             Self::Demo => "Walking demo",
             Self::Configured => "Configuration file",
+            Self::Example(i) => EXAMPLES.get(i).map_or("Example", |e| e.0),
         }
     }
 }
@@ -51,7 +79,10 @@ impl Scenarios {
     /// Every selectable scenario, in menu order.
     pub(crate) fn available(&self) -> impl Iterator<Item = Scenario> + use<> {
         let configured = self.configured.as_ref().map(|_| Scenario::Configured);
-        [Scenario::Demo].into_iter().chain(configured)
+        [Scenario::Demo]
+            .into_iter()
+            .chain(configured)
+            .chain((0..EXAMPLES.len()).map(Scenario::Example))
     }
 
     /// Switch on the next update. Requesting the current scenario restarts it.
@@ -124,6 +155,11 @@ fn launch(world: &mut World, choice: Scenario, scenarios: &Scenarios) -> Result<
             let (_, launch, name) = pipeline_source::load(path, space.as_deref())?;
             pipeline_source::queue(world, launch, name);
         }
+        Scenario::Example(i) => {
+            let (name, scene) = EXAMPLES.get(i).context("unknown example scene")?;
+            let launch = pipeline_source::example(scene, scenarios.space.clone())?;
+            pipeline_source::queue(world, launch, name);
+        }
     }
     Ok(())
 }
@@ -131,5 +167,89 @@ fn launch(world: &mut World, choice: Scenario, scenarios: &Scenarios) -> Result<
 fn reset<T: Resource + Default>(world: &mut World) {
     if world.contains_resource::<T>() {
         world.insert_resource(T::default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use cc_pipeline::{FakeOptions, PipelineOutput};
+    use cc_sim::{Scene, SimulatedSource};
+
+    use super::*;
+    use crate::bridge::{BridgePlugin, FeedName, ReplayStatus};
+
+    fn example_space() -> SpaceConfig {
+        SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap()
+    }
+
+    #[test]
+    fn every_example_scene_replays_in_the_default_space() {
+        let plugins = include_str!("../../../config/viewer-walk.example.toml");
+        let config = cc_pipeline::parse_pipeline_config(plugins).unwrap().0;
+        for (name, scene) in EXAMPLES {
+            let source = SimulatedSource::new(Scene::from_toml(scene).unwrap(), 30, 42).unwrap();
+            let (pipeline, outputs) = cc_pipeline::spawn_ground_truth(
+                &config,
+                &FakeOptions::default(),
+                source,
+                &example_space(),
+            )
+            .unwrap();
+            let frames = outputs
+                .iter()
+                .filter(|o| matches!(o, PipelineOutput::Frame { .. }))
+                .count();
+            pipeline.join().unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(frames > 0, "{name} produced no frames");
+        }
+    }
+
+    fn wait_for_frame(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while app.world().resource::<BridgeStats>().frames == 0 {
+            assert!(Instant::now() < deadline, "no frame arrived");
+            app.update();
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn switching_replaces_the_feed_and_starts_a_new_session() {
+        let space = example_space();
+        let mut app = App::new();
+        app.add_plugins((
+            BridgePlugin,
+            fake_source::FakeSourcePlugin::new(&space).unwrap(),
+            ScenarioPlugin::new(space, None),
+        ));
+        wait_for_frame(&mut app);
+        assert_eq!(app.world().resource::<FeedName>().0, "Simulated feed");
+
+        let fall = Scenario::Example(3);
+        let menu: Vec<_> = app.world().resource::<Scenarios>().available().collect();
+        assert!(menu.contains(&fall) && !menu.contains(&Scenario::Configured));
+        app.world_mut().resource_mut::<Scenarios>().request(fall);
+        app.update();
+        assert_eq!(app.world().resource::<FeedName>().0, "Fall");
+        assert_eq!(
+            app.world().resource::<BridgeStats>().replay,
+            ReplayStatus::Playing
+        );
+        wait_for_frame(&mut app);
+        assert_eq!(app.world().resource::<Scenarios>().current, fall);
+
+        app.world_mut()
+            .resource_mut::<Scenarios>()
+            .request(Scenario::Demo);
+        app.update();
+        let stats = app.world().resource::<BridgeStats>();
+        assert_eq!(stats.replay, ReplayStatus::Inactive);
+        assert_eq!(app.world().resource::<FeedName>().0, "Simulated feed");
+        wait_for_frame(&mut app);
     }
 }
