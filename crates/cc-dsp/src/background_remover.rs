@@ -11,16 +11,27 @@ pub struct Background {
     amplitudes: Vec<Option<f64>>,
 }
 
-/// The background adaptation rate is outside the finite range 0 to 1.
+/// A rejected background setting.
 #[derive(Debug, thiserror::Error)]
-#[error("background adaptation rate must be between 0 and 1 inclusive, got {0}")]
-pub struct BackgroundError(f64);
+pub enum BackgroundError {
+    /// The adaptation rate must be finite and within the unit interval.
+    #[error("background adaptation rate must be between 0 and 1 inclusive, got {0}")]
+    InvalidRate(f64),
+    /// The layout cannot fit in an estimate vector.
+    #[error("background dimensions overflow")]
+    LayoutOverflow,
+}
 
 impl Background {
     /// Creates an uninitialised background estimate for each tone.
     pub fn new(layout: &CsiLayout, adaptation_rate: f64) -> Result<Self, BackgroundError> {
         Self::validate_adaptation_rate(adaptation_rate)?;
-        let sample_count = layout.tx_count * layout.rx_count * layout.subcarrier_indices.len();
+        let sample_count = layout
+            .tx_count
+            .checked_mul(layout.rx_count)
+            .and_then(|links| links.checked_mul(layout.subcarrier_indices.len()))
+            .filter(|&count| std::alloc::Layout::array::<Option<f64>>(count).is_ok())
+            .ok_or(BackgroundError::LayoutOverflow)?;
         Ok(Self {
             adaptation_rate,
             amplitudes: vec![None; sample_count],
@@ -44,7 +55,7 @@ impl Background {
 
     fn validate_adaptation_rate(adaptation_rate: f64) -> Result<(), BackgroundError> {
         if !(0.0..=1.0).contains(&adaptation_rate) {
-            return Err(BackgroundError(adaptation_rate));
+            return Err(BackgroundError::InvalidRate(adaptation_rate));
         }
         Ok(())
     }
