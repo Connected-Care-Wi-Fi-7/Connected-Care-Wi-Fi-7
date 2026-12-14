@@ -70,7 +70,7 @@ pub struct ProcessedFrame {
     /// Unavailable samples are `None`. The initial ellipse-and-ray mapper
     /// uses `reflections` and the configured antenna positions.
     pub signals: CsiTensor<ProcessedSample>,
-    /// Aggregate motion feature, if available; formula and units need agreement.
+    /// Mean squared residual across available samples.
     pub motion_energy: Option<f64>,
     /// Usable reflections at this capture. An empty list does not establish an empty room.
     #[serde(default)]
@@ -86,7 +86,7 @@ pub struct ProcessedSample {
     pub phase_rad: Option<f64>,
     /// Signed amplitude residual after background subtraction.
     pub dynamic_amplitude: f64,
-    /// Temporal variance; definition, units and window require agreement.
+    /// Temporal population variance of available residuals.
     pub variance: Option<f64>,
 }
 
@@ -107,7 +107,7 @@ pub struct ReflectionObservation {
     /// Finite, positive total path length in metres from the transmitter via
     /// the reflector to the reference antenna.
     pub path_length_m: f64,
-    /// Finite horizontal bearing from reference receiver to reflector in floor-plan radians.
+    /// Finite horizontal bearing from RX antenna 0 to reflector in floor-plan radians.
     /// Zero points along +x and positive rotation is towards +y.
     pub bearing_rad: f64,
 }
@@ -122,13 +122,25 @@ pub struct CsiTensor<T> {
 }
 ```
 
-`amplitude` is the denoised value and `dynamic_amplitude` is the signed difference from the previous background. The first observation gives zero difference. This pipeline leaves variance and motion energy unset and returns an empty reflection list.
+`amplitude` is the denoised value and `dynamic_amplitude` is the signed difference from the previous background. The first observation gives zero difference.
+
+## Processed features
+
+Both features use squared linear amplitude units under the source's amplitude convention. They are sensitive to gain changes.
+
+- `motion_energy` is the mean squared signed residual across all available TX/RX/tone positions in this capture. An all-missing capture returns `None`.
+- Each `variance` is the population variance of that position's residuals over the current capture and up to `history_length` preceding committed captures (17 total by default). Missing readings are skipped. Fewer than two usable values give `None`. An unavailable current sample leaves the whole position absent. Non-finite feature results are omitted.
+- `reflections` is empty by default. For a calibrated pair, see [geometry, Doppler, units and limitations](DSP_ASSUMPTIONS.md). A configured antenna pair needs at least two retained captures for the short fit and 16 for the longer fit. Rejected captures never enter either history.
+
+Run `cargo test -p cc-dsp --test feature_extraction walking_has -- --nocapture` for the motion comparison. With the 2 × 2 antenna setup at 20 Hz for four seconds, mean energy was 0.00001116 in the empty room and 0.00025940 while walking (simulator-verified).
 
 ## Public API
 
 | Method | Behaviour |
 | --- | --- |
 | `Pipeline::new(layout: &CsiLayout, config: SessionConfig) -> Result<Self, PipelineError>` | Validate settings and start a session. Create another pipeline if the layout changes. |
+| `Pipeline::with_antennas(session, config, antennas)` | Use TX antenna 0 and RX antennas 0 and 1 for reflections. Invalid settings return `PipelineError::InvalidAntennas`. |
+| `process(capture)` | Run start, all stages and finish for one capture. |
 | `start_frame(&mut self, capture: CsiFrame) -> Result<(), PipelineError>` | Discard any unfinished capture and convert the new one. |
 | `next_stage(&mut self) -> Result<Option<(Stage, &SignalFrame)>, PipelineError>` | Run one stage. Inspect its borrowed snapshot before advancing. Returns `None` when idle or complete. |
 | `finish(&mut self) -> Result<ProcessedFrame, PipelineError>` | Validate the output and commit the six stages and input together. |
@@ -157,87 +169,17 @@ pub struct CsiTensor<T> {
 
 ## Walking demo
 
-[demo.rs](../../crates/cc-dsp/examples/demo.rs) replays a four-second walk at 20 frames per second. It records the stage order during the first capture. Every 20 frames it saves seven amplitude and phase heatmaps for the same captures, from raw input through background subtraction.
+[demo.rs](../../crates/cc-dsp/examples/demo.rs) replays a four-second walk with one transmitter and one receiver, each with two antennas spaced 2 cm apart at 200 frames per second. The first pass records the order of the stages for the heatmaps.
 
-Change `SECONDS_PER_GRAPH` to adjust the interval. The default run writes 28 PNGs in four folders under `target/cc-dsp-demo/`. For frames 1–20, open `through-frame-20/` and compare `00-Input.png` through `06-Background.png` in order. Check each colour scale when comparing values across stages.
+| Snapshot | Features in `ProcessedFrame` |
+| --- | --- |
+| Raw input and earlier input frames | Path length and bearing of one moving reflection |
+| Wavelet | Amplitude before background subtraction |
+| Background | Dynamic amplitude, corrected phase and whole-frame motion energy |
+| Background and earlier background frames | Variance for each subcarrier |
 
-```rust
-//! Run with `cargo run -p cc-dsp --example demo` from the workspace root.
-#![forbid(unsafe_code)]
+The demo prints the first frame, the first usable reflection and the last frame in each graph. The first sample seeds the background. Variance needs a previous sample and the reflection needs at least three captures.
 
-use cc_core::{CsiPoll, CsiSource, ProcessedFrame};
-use cc_dsp::{Pipeline, SessionConfig};
-use cc_sim::{Scene, SimulatedSource};
-use std::{fs, path::Path, time::Duration};
+Change `SECONDS_PER_GRAPH` to adjust the interval. The default run saves seven heatmaps each second, giving 28 PNGs in four folders under `target/cc-dsp-demo/`. For frames 1–200, open `through-frame-200/` and compare `00-Input.png` through `06-Background.png` in order.
 
-const WALK: &str = include_str!("../../cc-sim/scenes/walk.toml");
-const FRAMES_PER_SECOND: u64 = 20;
-const SIMULATION_SEED: u64 = 42;
-const SECONDS_PER_GRAPH: u64 = 1;
-const FRAMES_PER_GRAPH: u64 = FRAMES_PER_SECOND * SECONDS_PER_GRAPH;
-const FIRST_FRAME: u64 = 1;
-const FIRST_TRANSMITTER: usize = 0;
-const FIRST_RECEIVER: usize = 0;
-const OUTPUT_DIR: &str = "target/cc-dsp-demo";
-
-fn main() -> anyhow::Result<()> {
-    // create the simulation source
-    let mut source =
-        SimulatedSource::new(Scene::from_toml(WALK)?, FRAMES_PER_SECOND, SIMULATION_SEED)?;
-
-    // create the pipeline session configuration
-    // history length = frames per graph, so each graph displays a mutually exclusive list of frames
-    let settings = SessionConfig {
-        history_length: FRAMES_PER_GRAPH.try_into()?,
-        ..SessionConfig::default()
-    };
-
-    // create the pipeline with a layout and the config
-    let mut pipeline = Pipeline::new(&source.session().layout, settings)?;
-
-    // Start with raw input, then record the pipeline's actual stage order on the first frame.
-    let mut plots = vec![(None, String::from("Input"))];
-
-    // process simulation frames until the source ends
-    for frame_number in FIRST_FRAME.. {
-        let CsiPoll::Frame(capture) = source.poll_frame()? else {
-            break;
-        };
-
-        // feed the CsiFrame into the pipeline
-        // internally this converts CsiFrame to SignalFrame
-        pipeline.start_frame(capture)?;
-
-        // the snapshot is an immutable reference to the frame after going through
-        // that stage of the pipeline
-        while let Some((stage, snapshot)) = pipeline.next_stage()? {
-            if frame_number == FIRST_FRAME {
-                plots.push((Some(stage), format!("{stage:?}")));
-                let available = snapshot.amplitudes().iter().flatten().count();
-                println!("{stage:?} processed {available} samples");
-            }
-        }
-
-        // convert the SignalFrame into a ProcessedFrame for passing to the
-        // localisation engine
-        let output: ProcessedFrame = pipeline.finish()?;
-
-        // Compare the same window of captures before and after each processing step.
-        if frame_number.is_multiple_of(FRAMES_PER_GRAPH) {
-            let folder = Path::new(OUTPUT_DIR).join(format!("through-frame-{frame_number}"));
-            fs::create_dir_all(&folder)?;
-            for (order, (stage, name)) in plots.iter().enumerate() {
-                let png = pipeline.heatmap(*stage, FIRST_TRANSMITTER, FIRST_RECEIVER)?;
-                fs::write(folder.join(format!("{order:02}-{name}.png")), png)?;
-            }
-            let elapsed = Duration::from_nanos(output.captured_at_ns);
-            println!(
-                "Saved {} heatmaps in {} at {elapsed:?}",
-                plots.len(),
-                folder.display()
-            );
-        }
-    }
-    Ok(())
-}
-```
+The demo polls `SimulatedSource` for each of the four antenna paths. Each poll supplies its own timestamp. The demo checks that they agree and groups the samples into one 2 × 2 frame. Polling stops at the end of the scene, just before 4 seconds. The [feature tests](../../crates/cc-dsp/tests/feature_extraction.rs) sample specific times directly so they can also check the endpoint and deliberately late frames. The two setups use different noise seeds.

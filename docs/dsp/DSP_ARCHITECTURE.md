@@ -24,6 +24,7 @@ Each signal position identifies a transmit stream, receive chain and subcarrier.
 | File under `crates/cc-dsp/` | Responsibility |
 | --- | --- |
 | `src/lib.rs` | Exposes the public types and includes the private-state tests in test builds. |
+| `src/feature_extraction.rs` | Measure motion from amplitude residuals and path length and bearing from raw CSI. See [assumptions](DSP_ASSUMPTIONS.md). |
 | `src/pipeline.rs` | Controls stage order, pending snapshots, output and plot selection. |
 | `src/signal_session.rs` | Validates configuration, owns the layout and commits all histories together. |
 | `src/frame_buffer.rs` | Stores snapshots oldest first and evicts the oldest when full. |
@@ -31,6 +32,7 @@ Each signal position identifies a transmit stream, receive chain and subcarrier.
 | `src/processed_frame.rs` | Combines denoised amplitudes, signed residuals and phases into an owned output. |
 | `src/graphs.rs` | Renders committed amplitude and phase history for one transmitter and receiver pair. |
 | `examples/demo.rs` | Drives the public API with a simulated walk and plots input and all six stages at each interval. |
+| `tests/feature_extraction.rs` | Compare measurements with simulated CSI and scripted ground truth. |
 | `tests/pipeline.rs`, `tests/support/` | Generate repeatable inputs, run streams and check stage results. |
 
 ## Six stages in order

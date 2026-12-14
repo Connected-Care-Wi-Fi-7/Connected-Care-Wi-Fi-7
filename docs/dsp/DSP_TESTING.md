@@ -12,7 +12,7 @@ cargo test -p cc-dsp
 
 A proposition is a rule that should hold across many inputs. The [runner](../../crates/cc-dsp/tests/support/generated.rs) checks **10 streams × 100 captures × 6 stages = 6,000 stage results**. Each stream reuses its own session. Settings vary across streams to exercise history limits, disabled filters and background adaptation.
 
-[The generator](../../crates/cc-dsp/tests/pipeline.rs) uses SplitMix64 with seeds 0–999. Each capture has 10 transmitters × 10 receivers × 30 tones. Roughly 2% of positions are missing and 2% have spikes before targeted cases add half turns, alternating noise, gaps and a fully missing capture.
+[The generator](../../crates/cc-dsp/tests/pipeline.rs) uses SplitMix64 with seeds 0–999. Each capture has 10 TX channels × 10 RX channels × 30 tones. Roughly 2% of positions are missing and 2% have spikes before targeted cases add half turns, alternating noise, gaps and a fully missing capture.
 
 The suite uses fixed cases without automatic shrinking. To reproduce a failure, run `cargo test -p cc-dsp generated_pipelines_satisfy_propositions`. Replay the stream from its first capture because earlier frames affect later results. The seed is `100 × stream + capture`, both zero-based.
 
@@ -29,7 +29,7 @@ The runner checks raw CSI conversion, then verifies stage order and compares eac
 
 ## Stage-specific propositions
 
-[Phase checks](../../crates/cc-dsp/tests/support/phase.rs) apply separately to each transmitter and receiver pair. A tone is a subcarrier. A shared tone is available in both captures.
+[Phase checks](../../crates/cc-dsp/tests/support/phase.rs) apply separately to each TX and RX antenna combination. A tone is a subcarrier. A shared tone is available in both captures.
 
 | Stage | Proposition | Required result |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ Repeated calls to `next_stage()` must return `None`. The runner then calls `fini
 | Proposition | Required result |
 | --- | --- |
 | `adapts_once_on_commit` | The first sample seeds the estimate. Later samples add the adaptation rate times the residual once. Missing samples leave the estimate unchanged. |
-| `preserves_output` | Timestamp, positions, missing samples, denoised amplitude, signed residual and phase match the snapshots. Variance and motion energy are unset and reflections are empty. |
+| `preserves_output` | Timestamp, positions, missing samples, denoised amplitude, signed residual and phase match the snapshots. Variance requires prior readings and motion energy requires current data. Unconfigured pipelines emit no reflections. See the [paired simulator tests](DSP_ASSUMPTIONS.md#simulator-verified-results). |
 | `matches_history` | Each queue has the expected capacity, length, timestamps and samples in order, including after eviction. |
 
 Separate tests cover repeatability, non-finite input, invalid settings and shapes, interrupted captures, failed output, zero history and plots of committed captures.
