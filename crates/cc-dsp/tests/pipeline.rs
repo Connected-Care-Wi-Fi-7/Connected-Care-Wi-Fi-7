@@ -393,3 +393,50 @@ fn rejects_invalid_stage_settings() {
         });
     }
 }
+
+/// checks that a wrong sized frame or invalid estimate doesn't leave a partially
+/// processed frame or a partially updated background
+#[test]
+fn invalid_stage_inputs_are_rejected_before_mutation() {
+    let layout = synthetic_layout(1, 1, 3);
+    let short = synthetic_layout(1, 1, 1);
+    let mut session = test_session(&short, 1);
+    let mut signal = SignalFrame::from_csi_frame(&layout, &capture(&layout, 0)).unwrap();
+    let before = signal.clone();
+    assert!(crate::unwrap_over_subcarriers(&mut signal, &session).is_err());
+    assert!(crate::unwrap_over_frames(&mut signal, &session).is_err());
+    assert!(crate::remove_background(&mut signal, &mut session).is_err());
+    assert_eq!(session.background().amplitudes(), [None]);
+    let mut session = test_session(&layout, 1);
+    session.background_mut().amplitudes_mut()[2] = Some(f64::INFINITY);
+    assert!(crate::remove_background(&mut signal, &mut session).is_err());
+    assert_eq!(
+        session.background().amplitudes(),
+        [None, None, Some(f64::INFINITY)]
+    );
+    *session.background_mut() = Background::new(&short, 0.1).unwrap();
+    assert!(crate::remove_background(&mut signal, &mut session).is_err());
+    assert_eq!(signal.amplitudes(), before.amplitudes());
+    assert_eq!(signal.phases(), before.phases());
+}
+
+/// checks that each plot uses only finished captures and a bad link doesn't
+/// stop the current capture from finishing
+#[test]
+fn heatmaps_only_show_committed_history() {
+    let layout = synthetic_layout(1, 1, 8);
+    let mut pipeline = test_pipeline(&layout, 2);
+    assert!(pipeline.heatmap(None, 0, 0).is_err());
+    stepped(&mut pipeline, capture(&layout, 0));
+    let first = pipeline.heatmap(None, 0, 0).unwrap();
+    pipeline.start_frame(capture(&layout, 1_000_000)).unwrap();
+    while pipeline.next_stage().unwrap().is_some() {}
+    assert!(pipeline.heatmap(None, 1, 0).is_err());
+    assert_eq!(pipeline.heatmap(None, 0, 0).unwrap(), first);
+    pipeline.finish().unwrap();
+    assert_ne!(pipeline.heatmap(None, 0, 0).unwrap(), first);
+    for stage in ORDER {
+        let png = pipeline.heatmap(Some(stage), 0, 0).unwrap();
+        assert!(image::load_from_memory(&png).is_ok(), "{stage:?}");
+    }
+}
