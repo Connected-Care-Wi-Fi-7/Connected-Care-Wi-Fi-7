@@ -70,7 +70,7 @@ to claim localisation accuracy because the positions come directly from the scri
 
 Each `PipelineOutput::Frame` carries `ingested_at`, the `Instant` the source received it, so a consumer such as the dashboard can show `ingested_at.elapsed()` as the frame's true end-to-end latency.
 
-For a visual run, use `cargo run -p cc-viewer -- --pipeline config/ground-truth.example.toml`. The [viewer](VIEWER.md) uses `factory::build_ground_truth_stages` to prepare the same paired source and mapping, then paces the source by capture time before starting the ingestion clock. The headless command keeps unpaced replay.
+For a visual run, use `cargo run -p cc-viewer -- --pipeline config/ground-truth.example.toml`. The [viewer](VIEWER.md) starts the same `spawn_ground_truth` pipeline with its `SimulatedSource` set to `Pacing::RealTime`, so each capture is released at its capture time. The headless command keeps unpaced replay.
 
 `spawn` returns a `RunningPipeline` and the output receiver. The receiver must be drained or dropped. A receiver that is held but never read fills its channel, which blocks the alerts stage and, through backpressure, the whole pipeline. Dropping it is safe: outputs are then discarded.
 

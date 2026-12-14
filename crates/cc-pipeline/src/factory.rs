@@ -87,22 +87,6 @@ pub fn spawn_ground_truth(
     source: SimulatedSource,
     space: &SpaceConfig,
 ) -> Result<(RunningPipeline, Receiver<PipelineOutput>), SpawnGroundTruthError> {
-    let (stages, options) = build_ground_truth_stages(config, fakes, source, space)?;
-    Ok(spawn(stages, options)?)
-}
-
-/// Prepare the simulator and its paired mapping stage without starting threads.
-/// This lets a viewer pace the source before ingestion. Use the returned channel
-/// limits when spawning so the grid memory budget still holds.
-///
-/// # Errors
-/// Returns an error if the grid or the selected stages cannot be built.
-pub fn build_ground_truth_stages(
-    config: &PluginConfig,
-    fakes: &FakeOptions,
-    source: SimulatedSource,
-    space: &SpaceConfig,
-) -> Result<(Stages, PipelineOptions), SpawnGroundTruthError> {
     let origin_z = space.origin[2];
     let ceiling = origin_z + space.height;
     if origin_z > 0.0 || ceiling <= 0.0 {
@@ -133,7 +117,7 @@ pub fn build_ground_truth_stages(
             .map_err(|error| StageError(Box::new(error)))
     });
     let stages = assemble_stages(config, fakes, Box::new(source), mapping)?;
-    Ok((stages, options))
+    Ok(spawn(stages, options)?)
 }
 
 fn assemble_stages(

@@ -17,28 +17,6 @@ fn example_space() -> SpaceConfig {
 }
 
 #[test]
-fn viewer_can_prepare_the_same_bounded_stages_before_starting_its_clock() {
-    let config = PluginConfig::load(format!("{ROOT}/config/plugins.example.toml")).unwrap();
-    let source = SimulatedSource::new(example_scene("two-occupants"), 30, 42)
-        .unwrap()
-        .with_frame_limit(Some(1));
-    let (stages, options) = cc_pipeline::factory::build_ground_truth_stages(
-        &config,
-        &FakeOptions::default(),
-        source,
-        &example_space(),
-    )
-    .unwrap();
-    assert_eq!(options.channel_capacity, 2);
-    let (worker, rx) = cc_pipeline::spawn(stages, options).unwrap();
-    let PipelineOutput::Frame { occupancy, .. } = rx.recv().unwrap() else {
-        panic!("expected a frame")
-    };
-    assert_eq!(occupancy.centroids.len(), 2);
-    assert_eq!(worker.join().unwrap().frames, 1);
-}
-
-#[test]
 fn marks_only_the_scripted_columns() {
     let scene = example_scene("two-occupants");
     let grid = VoxelGrid::new(&example_space()).unwrap();
