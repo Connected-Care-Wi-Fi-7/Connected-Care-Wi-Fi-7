@@ -56,6 +56,9 @@ impl SimulatedSource {
     }
 
     /// Builds independent receiver streams on one immutable scene timeline.
+    ///
+    /// Each stream has one receive chain per configured antenna, and every stream
+    /// uses the layout's channel.
     pub fn from_layout(
         scene: Scene,
         frame_rate_hz: u64,
@@ -64,17 +67,20 @@ impl SimulatedSource {
     ) -> Result<BTreeMap<String, Self>, InvalidFrameRate> {
         validate_frame_rate(frame_rate_hz)?;
         let scene = Arc::new(scene);
-        let config = &layout.0;
+        let config = &layout.file;
         Ok(config
             .receivers
             .iter()
             .map(|receiver| {
+                let antennas = receiver.antenna_positions();
                 let signal = SyntheticSignal::new(receiver_seed(seed, &receiver.id))
                     .with_link(
                         config.router,
                         receiver.position,
                         config.distance_attenuation_enabled,
                     )
+                    .with_antennas(receiver.position, &antennas[1..])
+                    .with_channel(layout.channel())
                     .with_noise(config.noise_enabled);
                 (
                     receiver.id.clone(),

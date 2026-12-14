@@ -2,9 +2,16 @@ use serde::Deserialize;
 use std::{collections::HashSet, fs, io, path::Path};
 use thiserror::Error;
 
-/// Local transmitter and receiver geometry in metres.
+use crate::{Channel, Sampling};
+
+const HZ_PER_MHZ: u64 = 1_000_000;
+
+/// Local transmitter and receiver geometry in metres, plus the simulated channel.
 #[derive(Debug)]
-pub struct RadioLayout(pub(crate) LayoutFile);
+pub struct RadioLayout {
+    pub(crate) file: LayoutFile,
+    channel: Channel,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +22,8 @@ pub(crate) struct LayoutFile {
     pub noise_enabled: bool,
     #[serde(default = "enabled")]
     pub distance_attenuation_enabled: bool,
+    #[serde(default)]
+    pub channel: ChannelFile,
 }
 
 fn enabled() -> bool {
@@ -22,10 +31,67 @@ fn enabled() -> bool {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct ChannelFile {
+    bandwidth_mhz: u32,
+    center_frequency_mhz: u64,
+    sampling: SamplingName,
+    tone_step: Option<u32>,
+}
+
+impl Default for ChannelFile {
+    fn default() -> Self {
+        let channel = Channel::default();
+        Self {
+            bandwidth_mhz: channel.bandwidth_hz() / 1_000_000,
+            center_frequency_mhz: channel.center_frequency_hz() / HZ_PER_MHZ,
+            sampling: SamplingName::Legacy,
+            tone_step: None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SamplingName {
+    #[default]
+    Legacy,
+    Uniform,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AntennaFile {
+    count: u8,
+    spacing_m: Option<f64>,
+    orientation_deg: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Receiver {
     pub id: String,
     pub position: [f64; 3],
+    #[serde(default)]
+    pub antennas: Option<AntennaFile>,
+}
+
+impl Receiver {
+    /// Antenna positions in receive chain order; the first is `position`.
+    pub(crate) fn antenna_positions(&self) -> Vec<[f64; 3]> {
+        let mut positions = vec![self.position];
+        if let Some(AntennaFile {
+            count: 2,
+            spacing_m: Some(spacing),
+            orientation_deg: Some(orientation),
+        }) = self.antennas
+        {
+            let (sin, cos) = orientation.to_radians().sin_cos();
+            let [x, y, z] = self.position;
+            positions.push([x + spacing * cos, y + spacing * sin, z]);
+        }
+        positions
+    }
 }
 
 /// Failure to read or validate a radio layout.
@@ -45,19 +111,35 @@ pub enum LayoutError {
 impl RadioLayout {
     /// Router position in metres.
     pub fn router(&self) -> [f64; 3] {
-        self.0.router
+        self.file.router
     }
-    /// Receiver IDs and positions in declaration order.
+    /// Receiver IDs and reference antenna positions in declaration order.
     pub fn receivers(&self) -> impl Iterator<Item = (&str, [f64; 3])> {
-        self.0.receivers.iter().map(|r| (r.id.as_str(), r.position))
+        self.file
+            .receivers
+            .iter()
+            .map(|r| (r.id.as_str(), r.position))
+    }
+    /// Receiver IDs and every antenna position in receive chain order, in declaration order.
+    ///
+    /// Chain 0 is the receiver's `position`, the reference receiver of ADR 0006.
+    pub fn antenna_positions(&self) -> impl Iterator<Item = (&str, Vec<[f64; 3]>)> {
+        self.file
+            .receivers
+            .iter()
+            .map(|r| (r.id.as_str(), r.antenna_positions()))
+    }
+    /// Simulated channel shared by every receiver.
+    pub fn channel(&self) -> Channel {
+        self.channel
     }
     /// Whether to add receiver noise.
     pub fn noise_enabled(&self) -> bool {
-        self.0.noise_enabled
+        self.file.noise_enabled
     }
     /// Whether path length attenuates amplitude.
     pub fn distance_attenuation_enabled(&self) -> bool {
-        self.0.distance_attenuation_enabled
+        self.file.distance_attenuation_enabled
     }
 
     /// Loads a local TOML layout.
@@ -116,9 +198,63 @@ impl RadioLayout {
                     "receiver {id:?} coordinates must be finite"
                 )));
             }
+            if let Some(antennas) = &receiver.antennas {
+                validate_antennas(id, antennas)?;
+                // Derived positions carry rounding error, so compare within a nanometre.
+                let at_router =
+                    |p: &[f64; 3]| p.iter().zip(file.router).all(|(a, r)| (a - r).abs() < 1e-9);
+                if receiver.antenna_positions()[1..].iter().any(at_router) {
+                    return Err(LayoutError::Invalid(format!(
+                        "receiver {id:?} has an antenna at the router"
+                    )));
+                }
+            }
         }
-        Ok(Self(file))
+        let channel = parse_channel(&file.channel)?;
+        Ok(Self { file, channel })
     }
+}
+
+fn validate_antennas(id: &str, antennas: &AntennaFile) -> Result<(), LayoutError> {
+    let invalid = |reason: &str| Err(LayoutError::Invalid(format!("receiver {id:?} {reason}")));
+    match (antennas.count, antennas.spacing_m, antennas.orientation_deg) {
+        (1, None, None) => Ok(()),
+        (1, ..) => invalid("has one antenna, so takes no spacing or orientation"),
+        (2, Some(spacing), Some(orientation)) => {
+            if !(spacing.is_finite() && spacing > 0.) {
+                return invalid("antenna spacing must be finite and positive");
+            }
+            if !orientation.is_finite() {
+                return invalid("antenna orientation must be finite");
+            }
+            Ok(())
+        }
+        (2, ..) => invalid("needs spacing_m and orientation_deg for two antennas"),
+        _ => invalid("antenna count must be 1 or 2"),
+    }
+}
+
+fn parse_channel(file: &ChannelFile) -> Result<Channel, LayoutError> {
+    let sampling = match (&file.sampling, file.tone_step) {
+        (SamplingName::Legacy, None) => Sampling::Legacy,
+        (SamplingName::Uniform, Some(step)) => Sampling::Uniform { step },
+        (SamplingName::Legacy, Some(_)) => {
+            return Err(LayoutError::Invalid(
+                "tone_step applies only to uniform sampling".into(),
+            ));
+        }
+        (SamplingName::Uniform, None) => {
+            return Err(LayoutError::Invalid(
+                "uniform sampling needs a tone_step".into(),
+            ));
+        }
+    };
+    let center_hz = file
+        .center_frequency_mhz
+        .checked_mul(HZ_PER_MHZ)
+        .ok_or_else(|| LayoutError::Invalid("centre frequency is too large".into()))?;
+    Channel::new(center_hz, file.bandwidth_mhz, sampling)
+        .map_err(|error| LayoutError::Invalid(error.to_string()))
 }
 
 #[cfg(test)]
@@ -165,7 +301,7 @@ mod tests {
                 let text = format!(
                     "noise_enabled={noise}\ndistance_attenuation_enabled={attenuation}\n{VALID}"
                 );
-                let layout = RadioLayout::from_toml(&text).unwrap().0;
+                let layout = RadioLayout::from_toml(&text).unwrap().file;
                 assert_eq!(
                     (layout.noise_enabled, layout.distance_attenuation_enabled),
                     (noise, attenuation)
