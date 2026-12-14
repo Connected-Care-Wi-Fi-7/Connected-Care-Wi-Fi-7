@@ -9,7 +9,7 @@ use cc_core::{
     CsiFrame, CsiLayout, CsiPoll, CsiSession, CsiSource, CsiSourceError, CsiTensor, OccupancyState,
     ReflectionObservation,
 };
-use cc_mapping::{SpaceConfig, VoxelGrid, map_planar_occupancy};
+use cc_mapping::{PlanarMapper, SpaceConfig, VoxelGrid};
 use cc_pipeline::{MappingOutput, PipelineOptions, PipelineOutput, Stage, fake_dsp, spawn};
 
 #[test]
@@ -100,6 +100,14 @@ fn maps_a_synthetic_dsp_reflection_through_the_pipeline() {
     let space = SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
     let grid = VoxelGrid::new(&space).unwrap();
     let expected_cell = grid.cell_index([4, 2, 0]).unwrap();
+    let mapper = PlanarMapper::new(
+        &layout,
+        TRANSMITTERS.to_vec(),
+        RECEIVERS.to_vec(),
+        0.5,
+        grid,
+    )
+    .unwrap();
 
     let (mut stages, _) = common::fake_stages(&common::options(2, 100));
     stages.source = Box::new(source);
@@ -118,7 +126,7 @@ fn maps_a_synthetic_dsp_reflection_through_the_pipeline() {
     });
     stages.mapping = Box::new(move |frame| {
         Ok(MappingOutput {
-            occupancy: map_planar_occupancy(frame, &layout, &TRANSMITTERS, &RECEIVERS, 0.5, &grid),
+            occupancy: mapper.map(frame),
             tracks: Vec::new(),
         })
     });
