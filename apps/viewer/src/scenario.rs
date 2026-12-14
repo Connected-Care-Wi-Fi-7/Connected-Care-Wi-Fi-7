@@ -1,0 +1,255 @@
+//! Switch the feed between the walking demo, the configured pipeline and the
+//! simulator's example scenes without restarting the viewer.
+
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result};
+use bevy::prelude::{App, IntoScheduleConfigs, Plugin, PreUpdate, Resource, World, error};
+use cc_mapping::SpaceConfig;
+
+use crate::{
+    alert_log::AlertLog,
+    bridge::{self, BridgeStats, LatestOccupancy, LatestTracks, PipelineReceiver},
+    dashboard_sink::AlertConfirmations,
+    fake_source,
+    pipeline_source::{self, PipelineSourcePlugin},
+    scene::TrackTrails,
+    telemetry::InputRate,
+};
+
+/// The `cc-sim` example scenes, built into the viewer so the menu works from
+/// any directory.
+const EXAMPLES: [(&str, &str); 5] = [
+    (
+        "Walk",
+        include_str!("../../../crates/cc-sim/scenes/walk.toml"),
+    ),
+    (
+        "Long walk",
+        include_str!("../../../crates/cc-sim/scenes/viewer-walk.toml"),
+    ),
+    (
+        "Sit down",
+        include_str!("../../../crates/cc-sim/scenes/sit.toml"),
+    ),
+    (
+        "Fall",
+        include_str!("../../../crates/cc-sim/scenes/fall.toml"),
+    ),
+    (
+        "Two occupants",
+        include_str!("../../../crates/cc-sim/scenes/two-occupants.toml"),
+    ),
+];
+
+/// A feed the caregiver can select from the View menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scenario {
+    /// The continuous walking demo.
+    Demo,
+    /// The file passed with `--pipeline`.
+    Configured,
+    /// One of the built-in example scenes, by index.
+    Example(usize),
+}
+
+impl Scenario {
+    /// The name shown in the menu and, while it runs, in the top bar.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Demo => "Walking demo",
+            Self::Configured => "Configuration file",
+            Self::Example(i) => EXAMPLES.get(i).map_or("Example", |e| e.0),
+        }
+    }
+}
+
+/// The running scenario and a switch requested by the interface.
+#[derive(Resource, Clone)]
+pub(crate) struct Scenarios {
+    /// The scenario now running.
+    pub(crate) current: Scenario,
+    requested: Option<Scenario>,
+    space: SpaceConfig,
+    /// The `--pipeline` file and the space given with it, if any.
+    configured: Option<(PathBuf, Option<PathBuf>)>,
+}
+
+impl Scenarios {
+    /// Every selectable scenario, in menu order.
+    pub(crate) fn available(&self) -> impl Iterator<Item = Scenario> + use<> {
+        let configured = self.configured.as_ref().map(|_| Scenario::Configured);
+        [Scenario::Demo]
+            .into_iter()
+            .chain(configured)
+            .chain((0..EXAMPLES.len()).map(Scenario::Example))
+    }
+
+    /// Switch on the next update. Requesting the current scenario restarts it.
+    pub(crate) fn request(&mut self, scenario: Scenario) {
+        self.requested = Some(scenario);
+    }
+}
+
+/// Lets the interface restart or replace the feed while the app runs.
+pub(crate) struct ScenarioPlugin(Scenarios);
+
+impl ScenarioPlugin {
+    /// `space` is the room on screen. Every scenario maps into it.
+    pub(crate) fn new(space: SpaceConfig, configured: Option<(PathBuf, Option<PathBuf>)>) -> Self {
+        Self(Scenarios {
+            current: configured
+                .as_ref()
+                .map_or(Scenario::Demo, |_| Scenario::Configured),
+            requested: None,
+            space,
+            configured,
+        })
+    }
+}
+
+impl Plugin for ScenarioPlugin {
+    fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<PipelineSourcePlugin>() {
+            app.add_plugins(PipelineSourcePlugin);
+        }
+        app.insert_resource(self.0.clone())
+            .add_systems(PreUpdate, switch.before(bridge::drain_pipeline));
+    }
+}
+
+fn switch(world: &mut World) {
+    let Some(mut scenarios) = world.get_resource_mut::<Scenarios>() else {
+        return;
+    };
+    let Some(choice) = scenarios.requested.take() else {
+        return;
+    };
+    scenarios.current = choice;
+    let scenarios = scenarios.clone();
+    // Without confirmations or a receiver, the old producer stops waiting.
+    world.remove_resource::<AlertConfirmations>();
+    world.remove_resource::<PipelineReceiver>();
+    pipeline_source::stop(world);
+    // A new session: no positions, trails, alerts or counters carry over.
+    reset::<BridgeStats>(world);
+    reset::<LatestOccupancy>(world);
+    reset::<LatestTracks>(world);
+    reset::<TrackTrails>(world);
+    reset::<AlertLog>(world);
+    reset::<InputRate>(world);
+    if let Err(err) = launch(world, choice, &scenarios) {
+        error!("could not start {}: {err:#}", choice.label());
+        pipeline_source::fail(world, choice.label(), format!("{err:#}"));
+    }
+}
+
+fn launch(world: &mut World, choice: Scenario, scenarios: &Scenarios) -> Result<()> {
+    match choice {
+        Scenario::Demo => fake_source::spawn_demo(world, fake_source::demo_room(&scenarios.space)?),
+        Scenario::Configured => {
+            let (path, space) = scenarios
+                .configured
+                .as_ref()
+                .context("no configuration file was given")?;
+            let (_, launch, name) = pipeline_source::load(path, space.as_deref())?;
+            pipeline_source::queue(world, launch, name);
+        }
+        Scenario::Example(i) => {
+            let (name, scene) = EXAMPLES.get(i).context("unknown example scene")?;
+            let launch = pipeline_source::example(scene, scenarios.space.clone())?;
+            pipeline_source::queue(world, launch, name);
+        }
+    }
+    Ok(())
+}
+
+fn reset<T: Resource + Default>(world: &mut World) {
+    if world.contains_resource::<T>() {
+        world.insert_resource(T::default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use cc_pipeline::{FakeOptions, PipelineOutput};
+    use cc_sim::{Scene, SimulatedSource};
+
+    use super::*;
+    use crate::bridge::{BridgePlugin, FeedName, ReplayStatus};
+
+    fn example_space() -> SpaceConfig {
+        SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap()
+    }
+
+    #[test]
+    fn every_example_scene_replays_in_the_default_space() {
+        let plugins = include_str!("../../../config/viewer-walk.example.toml");
+        let config = cc_pipeline::parse_pipeline_config(plugins).unwrap().0;
+        for (name, scene) in EXAMPLES {
+            let source = SimulatedSource::new(Scene::from_toml(scene).unwrap(), 30, 42).unwrap();
+            let (pipeline, outputs) = cc_pipeline::spawn_ground_truth(
+                &config,
+                &FakeOptions::default(),
+                source,
+                &example_space(),
+            )
+            .unwrap();
+            let frames = outputs
+                .iter()
+                .filter(|o| matches!(o, PipelineOutput::Frame { .. }))
+                .count();
+            pipeline.join().unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(frames > 0, "{name} produced no frames");
+        }
+    }
+
+    fn wait_for_frame(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while app.world().resource::<BridgeStats>().frames == 0 {
+            assert!(Instant::now() < deadline, "no frame arrived");
+            app.update();
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn switching_replaces_the_feed_and_starts_a_new_session() {
+        let space = example_space();
+        let mut app = App::new();
+        app.add_plugins((
+            BridgePlugin,
+            fake_source::FakeSourcePlugin::new(&space).unwrap(),
+            ScenarioPlugin::new(space, None),
+        ));
+        wait_for_frame(&mut app);
+        assert_eq!(app.world().resource::<FeedName>().0, "Simulated feed");
+
+        let fall = Scenario::Example(3);
+        let menu: Vec<_> = app.world().resource::<Scenarios>().available().collect();
+        assert!(menu.contains(&fall) && !menu.contains(&Scenario::Configured));
+        app.world_mut().resource_mut::<Scenarios>().request(fall);
+        app.update();
+        assert_eq!(app.world().resource::<FeedName>().0, "Fall");
+        assert_eq!(
+            app.world().resource::<BridgeStats>().replay,
+            ReplayStatus::Playing
+        );
+        wait_for_frame(&mut app);
+        assert_eq!(app.world().resource::<Scenarios>().current, fall);
+
+        app.world_mut()
+            .resource_mut::<Scenarios>()
+            .request(Scenario::Demo);
+        app.update();
+        let stats = app.world().resource::<BridgeStats>();
+        assert_eq!(stats.replay, ReplayStatus::Inactive);
+        assert_eq!(app.world().resource::<FeedName>().0, "Simulated feed");
+        wait_for_frame(&mut app);
+    }
+}

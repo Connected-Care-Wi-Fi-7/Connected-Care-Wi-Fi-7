@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use bevy::prelude::{
-    App, IntoScheduleConfigs, Local, PreUpdate, Resource, World, error, info, warn,
+    App, IntoScheduleConfigs, Local, Plugin, PreUpdate, Resource, World, error, info, warn,
 };
 use cc_core::PluginConfig;
 use cc_mapping::SpaceConfig;
@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// A pipeline ready to start once the window has drawn.
-enum Launch {
+pub(crate) enum Launch {
     /// Scripted replay, released by the simulator's real-time clock.
     Scripted {
         config: PluginConfig,
@@ -60,9 +60,37 @@ impl Launch {
 
 struct Prepared(Launch, bridge::PipelineSender);
 
-/// Load the same config as the headless runner. Start after the window is ready
-/// so GPU initialisation time is never counted as a frame delay.
+/// Plug-in choices for the built-in example scenes. The threshold classifier
+/// raises a possible fall from the scripted fall.
+const EXAMPLE_PLUGINS: &str = include_str!("../../../config/viewer-walk.example.toml");
+
+/// Starts queued pipelines once the window has drawn, so GPU initialisation
+/// time is never counted as a frame delay.
+pub(crate) struct PipelineSourcePlugin;
+
+impl Plugin for PipelineSourcePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            PreUpdate,
+            start
+                .before(bridge::drain_pipeline)
+                .run_if(after_initial_render),
+        );
+    }
+}
+
+/// Load the same config as the headless runner and start it after the window is ready.
 pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Result<SpaceConfig> {
+    let (space, launch, name) = load(path, space)?;
+    install(app, launch, name);
+    Ok(space)
+}
+
+/// Load a pipeline config and the space it maps into.
+pub(crate) fn load(
+    path: &Path,
+    space: Option<&Path>,
+) -> Result<(SpaceConfig, Launch, &'static str)> {
     // The headless runner's loader, so both resolve the scene and space alike.
     let (config, scripted) = cc_pipeline::load_pipeline_config(path)?;
     let (space, launch, name) = if let Some(inputs) = scripted {
@@ -88,8 +116,14 @@ pub(crate) fn configure(app: &mut App, path: &Path, space: Option<&Path>) -> Res
             "Fake pipeline",
         )
     };
-    install(app, launch, name);
-    Ok(space)
+    Ok((space, launch, name))
+}
+
+/// Scripted replay of a built-in example scene in `space`.
+pub(crate) fn example(scene: &str, space: SpaceConfig) -> Result<Launch> {
+    let (config, _) = cc_pipeline::parse_pipeline_config(EXAMPLE_PLUGINS)?;
+    let (_, launch) = prepare_scripted(config, Scene::from_toml(scene)?, space, 30, 42)?;
+    Ok(launch)
 }
 
 /// Prepare scripted replay and return the space it maps into.
@@ -115,27 +149,43 @@ fn prepare_scripted(
 }
 
 fn install(app: &mut App, launch: Launch, name: &'static str) {
+    if !app.is_plugin_added::<PipelineSourcePlugin>() {
+        app.add_plugins(PipelineSourcePlugin);
+    }
+    queue(app.world_mut(), launch, name);
+}
+
+/// Connect the bridge now and start `launch` on the next permitted pass.
+pub(crate) fn queue(world: &mut World, launch: Launch, name: &'static str) {
     // Keep the bridge connected while the first render and the following
-    // font upload complete. Start the capture clock on the next pass.
+    // font upload complete. Start the capture clock on a later pass.
     let (tx, mut rx) = bridge::with_capacity(4);
     if let Launch::Scripted { period, .. } = &launch {
         rx = rx.with_playback(*period);
     }
     tx.begin_replay();
-    app.insert_non_send(Prepared(launch, tx))
-        .insert_resource(rx)
-        .insert_resource(FeedName(name))
-        .add_systems(
-            PreUpdate,
-            start
-                .before(bridge::drain_pipeline)
-                .run_if(after_initial_render),
-        );
+    world.insert_non_send(Prepared(launch, tx));
+    world.insert_resource(rx);
+    world.insert_resource(FeedName(name));
+}
+
+/// Stop the running or queued pipeline, waiting for its threads to end.
+pub(crate) fn stop(world: &mut World) {
+    world.remove_non_send::<Prepared>();
+    world.remove_resource::<Worker>();
+}
+
+/// Show a pipeline that could not be started as a failed replay.
+pub(crate) fn fail(world: &mut World, name: &'static str, reason: String) {
+    let (tx, rx) = bridge::with_capacity(1);
+    tx.fail(reason);
+    world.insert_resource(rx);
+    world.insert_resource(FeedName(name));
 }
 
 fn after_initial_render(mut pass: Local<u8>) -> bool {
     *pass = pass.saturating_add(1);
-    *pass == 3
+    *pass >= 3
 }
 
 #[derive(Resource)]
