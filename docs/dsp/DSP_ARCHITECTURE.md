@@ -30,7 +30,7 @@ Each signal position identifies a transmit stream, receive chain and subcarrier.
 | `src/signal_frame.rs` | Converts raw CSI and lends read-only amplitude and phase slices. |
 | `src/processed_frame.rs` | Combines denoised amplitudes, signed residuals and phases into an owned output. |
 | `src/graphs.rs` | Renders committed amplitude and phase history for one transmitter and receiver pair. |
-| `examples/demo.rs` | Drives the public API with a simulated walk and saves periodic PNGs. |
+| `examples/demo.rs` | Drives the public API with a simulated walk and plots input and all six stages at each interval. |
 | `tests/pipeline.rs`, `tests/support/` | Generate repeatable inputs, run streams and check stage results. |
 
 ## Six stages in order

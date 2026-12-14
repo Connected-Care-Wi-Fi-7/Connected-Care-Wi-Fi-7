@@ -440,3 +440,19 @@ fn heatmaps_only_show_committed_history() {
         assert!(image::load_from_memory(&png).is_ok(), "{stage:?}");
     }
 }
+
+/// checks that changing the spacing between tones doesn't move the rows
+/// when the samples for the selected link stay the same
+#[test]
+fn heatmap_rows_follow_frame_order_for_sparse_subcarriers() {
+    let mut layout = synthetic_layout(1, 2, 8);
+    let input = capture(&layout, 0);
+    let plot = |layout: &CsiLayout| {
+        let mut pipeline = test_pipeline(layout, 1);
+        stepped(&mut pipeline, input.clone());
+        pipeline.heatmap(None, 0, 1).unwrap()
+    };
+    let dense = plot(&layout);
+    layout.subcarrier_indices = vec![-48, -32, -16, -1, 1, 16, 32, 48];
+    assert!(plot(&layout) == dense, "tone spacing changed the heatmap");
+}

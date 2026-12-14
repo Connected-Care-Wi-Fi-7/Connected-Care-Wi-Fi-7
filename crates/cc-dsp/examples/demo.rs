@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use cc_core::{CsiPoll, CsiSource, ProcessedFrame};
-use cc_dsp::{Pipeline, SessionConfig, Stage};
+use cc_dsp::{Pipeline, SessionConfig};
 use cc_sim::{Scene, SimulatedSource};
 use std::{fs, path::Path, time::Duration};
 
@@ -31,8 +31,8 @@ fn main() -> anyhow::Result<()> {
     // create the pipeline with a layout and the config
     let mut pipeline = Pipeline::new(&source.session().layout, settings)?;
 
-    // create the output directory for graphs
-    fs::create_dir_all(OUTPUT_DIR)?;
+    // Start with raw input, then record the pipeline's actual stage order on the first frame.
+    let mut plots = vec![(None, String::from("Input"))];
 
     // process simulation frames until the source ends
     for frame_number in FIRST_FRAME.. {
@@ -48,6 +48,7 @@ fn main() -> anyhow::Result<()> {
         // that stage of the pipeline
         while let Some((stage, snapshot)) = pipeline.next_stage()? {
             if frame_number == FIRST_FRAME {
+                plots.push((Some(stage), format!("{stage:?}")));
                 let available = snapshot.amplitudes().iter().flatten().count();
                 println!("{stage:?} processed {available} samples");
             }
@@ -57,14 +58,20 @@ fn main() -> anyhow::Result<()> {
         // localisation engine
         let output: ProcessedFrame = pipeline.finish()?;
 
-        // plot the heatmap
+        // Compare the same window of captures before and after each processing step.
         if frame_number.is_multiple_of(FRAMES_PER_GRAPH) {
-            let png =
-                pipeline.heatmap(Some(Stage::Background), FIRST_TRANSMITTER, FIRST_RECEIVER)?;
-            let path = Path::new(OUTPUT_DIR).join(format!("through-frame-{frame_number}.png"));
-            fs::write(&path, png)?;
+            let folder = Path::new(OUTPUT_DIR).join(format!("through-frame-{frame_number}"));
+            fs::create_dir_all(&folder)?;
+            for (order, (stage, name)) in plots.iter().enumerate() {
+                let png = pipeline.heatmap(*stage, FIRST_TRANSMITTER, FIRST_RECEIVER)?;
+                fs::write(folder.join(format!("{order:02}-{name}.png")), png)?;
+            }
             let elapsed = Duration::from_nanos(output.captured_at_ns);
-            println!("Saved {} at {elapsed:?}", path.display());
+            println!(
+                "Saved {} heatmaps in {} at {elapsed:?}",
+                plots.len(),
+                folder.display()
+            );
         }
     }
     Ok(())

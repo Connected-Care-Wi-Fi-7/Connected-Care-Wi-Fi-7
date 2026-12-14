@@ -132,7 +132,7 @@ pub struct CsiTensor<T> {
 | `start_frame(&mut self, capture: CsiFrame) -> Result<(), PipelineError>` | Discard any unfinished capture and convert the new one. |
 | `next_stage(&mut self) -> Result<Option<(Stage, &SignalFrame)>, PipelineError>` | Run one stage. Inspect its borrowed snapshot before advancing. Returns `None` when idle or complete. |
 | `finish(&mut self) -> Result<ProcessedFrame, PipelineError>` | Validate the output and commit the six stages and input together. |
-| `heatmap(&self, stage: Option<Stage>, tx: usize, rx: usize) -> Result<Vec<u8>, HeatmapError>` | Render a PNG for a zero-based link. Use `None` for input or `Some(stage)` for stage history. |
+| `heatmap(&self, stage: Option<Stage>, tx: usize, rx: usize) -> Result<Vec<u8>, HeatmapError>` | Rows use zero-based subcarrier positions within the selected TX/RX link. Grey marks missing samples. Use `None` for input or `Some(stage)` for stage history. |
 | `SignalFrame::captured_at_ns(&self) -> u64` | Capture time in nanoseconds. |
 | `SignalFrame::amplitudes(&self) -> &[Option<f64>]` | Linear amplitudes, or signed residuals after background subtraction. |
 | `SignalFrame::phases(&self) -> &[Option<f64>]` | Phase in radians at each tensor position. |
@@ -157,16 +157,16 @@ pub struct CsiTensor<T> {
 
 ## Walking demo
 
-[demo.rs](../../crates/cc-dsp/examples/demo.rs) replays a four-second walk at 20 frames per second. It prints the available sample count at each stage of the first capture, then plots background-subtracted amplitude and corrected phase every 20 frames.
+[demo.rs](../../crates/cc-dsp/examples/demo.rs) replays a four-second walk at 20 frames per second. It records the stage order during the first capture. Every 20 frames it saves seven amplitude and phase heatmaps for the same captures, from raw input through background subtraction.
 
-Change `SECONDS_PER_GRAPH` to adjust the interval. History holds exactly one interval, so plots cover disjoint captures. The default run writes four PNGs to `target/cc-dsp-demo/` and replaces matching files on reruns.
+Change `SECONDS_PER_GRAPH` to adjust the interval. The default run writes 28 PNGs in four folders under `target/cc-dsp-demo/`. For frames 1–20, open `through-frame-20/` and compare `00-Input.png` through `06-Background.png` in order. Check each colour scale when comparing values across stages.
 
 ```rust
 //! Run with `cargo run -p cc-dsp --example demo` from the workspace root.
 #![forbid(unsafe_code)]
 
 use cc_core::{CsiPoll, CsiSource, ProcessedFrame};
-use cc_dsp::{Pipeline, SessionConfig, Stage};
+use cc_dsp::{Pipeline, SessionConfig};
 use cc_sim::{Scene, SimulatedSource};
 use std::{fs, path::Path, time::Duration};
 
@@ -195,8 +195,8 @@ fn main() -> anyhow::Result<()> {
     // create the pipeline with a layout and the config
     let mut pipeline = Pipeline::new(&source.session().layout, settings)?;
 
-    // create the output directory for graphs
-    fs::create_dir_all(OUTPUT_DIR)?;
+    // Start with raw input, then record the pipeline's actual stage order on the first frame.
+    let mut plots = vec![(None, String::from("Input"))];
 
     // process simulation frames until the source ends
     for frame_number in FIRST_FRAME.. {
@@ -212,6 +212,7 @@ fn main() -> anyhow::Result<()> {
         // that stage of the pipeline
         while let Some((stage, snapshot)) = pipeline.next_stage()? {
             if frame_number == FIRST_FRAME {
+                plots.push((Some(stage), format!("{stage:?}")));
                 let available = snapshot.amplitudes().iter().flatten().count();
                 println!("{stage:?} processed {available} samples");
             }
@@ -221,14 +222,20 @@ fn main() -> anyhow::Result<()> {
         // localisation engine
         let output: ProcessedFrame = pipeline.finish()?;
 
-        // plot the heatmap
+        // Compare the same window of captures before and after each processing step.
         if frame_number.is_multiple_of(FRAMES_PER_GRAPH) {
-            let png =
-                pipeline.heatmap(Some(Stage::Background), FIRST_TRANSMITTER, FIRST_RECEIVER)?;
-            let path = Path::new(OUTPUT_DIR).join(format!("through-frame-{frame_number}.png"));
-            fs::write(&path, png)?;
+            let folder = Path::new(OUTPUT_DIR).join(format!("through-frame-{frame_number}"));
+            fs::create_dir_all(&folder)?;
+            for (order, (stage, name)) in plots.iter().enumerate() {
+                let png = pipeline.heatmap(*stage, FIRST_TRANSMITTER, FIRST_RECEIVER)?;
+                fs::write(folder.join(format!("{order:02}-{name}.png")), png)?;
+            }
             let elapsed = Duration::from_nanos(output.captured_at_ns);
-            println!("Saved {} at {elapsed:?}", path.display());
+            println!(
+                "Saved {} heatmaps in {} at {elapsed:?}",
+                plots.len(),
+                folder.display()
+            );
         }
     }
     Ok(())

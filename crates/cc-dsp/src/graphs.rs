@@ -42,9 +42,9 @@ pub fn render_heatmap<'a>(
     const SIZE: (u32, u32) = (1280, 900);
     const FONT: &str = "Ubuntu";
 
-    let tones = &layout.subcarrier_indices;
+    let tone_count = layout.subcarrier_indices.len();
     let frames: Vec<_> = frames.into_iter().collect();
-    if frames.is_empty() || tones.is_empty() || tx >= layout.tx_count || rx >= layout.rx_count {
+    if frames.is_empty() || tone_count == 0 || tx >= layout.tx_count || rx >= layout.rx_count {
         return Err(InvalidInput(
             "expected a nonempty history and a valid TX/RX link",
         ));
@@ -52,8 +52,8 @@ pub fn render_heatmap<'a>(
     for frame in &frames {
         frame.validate_for(layout)?;
     }
-    let start = (tx * layout.rx_count + rx) * tones.len();
-    let link = start..start + tones.len();
+    let start = (tx * layout.rx_count + rx) * tone_count;
+    let link = start..start + tone_count;
     let origin = frames[0].captured_at_ns();
     let times: Vec<_> = frames
         .iter()
@@ -112,6 +112,11 @@ pub fn render_heatmap<'a>(
                     .filled()
             };
             let (plot, key) = panels[i].split_horizontally(SIZE.0 - 120);
+            // Use half-row units so even coordinates are edges and odd ones are tick centres.
+            let ticks = (0..tone_count)
+                .step_by(tone_count.div_ceil(10))
+                .map(|index| 2 * index + 1)
+                .collect();
             let mut chart = ChartBuilder::on(&plot)
                 .caption(label, (FONT, 23))
                 .margin(12)
@@ -119,15 +124,15 @@ pub fn render_heatmap<'a>(
                 .y_label_area_size(75)
                 .build_cartesian_2d(
                     edges[0]..edges[frames.len()],
-                    f64::from(tones[0]) - 0.5..f64::from(tones[tones.len() - 1]) + 0.5,
+                    (0..2 * tone_count).with_key_points(ticks),
                 )?;
             for (row, t) in samples.zip(edges.windows(2)) {
-                chart.draw_series(tones.iter().zip(row).map(|(&tone, value)| {
-                    let y = f64::from(tone);
+                chart.draw_series(row.iter().enumerate().map(|(index, value)| {
+                    let y = 2 * index;
                     let style = value
                         .filter(|x| x.is_finite())
                         .map_or(RGBColor(205, 210, 215).filled(), colour);
-                    Rectangle::new([(t[0], y - 0.5), (t[1], y + 0.5)], style)
+                    Rectangle::new([(t[0], y), (t[1], y + 2)], style)
                 }))?;
             }
             chart
@@ -135,7 +140,8 @@ pub fn render_heatmap<'a>(
                 .disable_mesh()
                 .label_style((FONT, 16))
                 .x_desc("Time from first capture (ms)")
-                .y_desc("Subcarrier")
+                .y_desc("Subcarrier position in frame")
+                .y_label_formatter(&|y| (y / 2).to_string())
                 .draw()?;
             let mut bar = ChartBuilder::on(&key)
                 .margin_top(45)
