@@ -17,7 +17,7 @@ const FIRST_RECEIVER: usize = 0;
 const OUTPUT_DIR: &str = "target/cc-dsp-demo";
 
 fn main() -> anyhow::Result<()> {
-    // create the simulation source 
+    // create the simulation source
     let mut source =
         SimulatedSource::new(Scene::from_toml(WALK)?, FRAMES_PER_SECOND, SIMULATION_SEED)?;
 
@@ -44,7 +44,7 @@ fn main() -> anyhow::Result<()> {
         // internally this converts CsiFrame to SignalFrame
         pipeline.start_frame(capture)?;
 
-        // the snapshot is an immutable reference to the frame after going through 
+        // the snapshot is an immutable reference to the frame after going through
         // that stage of the pipeline
         while let Some((stage, snapshot)) = pipeline.next_stage()? {
             if frame_number == FIRST_FRAME {
@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // convert the SignalFrame into a ProcessedFrame for passing to the 
+        // convert the SignalFrame into a ProcessedFrame for passing to the
         // localisation engine
         let output: ProcessedFrame = pipeline.finish()?;
 

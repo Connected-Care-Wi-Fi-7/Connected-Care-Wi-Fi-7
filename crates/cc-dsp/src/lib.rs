@@ -1,4 +1,3 @@
-#![doc = include_str!("../../../docs/DSP.md")]
 #![forbid(unsafe_code)]
 
 mod background_remover;
