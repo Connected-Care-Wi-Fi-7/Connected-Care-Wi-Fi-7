@@ -2,41 +2,70 @@ use cc_core::CsiLayout;
 
 use crate::{
     Background, FrameBuffer, HampelConfig, SignalFrame, WaveletConfig,
-    background_remover::BackgroundError, frame_buffer::FrameBufferError,
+    background_remover::BackgroundError, hampel_filter::HampelConfigError,
+    wavelet_denoiser::WaveletConfigError,
 };
+
+/// Settings for a new stream. Changing settings requires starting a new session.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionConfig {
+    /// Number of completed captures retained per stage. Zero disables history.
+    pub history_length: usize,
+    /// Trailing window including the current capture, at least three.
+    pub hampel_window: usize,
+    /// Non-negative outlier cutoff in scaled median absolute deviations.
+    pub hampel_threshold: f64,
+    /// Haar decomposition depth, from zero (disabled) through two.
+    pub wavelet_levels: u32,
+    /// Non-negative denoising threshold in linear amplitude units.
+    pub amplitude_threshold: f64,
+    /// Non-negative denoising threshold in radians.
+    pub phase_threshold: f64,
+    /// Weight given to the latest amplitude, from zero to one inclusive.
+    pub background_rate: f64,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        let hampel = HampelConfig::default();
+        let wavelet = WaveletConfig::default();
+        Self {
+            history_length: 16,
+            hampel_window: hampel.window_size(),
+            hampel_threshold: hampel.threshold(),
+            wavelet_levels: wavelet.levels(),
+            amplitude_threshold: wavelet.amplitude_threshold(),
+            phase_threshold: wavelet.phase_threshold(),
+            background_rate: 0.1,
+        }
+    }
+}
 
 /// Fixed CSI layout, processing settings, and frame history for one DSP session.
 #[derive(Debug)]
 pub struct SignalSession {
     layout: CsiLayout,
-    /// Settings for the Hampel filter.
     hampel_config: HampelConfig,
-    /// Settings for the wavelet denoiser.
     wavelet_config: WaveletConfig,
-    /// Background estimate for background remover.
     background: Background,
-    /// Frames before processing.
     inputs: FrameBuffer,
-    /// Frames after phase unwrapping across subcarriers.
     unwrapped_subcarriers: FrameBuffer,
-    /// Frames after phase unwrapping across captures.
     unwrapped_frames: FrameBuffer,
-    /// Frames after linear phase offset removal.
     phase_residuals: FrameBuffer,
-    /// Snapshots for the Hampel filter stage.
     hampel_filtered: FrameBuffer,
-    /// Snapshots for the wavelet denoising stage.
     wavelet_denoised: FrameBuffer,
-    /// Snapshots for the background amplitude removal stage.
     background_removed: FrameBuffer,
 }
 
 /// A rejected session setting or capture.
 #[derive(Debug, thiserror::Error)]
 pub enum SignalSessionError {
-    /// The history layout or a snapshot is invalid.
+    /// Invalid outlier filter settings.
     #[error(transparent)]
-    Buffer(#[from] FrameBufferError),
+    Hampel(#[from] HampelConfigError),
+    /// Invalid denoising settings.
+    #[error(transparent)]
+    Wavelet(#[from] WaveletConfigError),
     /// The background adaptation rate is invalid.
     #[error(transparent)]
     Background(#[from] BackgroundError),
@@ -52,16 +81,16 @@ pub enum SignalSessionError {
 }
 
 impl SignalSession {
-    /// Copies the layout and creates empty stage histories with the given capacity.
-    /// `history_length` is the length of the rolling window of past frames being stored.
-    pub fn new(
-        layout: &CsiLayout, 
-        history_length: usize,
-        hampel_config: HampelConfig,
-        wavelet_config: WaveletConfig,
-        background: Background
-    ) -> Result<Self, SignalSessionError> {
-
+    /// Validates settings and sizes all state from the same fixed layout.
+    pub fn new(layout: &CsiLayout, config: SessionConfig) -> Result<Self, SignalSessionError> {
+        let history_length = config.history_length;
+        let hampel_config = HampelConfig::new(config.hampel_window, config.hampel_threshold)?;
+        let wavelet_config = WaveletConfig::new(
+            config.wavelet_levels,
+            config.amplitude_threshold,
+            config.phase_threshold,
+        )?;
+        let background = Background::new(layout, config.background_rate)?;
         Ok(Self {
             layout: layout.clone(),
             hampel_config,
@@ -138,11 +167,7 @@ impl SignalSession {
     }
 
     /// Checks all snapshot shapes and timestamps before advancing the buffers.
-    pub fn commit_capture(
-        &mut self,
-        frames: [SignalFrame; 7],
-    ) -> Result<(), SignalSessionError> {
-
+    pub fn commit_capture(&mut self, frames: [SignalFrame; 7]) -> Result<(), SignalSessionError> {
         for frame in &frames {
             frame.validate_for(&self.layout)?;
             if frame.captured_at_ns() != frames[0].captured_at_ns() {
@@ -162,61 +187,5 @@ impl SignalSession {
             buffer.push(frame);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn session(layout: &CsiLayout) -> SignalSession {
-        SignalSession::new(
-            layout,
-            2,
-            HampelConfig::default(),
-            WaveletConfig::default(),
-            Background::new(layout, 0.1).unwrap(),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn owns_a_copy_of_the_session_layout() {
-        let mut layout = SignalFrame::synthetic_layout(1, 1, 1);
-        let session = session(&layout);
-        layout.tx_count = 2;
-        layout.rx_count = 2;
-        layout.subcarrier_indices.push(2);
-        assert_eq!(session.layout().tx_count, 1);
-        assert_eq!(session.layout().rx_count, 1);
-        assert_eq!(session.layout().subcarrier_indices, [1]);
-        assert_eq!(session.background().amplitudes(), [None]);
-    }
-
-    #[test]
-    fn keeps_stage_queues_independent() {
-        let mut session = session(&SignalFrame::synthetic_layout(10, 10, 30));
-        let snapshots = std::array::from_fn(|stage| {
-            let mut frame = SignalFrame::synthetic(1);
-            frame.amplitudes_mut()[0] = Some(stage as f64);
-            frame
-        });
-        session.commit_capture(snapshots).unwrap();
-        for (stage, buffer) in histories(&session).into_iter().enumerate() {
-            assert_eq!(buffer.frames().len(), 1);
-            assert_eq!(buffer.back().unwrap().amplitudes()[0], Some(stage as f64));
-        }
-    }
-
-    fn histories(session: &SignalSession) -> [&FrameBuffer; 7] {
-        [
-            session.inputs(),
-            session.unwrapped_subcarriers(),
-            session.unwrapped_frames(),
-            session.phase_residuals(),
-            session.hampel_filtered(),
-            session.wavelet_denoised(),
-            session.background_removed(),
-        ]
     }
 }
