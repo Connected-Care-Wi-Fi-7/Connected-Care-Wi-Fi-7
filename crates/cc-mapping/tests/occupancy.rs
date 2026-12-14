@@ -1,11 +1,17 @@
 use cc_core::{CsiLayout, CsiTensor, OccupancyState, ProcessedFrame, ReflectionObservation};
-use cc_mapping::{SpaceConfig, VoxelGrid, build_planar_occupancy_frame, map_planar_occupancy};
+use cc_mapping::{
+    PlanarMapper, SpaceConfig, VoxelGrid, build_planar_occupancy_frame,
+};
 
 const TRANSMITTERS: [[f64; 3]; 1] = [[0.0, 1.0, 0.0]];
 const RECEIVERS: [[f64; 3]; 2] = [[1.0, 1.0, 0.0], [1.1, 1.0, 0.0]];
 
-fn fixture() -> (VoxelGrid, CsiLayout, ProcessedFrame) {
+fn example_grid() -> VoxelGrid {
     let space = SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+    VoxelGrid::new(&space).unwrap()
+}
+
+fn fixture() -> (VoxelGrid, CsiLayout, ProcessedFrame) {
     let layout = CsiLayout {
         tx_count: 1,
         rx_count: 2,
@@ -17,11 +23,11 @@ fn fixture() -> (VoxelGrid, CsiLayout, ProcessedFrame) {
         motion_energy: None,
         reflections: Vec::new(),
     };
-    (VoxelGrid::new(&space).unwrap(), layout, frame)
+    (example_grid(), layout, frame)
 }
 
 #[test]
-fn maps_only_the_first_usable_reflection_to_its_voxel_and_centroid() {
+fn chooses_the_shortest_usable_reflection_independently_of_list_order() {
     let (grid, layout, mut frame) = fixture();
     frame.reflections = vec![
         ReflectionObservation {
@@ -43,27 +49,47 @@ fn maps_only_the_first_usable_reflection_to_its_voxel_and_centroid() {
         path_length_m: 5.5,
         bearing_rad: 0.0,
     });
-    let result = map_planar_occupancy(&frame, &layout, &TRANSMITTERS, &RECEIVERS, 0.0, &grid);
-    assert_eq!(result.timestamp, 123);
-    let [centroid] = result.centroids.as_slice() else {
-        panic!("expected one centroid");
-    };
-    assert!((centroid.x - 2.25).abs() < 1e-12);
-    assert!((centroid.y - 1.0).abs() < 1e-12);
-    assert!(centroid.z.is_none());
-    let occupied: Vec<_> = result
-        .grid
-        .cells
-        .iter()
-        .enumerate()
-        .filter_map(|(index, state)| matches!(state, OccupancyState::Occupied).then_some(index))
-        .collect();
-    assert_eq!(occupied, [grid.cell_index([4, 2, 0]).unwrap()]);
+    let expected_cell = grid.cell_index([4, 2, 0]).unwrap();
+    let mapper = PlanarMapper::new(
+        &layout,
+        TRANSMITTERS.to_vec(),
+        RECEIVERS.to_vec(),
+        0.0,
+        grid,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let result = mapper.map(&frame);
+        assert_eq!(result.timestamp, 123);
+        let [centroid] = result.centroids.as_slice() else {
+            panic!("expected one centroid");
+        };
+        assert!((centroid.x - 2.25).abs() < 1e-12);
+        assert!((centroid.y - 1.0).abs() < 1e-12);
+        assert!(centroid.z.is_none());
+        let occupied: Vec<_> = result
+            .grid
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(index, state)| matches!(state, OccupancyState::Occupied).then_some(index))
+            .collect();
+        assert_eq!(occupied, [expected_cell]);
+        frame.reflections.reverse();
+    }
 }
 
 #[test]
 fn leaves_occupancy_unknown_without_a_usable_reflection() {
     let (grid, layout, mut frame) = fixture();
+    let mapper = PlanarMapper::new(
+        &layout,
+        TRANSMITTERS.to_vec(),
+        RECEIVERS.to_vec(),
+        0.0,
+        grid,
+    )
+    .unwrap();
     for reflections in [
         vec![],
         vec![ReflectionObservation {
@@ -80,7 +106,7 @@ fn leaves_occupancy_unknown_without_a_usable_reflection() {
         }],
     ] {
         frame.reflections = reflections;
-        let result = map_planar_occupancy(&frame, &layout, &TRANSMITTERS, &RECEIVERS, 0.0, &grid);
+        let result = mapper.map(&frame);
         assert!(result.centroids.is_empty());
         assert!(
             result
@@ -109,14 +135,25 @@ fn localises_an_angled_reflection_from_the_first_receiver_in_the_pair() {
         bearing_rad: rx_offset[1].atan2(rx_offset[0]),
     });
 
-    let result = map_planar_occupancy(&frame, &layout, &TRANSMITTERS, &receivers, 0.0, &grid);
+    let expected_cell = grid.cell_index([6, 4, 0]).unwrap();
+    let mapper = PlanarMapper::new(
+        &layout,
+        TRANSMITTERS.to_vec(),
+        receivers.to_vec(),
+        0.0,
+        grid,
+    )
+    .unwrap();
+    let result = mapper.map(&frame);
     let [centroid] = result.centroids.as_slice() else {
         panic!("expected one centroid");
     };
     let error_m = (centroid.x - expected[0]).hypot(centroid.y - expected[1]);
     assert!(error_m < 1e-12, "centroid error: {error_m} m");
-    let index = grid.cell_index([6, 4, 0]).unwrap();
-    assert!(matches!(result.grid.cells[index], OccupancyState::Occupied));
+    assert!(matches!(
+        result.grid.cells[expected_cell],
+        OccupancyState::Occupied
+    ));
 }
 
 #[test]
@@ -156,7 +193,7 @@ fn uses_assumed_height_to_solve_three_dimensional_reflected_paths() {
         (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
     }
 
-    let (grid, layout, mut frame) = fixture();
+    let (_, layout, mut frame) = fixture();
     let transmitter = [0.0_f64, 1.0, 2.0];
     let receiver = [1.0, 1.0, 1.5];
     let receivers = [receiver, [1.1, 1.0, 1.5]];
@@ -170,14 +207,15 @@ fn uses_assumed_height_to_solve_three_dimensional_reflected_paths() {
     }];
 
     for (assumed_height, max_error_m) in [(0.5, 1e-12), (0.7, 0.25)] {
-        let result = map_planar_occupancy(
-            &frame,
+        let mapper = PlanarMapper::new(
             &layout,
-            &[transmitter],
-            &receivers,
+            vec![transmitter],
+            receivers.to_vec(),
             assumed_height,
-            &grid,
-        );
+            example_grid(),
+        )
+        .unwrap();
+        let result = mapper.map(&frame);
         let [centroid] = result.centroids.as_slice() else {
             panic!("expected one centroid at assumed height {assumed_height}");
         };
@@ -205,7 +243,15 @@ fn skips_a_three_dimensional_path_with_two_possible_positions() {
     }];
     let transmitters = [[0.0, 1.0, 1.0]];
     let receivers = [[2.0, 1.0, 1.0], [2.1, 1.0, 1.0]];
-    let result = map_planar_occupancy(&frame, &layout, &transmitters, &receivers, 0.0, &grid);
+    let mapper = PlanarMapper::new(
+        &layout,
+        transmitters.to_vec(),
+        receivers.to_vec(),
+        0.0,
+        grid,
+    )
+    .unwrap();
+    let result = mapper.map(&frame);
     assert!(result.centroids.is_empty());
     assert!(
         result

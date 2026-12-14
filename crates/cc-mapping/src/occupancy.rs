@@ -99,47 +99,6 @@ impl PlanarMapper {
     }
 }
 
-/// Maps the first usable reflection to a planar occupancy estimate.
-///
-/// Antenna positions are indexed by transmit stream and receive chain in the
-/// active layout and given as world coordinates in metres. The solver evaluates
-/// the 3D path at the assumed reflector height. It skips ambiguous reflections
-/// and leaves centroid height unknown. With no usable in-room estimate, the
-/// grid remains unknown.
-pub fn map_planar_occupancy(
-    frame: &ProcessedFrame,
-    layout: &CsiLayout,
-    transmitters: &[[f64; 3]],
-    receivers: &[[f64; 3]],
-    reflector_height_m: f64,
-    grid: &VoxelGrid,
-) -> OccupancyFrame {
-    let floor_z = grid.occupancy().origin[2];
-    let estimate = frame.reflections.iter().find_map(|observation| {
-        let [reference, partner] = observation.rxs;
-        if observation.tx >= layout.tx_count
-            || reference >= layout.rx_count
-            || partner >= layout.rx_count
-            || reference == partner
-        {
-            return None;
-        }
-        let transmitter = *transmitters.get(observation.tx)?;
-        let receiver = *receivers.get(reference)?;
-        receivers.get(partner)?;
-        let [x, y] = intersect_bearing(
-            transmitter,
-            receiver,
-            reflector_height_m,
-            observation.path_length_m,
-            observation.bearing_rad,
-        )?;
-        grid.world_to_voxel([x, y, floor_z]).ok()?;
-        Some([x, y])
-    });
-    build_planar_occupancy_frame(grid, estimate, frame.captured_at_ns)
-}
-
 /// Projects floor-plan positions onto the grid at the given capture timestamp.
 ///
 /// Each in-room position contributes a centroid with unknown height and marks
