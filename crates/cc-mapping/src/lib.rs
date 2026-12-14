@@ -8,4 +8,5 @@ mod occupancy;
 
 pub use config::{DEFAULT_MAX_GRID_BYTES, SpaceConfig, SpaceConfigError, SpaceConfigLoadError};
 pub use grid::{VoxelGrid, VoxelGridError};
-pub use occupancy::{build_planar_occupancy_frame, map_planar_occupancy};
+pub use occupancy::{PlanarMapper, PlanarMapperError, build_planar_occupancy_frame};
+pub use occupancy::map_planar_occupancy;
