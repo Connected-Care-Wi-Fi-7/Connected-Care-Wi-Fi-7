@@ -1,6 +1,6 @@
 use cc_core::{CsiLayout, CsiTensor, OccupancyState, ProcessedFrame, ReflectionObservation};
 use cc_mapping::{
-    PlanarMapper, SpaceConfig, VoxelGrid, build_planar_occupancy_frame,
+    PlanarMapper, PlanarMapperError, SpaceConfig, VoxelGrid, build_planar_occupancy_frame,
 };
 
 const TRANSMITTERS: [[f64; 3]; 1] = [[0.0, 1.0, 0.0]];
@@ -260,4 +260,72 @@ fn skips_a_three_dimensional_path_with_two_possible_positions() {
             .iter()
             .all(|state| matches!(state, OccupancyState::Unknown))
     );
+}
+
+#[test]
+fn breaks_equal_length_ties_independently_of_list_order() {
+    let (grid, layout, mut frame) = fixture();
+    frame.reflections = [0.0, std::f64::consts::FRAC_PI_2]
+        .map(|bearing_rad| ReflectionObservation {
+            tx: 0,
+            rxs: [0, 1],
+            path_length_m: 3.5,
+            bearing_rad,
+        })
+        .to_vec();
+    let mapper = PlanarMapper::new(
+        &layout,
+        TRANSMITTERS.to_vec(),
+        RECEIVERS.to_vec(),
+        0.0,
+        grid,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let result = mapper.map(&frame);
+        let [centroid] = result.centroids.as_slice() else {
+            panic!("expected one centroid");
+        };
+        assert!((centroid.x - 1.0).abs() < 1e-12);
+        frame.reflections.reverse();
+    }
+}
+
+#[test]
+fn rejects_invalid_mapper_setup() {
+    let (grid, layout, _) = fixture();
+    assert!(matches!(
+        PlanarMapper::new(&layout, TRANSMITTERS.to_vec(), Vec::new(), 0.0, grid),
+        Err(PlanarMapperError::AntennaCount)
+    ));
+    assert!(matches!(
+        PlanarMapper::new(
+            &layout,
+            TRANSMITTERS.to_vec(),
+            RECEIVERS.to_vec(),
+            f64::NAN,
+            example_grid()
+        ),
+        Err(PlanarMapperError::NonFiniteGeometry)
+    ));
+}
+
+#[test]
+fn retains_a_valid_bearing_point_close_to_the_direct_path_limit() {
+    let (grid, layout, mut frame) = fixture();
+    let expected_x = 1.0 - 0.000_001;
+    let transmitters = vec![[1.0, 1.0, 0.0]];
+    let receivers = vec![[2.0, 1.0, 0.0], [2.1, 1.0, 0.0]];
+    frame.reflections.push(ReflectionObservation {
+        tx: 0,
+        rxs: [0, 1],
+        path_length_m: 3.0 - 2.0 * expected_x,
+        bearing_rad: std::f64::consts::PI,
+    });
+    let mapper = PlanarMapper::new(&layout, transmitters, receivers, 0.0, grid).unwrap();
+    let result = mapper.map(&frame);
+    let [centroid] = result.centroids.as_slice() else {
+        panic!("expected the near-direct path to produce a centroid");
+    };
+    assert!((centroid.x - expected_x).abs() < 1e-10);
 }
