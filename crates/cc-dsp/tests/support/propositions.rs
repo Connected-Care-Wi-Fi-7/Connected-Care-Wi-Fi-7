@@ -106,12 +106,13 @@ pub(super) fn matches_history(
 /// checks that the ProcessedFrame keeps the timestamp, phase and missing samples
 /// and uses the amplitudes before and after background subtraction for amplitude
 /// and dynamic_amplitude respectively
+/// energy needs a current sample and variance also needs a previous sample
 pub(super) fn preserves_output(f: SignalFrame, c: &Context, output: &ProcessedFrame) -> bool {
     let layout = c.session.layout();
     let tones = layout.subcarrier_indices.len();
     output.captured_at_ns == f.captured_at_ns()
         && output.reflections.is_empty()
-        && output.motion_energy.is_none()
+        && output.motion_energy.is_some() == f.amplitudes().iter().any(Option::is_some)
         && c.input.amplitudes().iter().enumerate().all(|(i, &amp)| {
             let link = i / tones;
             let sample = output.signals.get(
@@ -125,7 +126,10 @@ pub(super) fn preserves_output(f: SignalFrame, c: &Context, output: &ProcessedFr
                     s.amplitude == a
                         && s.dynamic_amplitude == r
                         && s.phase_rad == f.phases()[i]
-                        && s.variance.is_none()
+                        && s.variance.is_some()
+                            == c.history
+                                .iter()
+                                .any(|past| past[6].amplitudes()[i].is_some())
                 }
                 (Some(None), None, None) => true,
                 _ => false,
