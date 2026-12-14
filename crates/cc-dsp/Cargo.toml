@@ -17,3 +17,8 @@ plotters = { version = "0.3.7", default-features = false, features = ["ab_glyph"
 [dev-dependencies]
 anyhow.workspace = true
 cc-sim.workspace = true
+
+# Register the feature tests explicitly as automatic test discovery is off.
+[[test]]
+name = "feature_extraction"
+path = "tests/feature_extraction.rs"
