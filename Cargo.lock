@@ -1583,12 +1583,12 @@ dependencies = [
 name = "cc-dsp"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "cc-core",
+ "cc-sim",
  "epaint_default_fonts",
  "image",
  "plotters",
- "rand",
- "rand_distr",
  "thiserror 2.0.21",
 ]
 

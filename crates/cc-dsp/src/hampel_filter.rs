@@ -7,10 +7,55 @@ const MAD_SCALE: f64 = 1.4826;
 /// Contains the Hampel window size and threshold in MADs for detecting an outlier.
 #[derive(Clone, Debug)]
 pub struct HampelConfig {
-    /// Maximum frames in the trailing window, including the current frame.
-    pub window_size: usize,
-    /// Outlier cutoff in MADs. Negative or non-finite cutoffs disable filtering.
-    pub threshold: f64,
+    window_size: usize,
+    threshold: f64,
+}
+
+/// A rejected Hampel setting.
+#[derive(Debug, thiserror::Error)]
+pub enum HampelConfigError {
+    /// The median requires at least three samples.
+    #[error("Hampel window must contain at least three frames, got {0}")]
+    WindowTooSmall(usize),
+    /// The outlier cutoff must be finite and non-negative.
+    #[error("invalid Hampel threshold: {0}")]
+    InvalidThreshold(f64),
+}
+
+impl HampelConfig {
+    /// Constructs a HampelConfig with the supplied window_size and threshold.
+    pub fn new(window_size: usize, threshold: f64) -> Result<Self, HampelConfigError> {
+        Self::validate_window_size(window_size)?;
+        Self::validate_threshold(threshold)?;
+        Ok(Self {
+            window_size,
+            threshold,
+        })
+    }
+
+    /// Maximum trailing window length, including the current capture.
+    pub fn window_size(&self) -> usize {
+        self.window_size
+    }
+
+    /// Outlier cutoff in scaled median absolute deviations.
+    pub fn threshold(&self) -> f64 {
+        self.threshold
+    }
+
+    fn validate_window_size(size: usize) -> Result<(), HampelConfigError> {
+        if size < 3 {
+            return Err(HampelConfigError::WindowTooSmall(size));
+        }
+        Ok(())
+    }
+
+    fn validate_threshold(threshold: f64) -> Result<(), HampelConfigError> {
+        if !threshold.is_finite() || threshold < 0.0 {
+            return Err(HampelConfigError::InvalidThreshold(threshold));
+        }
+        Ok(())
+    }
 }
 
 impl Default for HampelConfig {
@@ -25,8 +70,8 @@ impl Default for HampelConfig {
 /// Filters amplitude and phase independently, in place, for each tone and link.
 /// Skips non-finite and missing samples.
 pub fn hampel_filter(frame: &mut SignalFrame, session: &SignalSession) {
-    let config = &session.hampel_config;
-    let previous = session.phase_residuals.read_frames();
+    let config = session.hampel_config();
+    let previous = session.phase_residuals().frames();
 
     // cap history at window_size - 1 because the current sample is part of the window
     let tone_history_length = min(previous.len(), config.window_size.saturating_sub(1));
@@ -41,16 +86,16 @@ pub fn hampel_filter(frame: &mut SignalFrame, session: &SignalSession) {
 
     for tone in 0..sample_count {
         let recent = previous.iter().rev().take(tone_history_length);
-        let tone_amplitude_history = recent.clone().map(|frame| frame.amplitudes[tone]);
-        let tone_phase_history = recent.clone().map(|frame| frame.phases[tone]);
+        let tone_amplitude_history = recent.clone().map(|frame| frame.amplitudes()[tone]);
+        let tone_phase_history = recent.clone().map(|frame| frame.phases()[tone]);
         filter_tone(
-            &mut frame.amplitudes[tone],
+            &mut frame.amplitudes_mut()[tone],
             tone_amplitude_history,
             config.threshold,
             &mut samples,
         );
         filter_tone(
-            &mut frame.phases[tone],
+            &mut frame.phases_mut()[tone],
             tone_phase_history,
             config.threshold,
             &mut samples,
@@ -101,87 +146,4 @@ fn median(samples: &mut [f64]) -> f64 {
         return samples[middle - 1].midpoint(samples[middle]);
     }
     samples[middle]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cc_core::CsiLayout;
-
-    fn layout() -> CsiLayout {
-        CsiLayout {
-            tx_count: 1,
-            rx_count: 1,
-            subcarrier_indices: vec![0],
-        }
-    }
-
-    fn frame(captured_at_ns: u64, amplitude: Option<f64>, phase: Option<f64>) -> SignalFrame {
-        SignalFrame {
-            captured_at_ns,
-            amplitudes: vec![amplitude],
-            phases: vec![phase],
-        }
-    }
-
-    #[test]
-    fn filters_final_spikes_without_changing_history() {
-        let layout = layout();
-        let mut session = SignalSession::new(&layout, 4);
-        for time in 0..4 {
-            let previous = frame(time, Some(1.0), Some(-0.25));
-            session.phase_residuals.push_snapshot(previous);
-        }
-
-        let mut filtered = frame(4, Some(40.0), Some(2.0));
-        hampel_filter(&mut filtered, &session);
-
-        assert_eq!(filtered.amplitudes, [Some(1.0)]);
-        assert_eq!(filtered.phases, [Some(-0.25)]);
-        filtered.validate_for(&layout).unwrap();
-        let residuals = session.phase_residuals.read_back().unwrap();
-        assert_eq!(residuals.captured_at_ns, 3);
-        assert_eq!(residuals.amplitudes, [Some(1.0)]);
-        assert_eq!(residuals.phases, [Some(-0.25)]);
-    }
-
-    #[test]
-    fn preserves_warmup_and_a_slow_change() {
-        let layout = layout();
-        let mut session = SignalSession::new(&layout, 4);
-        for (time, value) in (0..).zip([1.0, 20.0, 1.2, 1.3, 1.4, 1.5, 1.6]) {
-            let phase = match time {
-                1 => Some(f64::INFINITY),
-                2 => Some(2.0),
-                _ => None,
-            };
-            let input = frame(time, Some(value), phase);
-            let mut filtered = input.clone();
-            hampel_filter(&mut filtered, &session);
-            session.phase_residuals.push_snapshot(input);
-            assert_eq!(filtered.amplitudes, [Some(value)]);
-            assert_eq!(filtered.phases, [phase]);
-        }
-    }
-
-    #[test]
-    fn configures_the_window_and_mad_threshold() {
-        let layout = layout();
-        let mut session = SignalSession::new(&layout, 4);
-        for (time, value) in (0..).zip([50.0, 50.0, 1.0, 2.0]) {
-            session
-                .phase_residuals
-                .push_copy(&frame(time, Some(value), None));
-        }
-
-        for (window_size, threshold, expected) in [(3, 3.0, 2.0), (3, 6.0, 10.0), (5, 3.0, 10.0)] {
-            session.hampel_config = HampelConfig {
-                window_size,
-                threshold,
-            };
-            let mut current = frame(4, Some(10.0), None);
-            hampel_filter(&mut current, &session);
-            assert_eq!(current.amplitudes, [Some(expected)]);
-        }
-    }
 }

@@ -1,100 +1,99 @@
 use cc_core::CsiLayout;
 
-use crate::{SignalFrame, SignalSession};
+use crate::{SignalFrame, SignalSession, signal_session::SignalSessionError};
 
 /// Contains the adaptation rate and background amplitude for each tone.
 #[derive(Clone, Debug)]
 pub struct Background {
-    /// Per-frame adaptation weight from 0 (fixed) to 1 (latest sample).
-    pub adaptation_rate: f64,
-    /// An estimate of background amplitude for every tone.
-    pub amplitudes: Vec<Option<f64>>,
+    adaptation_rate: f64,
+    amplitudes: Vec<Option<f64>>,
+}
+
+/// A rejected background setting.
+#[derive(Debug, thiserror::Error)]
+pub enum BackgroundError {
+    /// The adaptation rate must be finite and within the unit interval.
+    #[error("background adaptation rate must be between 0 and 1 inclusive, got {0}")]
+    InvalidRate(f64),
+    /// The layout cannot fit in an estimate vector.
+    #[error("background dimensions overflow")]
+    LayoutOverflow,
 }
 
 impl Background {
     /// Creates an uninitialised background estimate for each tone.
-    pub fn new(layout: &CsiLayout) -> Self {
-        let sample_count = layout.tx_count * layout.rx_count * layout.subcarrier_indices.len();
-        let amplitudes = vec![None; sample_count];
-        Self {
-            adaptation_rate: 0.1,
-            amplitudes,
+    pub fn new(layout: &CsiLayout, adaptation_rate: f64) -> Result<Self, BackgroundError> {
+        Self::validate_adaptation_rate(adaptation_rate)?;
+        let sample_count = layout
+            .tx_count
+            .checked_mul(layout.rx_count)
+            .and_then(|links| links.checked_mul(layout.subcarrier_indices.len()))
+            .filter(|&count| std::alloc::Layout::array::<Option<f64>>(count).is_ok())
+            .ok_or(BackgroundError::LayoutOverflow)?;
+        Ok(Self {
+            adaptation_rate,
+            amplitudes: vec![None; sample_count],
+        })
+    }
+
+    /// Returns the weight given to each new sample.
+    pub fn adaptation_rate(&self) -> f64 {
+        self.adaptation_rate
+    }
+
+    /// Borrows the per-tone estimates. Unseeded positions are absent.
+    #[cfg(test)]
+    pub fn amplitudes(&self) -> &[Option<f64>] {
+        &self.amplitudes
+    }
+
+    /// Borrows the per-tone estimates for updating in place.
+    pub fn amplitudes_mut(&mut self) -> &mut [Option<f64>] {
+        &mut self.amplitudes
+    }
+
+    fn validate_adaptation_rate(adaptation_rate: f64) -> Result<(), BackgroundError> {
+        if !(0.0..=1.0).contains(&adaptation_rate) {
+            return Err(BackgroundError::InvalidRate(adaptation_rate));
         }
+        Ok(())
     }
 }
 
 /// Subtracts each tone's background estimate, then adapts it toward the sample.
 /// The first finite sample seeds the estimate and has a residual of zero.
-pub fn remove_background(frame: &mut SignalFrame, session: &mut SignalSession) {
-    let layout = session.layout();
-    let sample_count = layout.tx_count * layout.rx_count * layout.subcarrier_indices.len();
-    let background = &mut session.background;
+/// Missing and non-finite amplitudes leave their estimates unchanged.
+///
+/// A mismatched frame or invalid background is rejected before either is changed.
+pub fn remove_background(
+    frame: &mut SignalFrame,
+    session: &mut SignalSession,
+) -> Result<(), SignalSessionError> {
+    frame.validate_for(session.layout())?;
+    let background = session.background_mut();
+    let rate = background.adaptation_rate();
+    let estimates = background.amplitudes_mut();
+    if estimates.len() != frame.amplitudes().len()
+        || estimates
+            .iter()
+            .flatten()
+            .any(|x| !x.is_finite() || *x < 0.0)
+    {
+        return Err(SignalSessionError::InvalidBackground);
+    }
 
-    for i in 0..sample_count {
-        let Some(amplitude) = frame.amplitudes[i].as_mut() else {
+    for (sample, estimate) in frame.amplitudes_mut().iter_mut().zip(estimates) {
+        let Some(amplitude) = sample.as_mut().filter(|x| x.is_finite()) else {
             continue;
         };
-        if !amplitude.is_finite() {
-            continue;
-        }
-        let estimate = background.amplitudes[i].get_or_insert(*amplitude);
-        let residual = *amplitude - *estimate;
-        *estimate += background.adaptation_rate * residual;
+        let baseline = estimate.get_or_insert(*amplitude);
+        let residual = *amplitude - *baseline;
+        *baseline = if rate == 1.0 {
+            *amplitude
+        } else {
+            *baseline + rate * residual
+        };
         *amplitude = residual;
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn layout() -> CsiLayout {
-        CsiLayout {
-            tx_count: 1,
-            rx_count: 1,
-            subcarrier_indices: vec![-1, 1],
-        }
-    }
-
-    fn frame(amplitudes: [Option<f64>; 2]) -> SignalFrame {
-        SignalFrame {
-            captured_at_ns: 42,
-            amplitudes: amplitudes.to_vec(),
-            phases: vec![Some(0.5), None],
-        }
-    }
-
-    #[test]
-    fn seeds_each_tone_and_skips_missing_and_non_finite_amplitudes() {
-        let layout = layout();
-        let mut session = SignalSession::new(&layout, 1);
-        let mut first = frame([Some(10.0), None]);
-        let mut second = frame([Some(f64::INFINITY), Some(20.0)]);
-
-        remove_background(&mut first, &mut session);
-        assert_eq!(first.amplitudes, [Some(0.0), None]);
-        assert_eq!(session.background.amplitudes, [Some(10.0), None]);
-
-        remove_background(&mut second, &mut session);
-        assert_eq!(second.amplitudes, [Some(f64::INFINITY), Some(0.0)]);
-        assert_eq!(session.background.amplitudes, [Some(10.0), Some(20.0)]);
-    }
-
-    #[test]
-    fn emits_signed_residuals_before_adapting_the_background() {
-        let layout = layout();
-        let mut session = SignalSession::new(&layout, 1);
-        session.background.adaptation_rate = 0.25;
-        let mut first = frame([Some(10.0), Some(20.0)]);
-        let mut second = frame([Some(12.0), Some(16.0)]);
-
-        remove_background(&mut first, &mut session);
-        remove_background(&mut second, &mut session);
-
-        assert_eq!(second.amplitudes, [Some(2.0), Some(-4.0)]);
-        assert_eq!(session.background.amplitudes, [Some(10.5), Some(19.0)]);
-        assert_eq!(second.phases, [Some(0.5), None]);
-        assert_eq!(second.captured_at_ns, 42);
-        second.validate_for(&layout).unwrap();
-    }
+    Ok(())
 }

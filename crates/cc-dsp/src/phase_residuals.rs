@@ -11,7 +11,7 @@ pub fn remove_linear_offset(frame: &mut SignalFrame, session: &SignalSession) {
         return;
     }
 
-    for link in frame.phases.chunks_exact_mut(tones.len()) {
+    for link in frame.phases_mut().chunks_exact_mut(tones.len()) {
         let samples = tones.iter().zip(link.iter()).filter_map(|(&tone, &phase)| {
             phase
                 .filter(|phase| phase.is_finite())
@@ -71,78 +71,5 @@ fn subtract_fitted_line(
         if let Some(phase) = phase.as_mut().filter(|phase| phase.is_finite()) {
             *phase = (*phase - mean_phase) - slope * (f64::from(tone) - mean_tone);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cc_core::CsiLayout;
-
-    fn layout(rx_count: usize, subcarrier_indices: Vec<i32>) -> CsiLayout {
-        CsiLayout {
-            tx_count: 1,
-            rx_count,
-            subcarrier_indices,
-        }
-    }
-
-    fn frame(phases: &[Option<f64>]) -> SignalFrame {
-        SignalFrame {
-            captured_at_ns: 120,
-            amplitudes: vec![Some(1.0); phases.len()],
-            phases: phases.to_vec(),
-        }
-    }
-
-    #[test]
-    fn removes_a_separate_line_on_each_link_using_actual_tone_indices() {
-        let layout = layout(2, vec![-8, -3, 0, 7]);
-        let mut frame = frame(&[
-            Some(8.0),
-            Some(5.5),
-            None,
-            Some(14.5),
-            Some(2.0),
-            Some(-3.0),
-            Some(-6.0),
-            Some(-13.0),
-        ]);
-
-        let session = SignalSession::new(&layout, 0);
-        remove_linear_offset(&mut frame, &session);
-
-        assert_eq!(frame.phases[2], None);
-        let expected = [2.0, -3.0, 1.0, 0.0, 0.0, 0.0, 0.0];
-        assert_eq!(frame.phases.iter().flatten().count(), expected.len());
-        for (actual, expected) in frame.phases.iter().flatten().zip(expected) {
-            assert!((actual - expected).abs() < 1e-9);
-        }
-        assert_eq!(frame.captured_at_ns, 120);
-        assert_eq!(frame.amplitudes, [Some(1.0); 8]);
-        frame.validate_for(&layout).unwrap();
-    }
-
-    #[test]
-    fn skips_non_finite_samples_and_links_with_too_few_samples() {
-        let layout = layout(2, vec![-1, 0, 1]);
-        let mut frame = frame(&[
-            Some(2.0),
-            Some(f64::NAN),
-            Some(6.0),
-            None,
-            Some(3.0),
-            Some(f64::INFINITY),
-        ]);
-
-        let session = SignalSession::new(&layout, 0);
-        remove_linear_offset(&mut frame, &session);
-
-        assert_eq!(frame.phases[0], Some(0.0));
-        assert!(frame.phases[1].unwrap().is_nan());
-        assert_eq!(
-            frame.phases[2..],
-            [Some(0.0), None, Some(3.0), Some(f64::INFINITY)]
-        );
     }
 }

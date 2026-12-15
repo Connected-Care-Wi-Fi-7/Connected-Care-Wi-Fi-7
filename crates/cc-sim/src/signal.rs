@@ -3,10 +3,8 @@ use std::f64::consts::TAU;
 use cc_core::{ComplexCsi, CsiLayout, CsiSession, CsiTensor};
 use thiserror::Error;
 
-use crate::Scene;
+use crate::{Channel, Scene};
 
-const OUTERMOST_TONE: i32 = 48;
-const TONES: [i32; 8] = [-OUTERMOST_TONE, -32, -16, -1, 1, 16, 32, OUTERMOST_TONE];
 const NOISE_AMPLITUDE: f64 = 0.01;
 
 /// A failure generating synthetic CSI coefficients.
@@ -28,37 +26,33 @@ pub enum SignalError {
     InvalidTensor(&'static str),
 }
 
-/// Seeded synthetic CSI for a fixed session with one transmit and one receive chain.
+/// Seeded synthetic CSI for one transmit stream and one or more phase-coherent receive chains.
 #[derive(Debug)]
 pub struct SyntheticSignal {
     session: CsiSession,
     seed: u64,
     noise_enabled: bool,
     router: [f64; 3],
-    receiver: [f64; 3],
+    /// Receive chain positions in chain order; never empty.
+    antennas: Vec<[f64; 3]>,
     attenuate: bool,
+    channel: Channel,
 }
 
 impl SyntheticSignal {
-    /// Creates a model with a fixed 20 MHz session using eight sampled OFDM tones.
+    /// Creates a v2-compatible model: one receive chain and the default 20 MHz channel
+    /// with eight sampled OFDM tones.
     pub fn new(seed: u64) -> Self {
+        let channel = Channel::default();
+        let antennas = vec![[3., 0., 1.]];
         Self {
-            session: CsiSession {
-                layout: CsiLayout {
-                    tx_count: 1,
-                    rx_count: 1,
-                    subcarrier_indices: TONES.to_vec(),
-                },
-                center_frequency_hz: 5_955_000_000,
-                channel_bandwidth_hz: 20_000_000,
-                subcarrier_spacing_hz: 78_125,
-                amplitude_convention: "synthetic linear amplitude in arbitrary units".into(),
-            },
+            session: session_for(&channel, antennas.len()),
             seed,
             noise_enabled: true,
             router: [0., 0., 1.],
-            receiver: [3., 0., 1.],
+            antennas,
             attenuate: true,
+            channel,
         }
     }
 
@@ -69,10 +63,30 @@ impl SyntheticSignal {
     }
 
     /// Sets router and receiver positions in metres and enables or disables attenuation.
+    ///
+    /// The receiver becomes the only receive chain.
     pub fn with_link(mut self, router: [f64; 3], receiver: [f64; 3], attenuate: bool) -> Self {
         self.router = router;
-        self.receiver = receiver;
         self.attenuate = attenuate;
+        self.with_antennas(receiver, &[])
+    }
+
+    /// Sets phase-coherent receive antenna positions in metres, in receive chain order.
+    ///
+    /// `reference` is chain 0, the reference receiver of ADR 0006. Each entry of
+    /// `additional` adds the next chain.
+    pub fn with_antennas(mut self, reference: [f64; 3], additional: &[[f64; 3]]) -> Self {
+        self.antennas = std::iter::once(reference)
+            .chain(additional.iter().copied())
+            .collect();
+        self.session = session_for(&self.channel, self.antennas.len());
+        self
+    }
+
+    /// Sets the channel's centre frequency, bandwidth and sampled tones.
+    pub fn with_channel(mut self, channel: Channel) -> Self {
+        self.channel = channel;
+        self.session = session_for(&self.channel, self.antennas.len());
         self
     }
 
@@ -83,7 +97,8 @@ impl SyntheticSignal {
 
     /// Generates a complex coefficient per tone at the requested scene time.
     ///
-    /// Sums a direct path and one reflection at half of each occupant’s height.
+    /// For each receive chain, sums a direct path and one reflection at half of each
+    /// occupant’s height, using that chain's own antenna position.
     /// For a fixed scene and seed, each sample depends only on its timestamp.
     ///
     /// # Errors
@@ -100,22 +115,23 @@ impl SyntheticSignal {
                 time_ns,
                 duration_ns: scene.duration_ns(),
             })?;
-        let mut paths = vec![(distance(self.router, self.receiver), 1.0)];
-        paths.extend(occupants.map(|pose| {
-            let point = [pose.x_m, pose.y_m, pose.height_m * 0.5];
-            let length = distance(self.router, point) + distance(point, self.receiver);
-            (length, 0.10 + 0.15 * bounded_metres(pose.height_m))
-        }));
-        if paths.iter().any(|(length, _)| !length.is_finite()) {
-            return Err(SignalError::PathOverflow);
-        }
-
+        let occupants: Vec<_> = occupants.collect();
         let mut noise = Noise(mix64(self.seed) ^ time_ns);
         let layout = &self.session.layout;
-        let values = layout
-            .subcarrier_indices
-            .iter()
-            .map(|&tone| {
+        let mut values = Vec::with_capacity(self.antennas.len() * layout.subcarrier_indices.len());
+        // Chains are generated in tensor order, so one noise stream gives chain 0 the
+        // same samples as a single-chain model.
+        for &antenna in &self.antennas {
+            let mut paths = vec![(distance(self.router, antenna), 1.0)];
+            paths.extend(occupants.iter().map(|pose| {
+                let point = [pose.x_m, pose.y_m, pose.height_m * 0.5];
+                let length = distance(self.router, point) + distance(point, antenna);
+                (length, 0.10 + 0.15 * bounded_metres(pose.height_m))
+            }));
+            if paths.iter().any(|(length, _)| !length.is_finite()) {
+                return Err(SignalError::PathOverflow);
+            }
+            for &tone in &layout.subcarrier_indices {
                 let frequency = self.session.center_frequency_hz as f64
                     + f64::from(tone) * self.session.subcarrier_spacing_hz as f64;
                 let wavelength = 299_792_458.0 / frequency;
@@ -131,23 +147,28 @@ impl SyntheticSignal {
                     real += amplitude * cos;
                     imaginary += amplitude * sin;
                 }
-                Some(ComplexCsi {
-                    real: real
-                        + if self.noise_enabled {
-                            noise.sample()
-                        } else {
-                            0.0
-                        },
-                    imaginary: imaginary
-                        + if self.noise_enabled {
-                            noise.sample()
-                        } else {
-                            0.0
-                        },
-                })
-            })
-            .collect();
+                if self.noise_enabled {
+                    real += noise.sample();
+                    imaginary += noise.sample();
+                }
+                values.push(Some(ComplexCsi { real, imaginary }));
+            }
+        }
         CsiTensor::new(layout, values).map_err(SignalError::InvalidTensor)
+    }
+}
+
+fn session_for(channel: &Channel, rx_count: usize) -> CsiSession {
+    CsiSession {
+        layout: CsiLayout {
+            tx_count: 1,
+            rx_count,
+            subcarrier_indices: channel.tones(),
+        },
+        center_frequency_hz: channel.center_frequency_hz(),
+        channel_bandwidth_hz: channel.bandwidth_hz(),
+        subcarrier_spacing_hz: crate::channel::SUBCARRIER_SPACING_HZ,
+        amplitude_convention: "synthetic linear amplitude in arbitrary units".into(),
     }
 }
 
@@ -190,7 +211,7 @@ mod path_tests {
         assert_eq!(signal.router, layout.router());
         assert_eq!(
             layout.receivers().collect::<Vec<_>>(),
-            [("rx1", signal.receiver)]
+            [("rx1", signal.antennas[0])]
         );
         assert_eq!(signal.attenuate, layout.distance_attenuation_enabled());
         assert_eq!(signal.noise_enabled, layout.noise_enabled());
@@ -221,7 +242,7 @@ mod path_tests {
             let layout = &model.session.layout;
             let direct = model.coefficients_at(&empty, 0).unwrap();
             let combined = model.coefficients_at(&occupied, 0).unwrap();
-            for (i, tone) in TONES.iter().enumerate() {
+            for (i, tone) in layout.subcarrier_indices.iter().enumerate() {
                 let frequency = 5_955_000_000. + f64::from(*tone) * 78_125.;
                 let phase_per_metre = -TAU * frequency / 299_792_458.;
                 let direct_weight = if attenuation { 1. / 6. } else { 1. };
