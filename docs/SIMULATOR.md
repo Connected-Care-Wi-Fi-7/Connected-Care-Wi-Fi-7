@@ -100,7 +100,7 @@ router = [0.0, 0.0, 1.0]
 
 [channel]
 bandwidth_mhz = 160
-center_frequency_mhz = 5955
+center_frequency_mhz = 6025
 sampling = "uniform"
 tone_step = 8
 
