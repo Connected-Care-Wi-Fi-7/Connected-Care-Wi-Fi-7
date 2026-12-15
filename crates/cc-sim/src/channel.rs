@@ -1,4 +1,4 @@
-use std::fmt;
+use thiserror::Error;
 
 /// Tone spacing shared by every supported bandwidth, in hertz.
 pub const SUBCARRIER_SPACING_HZ: u32 = 78_125;
@@ -20,17 +20,19 @@ pub enum Sampling {
     },
 }
 
-/// A supported channel bandwidth was not requested.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChannelError(String);
-
-impl fmt::Display for ChannelError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+/// An invalid channel configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ChannelError {
+    /// The bandwidth is not 20, 40, 80, 160 or 320 MHz.
+    #[error("bandwidth must be 20, 40, 80, 160 or 320 MHz, got {0} MHz")]
+    UnsupportedBandwidth(u32),
+    /// The centre frequency is not above half the bandwidth.
+    #[error("centre frequency must exceed half the bandwidth")]
+    CenterFrequencyTooLow,
+    /// A uniform tone step of zero.
+    #[error("tone step must be at least 1")]
+    ZeroToneStep,
 }
-
-impl std::error::Error for ChannelError {}
 
 /// Simulated RF channel: centre frequency, bandwidth and tone sampling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,17 +65,13 @@ impl Channel {
         sampling: Sampling,
     ) -> Result<Self, ChannelError> {
         if outermost_tone(bandwidth_mhz).is_none() {
-            return Err(ChannelError(format!(
-                "bandwidth must be 20, 40, 80, 160 or 320 MHz, got {bandwidth_mhz} MHz"
-            )));
+            return Err(ChannelError::UnsupportedBandwidth(bandwidth_mhz));
         }
         if center_frequency_hz <= u64::from(bandwidth_mhz) * u64::from(HZ_PER_MHZ) / 2 {
-            return Err(ChannelError(
-                "centre frequency must exceed half the bandwidth".into(),
-            ));
+            return Err(ChannelError::CenterFrequencyTooLow);
         }
         if sampling == (Sampling::Uniform { step: 0 }) {
-            return Err(ChannelError("tone step must be at least 1".into()));
+            return Err(ChannelError::ZeroToneStep);
         }
         Ok(Self {
             center_frequency_hz,
@@ -158,8 +156,17 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_settings() {
-        assert!(Channel::new(5_955_000_000, 60, Sampling::Legacy).is_err());
-        assert!(Channel::new(5_955_000_000, 20, Sampling::Uniform { step: 0 }).is_err());
-        assert!(Channel::new(10_000_000, 20, Sampling::Legacy).is_err());
+        assert_eq!(
+            Channel::new(5_955_000_000, 60, Sampling::Legacy),
+            Err(ChannelError::UnsupportedBandwidth(60))
+        );
+        assert_eq!(
+            Channel::new(5_955_000_000, 20, Sampling::Uniform { step: 0 }),
+            Err(ChannelError::ZeroToneStep)
+        );
+        assert_eq!(
+            Channel::new(10_000_000, 20, Sampling::Legacy),
+            Err(ChannelError::CenterFrequencyTooLow)
+        );
     }
 }
