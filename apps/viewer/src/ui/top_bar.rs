@@ -6,7 +6,7 @@ use super::{PanelId, PanelVisibility, ViewMode, icons::Icon, widgets};
 use crate::{
     alert_log::AlertLog,
     bridge::{BridgeStats, ReplayStatus},
-    scenario::Scenarios,
+    scenario::{DOES_NOT_FIT, Scenarios},
     theme::{Theme, TypeStep},
 };
 
@@ -282,7 +282,11 @@ fn scenario_menu(ui: &mut Ui, scenarios: &mut Scenarios) {
     ui.label(egui::RichText::new("Scenario").strong());
     let current = scenarios.current;
     for scenario in scenarios.available() {
-        if ui.radio(scenario == current, scenario.label()).clicked() {
+        let radio = egui::RadioButton::new(scenario == current, scenario.label());
+        let response = ui
+            .add_enabled(scenarios.fits(scenario), radio)
+            .on_disabled_hover_text(DOES_NOT_FIT);
+        if response.clicked() {
             scenarios.request(scenario);
             ui.close();
         }

@@ -3,9 +3,10 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use bevy::prelude::{App, IntoScheduleConfigs, Plugin, PreUpdate, Resource, World, error};
-use cc_mapping::SpaceConfig;
+use cc_mapping::{SpaceConfig, VoxelGrid};
+use cc_sim::Scene;
 
 use crate::{
     alert_log::AlertLog,
@@ -64,6 +65,34 @@ impl Scenario {
     }
 }
 
+/// Why an example scene cannot run, shown on its greyed-out menu entry.
+pub(crate) const DOES_NOT_FIT: &str =
+    "This scene was written for config/space.example.toml and leaves the loaded room";
+
+/// Whether every occupant in each example stays inside the grid for `space`,
+/// from the floor to the top of their body. Poses between keyframes are
+/// linear blends, so checking the keyframes covers the whole box.
+fn examples_fitting(space: &SpaceConfig) -> Vec<bool> {
+    let Ok(grid) = VoxelGrid::new(space) else {
+        return vec![false; EXAMPLES.len()];
+    };
+    let inside = |x, y, z| grid.world_to_voxel([x, y, z]).is_ok();
+    EXAMPLES
+        .iter()
+        .map(|(_, scene)| {
+            Scene::from_toml(scene).is_ok_and(|scene| {
+                scene
+                    .occupants()
+                    .iter()
+                    .flat_map(|o| &o.keyframes)
+                    .all(|k| {
+                        inside(k.x_m, k.y_m, 0.0) && inside(k.x_m, k.y_m, k.height_m.next_down())
+                    })
+            })
+        })
+        .collect()
+}
+
 /// The running scenario and a switch requested by the interface.
 #[derive(Resource, Clone)]
 pub(crate) struct Scenarios {
@@ -71,6 +100,8 @@ pub(crate) struct Scenarios {
     pub(crate) current: Scenario,
     requested: Option<Scenario>,
     space: SpaceConfig,
+    /// Whether each example scene stays inside `space`, by index.
+    fits: Vec<bool>,
     /// The `--pipeline` file and the space given with it, if any.
     configured: Option<(PathBuf, Option<PathBuf>)>,
 }
@@ -83,6 +114,15 @@ impl Scenarios {
             .into_iter()
             .chain(configured)
             .chain((0..EXAMPLES.len()).map(Scenario::Example))
+    }
+
+    /// Whether `scenario` can run in the loaded room. Only an example scene
+    /// written for another room cannot.
+    pub(crate) fn fits(&self, scenario: Scenario) -> bool {
+        match scenario {
+            Scenario::Example(i) => self.fits.get(i).copied().unwrap_or(false),
+            Scenario::Demo | Scenario::Configured => true,
+        }
     }
 
     /// Switch on the next update. Requesting the current scenario restarts it.
@@ -102,6 +142,7 @@ impl ScenarioPlugin {
                 .as_ref()
                 .map_or(Scenario::Demo, |_| Scenario::Configured),
             requested: None,
+            fits: examples_fitting(&space),
             space,
             configured,
         })
@@ -157,6 +198,7 @@ fn launch(world: &mut World, choice: Scenario, scenarios: &Scenarios) -> Result<
         }
         Scenario::Example(i) => {
             let (name, scene) = EXAMPLES.get(i).context("unknown example scene")?;
+            ensure!(scenarios.fits(choice), "{name}: {DOES_NOT_FIT}");
             let launch = pipeline_source::example(scene, scenarios.space.clone())?;
             pipeline_source::queue(world, launch, name);
         }
@@ -185,6 +227,26 @@ mod tests {
 
     fn example_space() -> SpaceConfig {
         SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap()
+    }
+
+    #[test]
+    fn examples_that_leave_a_custom_room_are_refused() {
+        assert!(examples_fitting(&example_space()).iter().all(|&fits| fits));
+        let mut small = example_space();
+        small.width = 1.0;
+        small.depth = 1.0;
+        small.validate().unwrap();
+        let mut app = App::new();
+        app.add_plugins((BridgePlugin, ScenarioPlugin::new(small, None)));
+        let walk = Scenario::Example(0);
+        assert!(!app.world().resource::<Scenarios>().fits(walk));
+        assert!(app.world().resource::<Scenarios>().fits(Scenario::Demo));
+        app.world_mut().resource_mut::<Scenarios>().request(walk);
+        app.update();
+        assert!(matches!(
+            &app.world().resource::<BridgeStats>().replay,
+            ReplayStatus::Failed(reason) if reason.contains("leaves the loaded room")
+        ));
     }
 
     #[test]
