@@ -6,7 +6,8 @@ pub const SUBCARRIER_SPACING_HZ: u32 = 78_125;
 const LEGACY_TONES: [i32; 8] = [-48, -32, -16, -1, 1, 16, 32, 48];
 const DEFAULT_CENTER_FREQUENCY_HZ: u64 = 5_955_000_000;
 const DEFAULT_BANDWIDTH_MHZ: u32 = 20;
-const HZ_PER_MHZ: u32 = 1_000_000;
+/// Hertz in one megahertz.
+pub(crate) const HZ_PER_MHZ: u32 = 1_000_000;
 
 /// Which OFDM tone indices the simulator samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +86,11 @@ impl Channel {
         self.center_frequency_hz
     }
 
+    /// Channel bandwidth in megahertz.
+    pub fn bandwidth_mhz(&self) -> u32 {
+        self.bandwidth_mhz
+    }
+
     /// Channel bandwidth in hertz.
     pub fn bandwidth_hz(&self) -> u32 {
         self.bandwidth_mhz * HZ_PER_MHZ
@@ -130,6 +136,7 @@ mod tests {
     fn default_reproduces_the_v2_channel() {
         let channel = Channel::default();
         assert_eq!(channel.center_frequency_hz(), 5_955_000_000);
+        assert_eq!(channel.bandwidth_mhz(), 20);
         assert_eq!(channel.bandwidth_hz(), 20_000_000);
         assert_eq!(channel.tones(), [-48, -32, -16, -1, 1, 16, 32, 48]);
     }

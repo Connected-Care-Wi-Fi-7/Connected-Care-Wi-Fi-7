@@ -2,9 +2,7 @@ use serde::Deserialize;
 use std::{collections::HashSet, fs, io, path::Path};
 use thiserror::Error;
 
-use crate::{Channel, Sampling};
-
-const HZ_PER_MHZ: u64 = 1_000_000;
+use crate::{Channel, Sampling, channel::HZ_PER_MHZ};
 
 /// Local transmitter and receiver geometry in metres, plus the simulated channel.
 #[derive(Debug)]
@@ -43,8 +41,8 @@ impl Default for ChannelFile {
     fn default() -> Self {
         let channel = Channel::default();
         Self {
-            bandwidth_mhz: channel.bandwidth_hz() / 1_000_000,
-            center_frequency_mhz: channel.center_frequency_hz() / HZ_PER_MHZ,
+            bandwidth_mhz: channel.bandwidth_mhz(),
+            center_frequency_mhz: channel.center_frequency_hz() / u64::from(HZ_PER_MHZ),
             sampling: SamplingName::Legacy,
             tone_step: None,
         }
@@ -251,7 +249,7 @@ fn parse_channel(file: &ChannelFile) -> Result<Channel, LayoutError> {
     };
     let center_hz = file
         .center_frequency_mhz
-        .checked_mul(HZ_PER_MHZ)
+        .checked_mul(u64::from(HZ_PER_MHZ))
         .ok_or_else(|| LayoutError::Invalid("centre frequency is too large".into()))?;
     Channel::new(center_hz, file.bandwidth_mhz, sampling)
         .map_err(|error| LayoutError::Invalid(error.to_string()))
