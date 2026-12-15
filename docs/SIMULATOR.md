@@ -110,7 +110,7 @@ position = [3.0, 0.0, 1.0]
 
 [receivers.antennas]
 count = 2
-spacing_m = 0.025
+spacing_m = 0.02
 orientation_deg = 90
 ```
 
