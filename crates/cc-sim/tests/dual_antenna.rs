@@ -152,7 +152,7 @@ fn documented_two_antenna_layout_loads() {
     let (id, antennas) = &receivers[0];
     assert_eq!(*id, "rx1");
     assert_eq!(antennas.len(), 2);
-    assert!((distance(antennas[0], antennas[1]) - 0.025).abs() < 1e-12);
+    assert!((distance(antennas[0], antennas[1]) - 0.02).abs() < 1e-12);
     assert_eq!(
         layout.channel(),
         Channel::new(5_955_000_000, 160, Sampling::Uniform { step: 8 }).unwrap()

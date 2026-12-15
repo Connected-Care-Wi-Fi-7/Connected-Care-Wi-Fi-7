@@ -1,4 +1,4 @@
-# One receiver with two phase-coherent antennas 2.5 cm apart (about half a
+# One receiver with two phase-coherent antennas 2 cm apart (under half a
 # wavelength at 6 GHz), on a 160 MHz channel sampled every 8 tones.
 router = [0.0, 0.0, 1.0]
 noise_enabled = true
@@ -16,5 +16,5 @@ position = [3.0, 0.0, 1.0]
 
 [receivers.antennas]
 count = 2
-spacing_m = 0.025
+spacing_m = 0.02
 orientation_deg = 90
