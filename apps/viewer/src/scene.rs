@@ -1,20 +1,19 @@
-//! Top-down floor plan with access points, occupied voxels, and track trails.
+//! Room geometry in metres, and display-only history for the floor plan.
+//! Coordinates stay independent of window pixels, the viewport and zoom.
 
-use bevy::{camera::ScalingMode, core_pipeline::tonemapping::Tonemapping, prelude::*};
+use std::collections::{BTreeMap, VecDeque};
+
+use bevy::prelude::*;
 use cc_core::{OccupancyGrid, OccupancyState};
 use cc_mapping::SpaceConfig;
 
 use crate::{
-    bridge::{BridgeStats, LatestOccupancy},
-    track_trails::TrackTrails,
+    bridge::{BridgeStats, LatestOccupancy, LatestTracks},
+    telemetry::LATENCY_TARGET,
+    theme::Theme,
 };
 
-pub(crate) const AP_RGB: [u8; 3] = [161, 203, 180];
-pub(crate) const PERSON_RGB: [u8; 3] = [255, 157, 125];
-pub(crate) const OCCUPIED_RGB: [u8; 3] = [128, 185, 241];
-const ROOM_RGB: [u8; 3] = [41, 45, 40];
-
-/// Draws the configured space and its latest person position.
+/// Maintains the configured space and the current tracks.
 pub struct ScenePlugin {
     room: Room,
 }
@@ -24,12 +23,12 @@ pub struct ScenePlugin {
 pub(crate) struct Room {
     origin: [f64; 3],
     footprint: Vec2,
-    voxel_size: f64,
+    /// Grid pitch, in metres.
+    pub(crate) voxel_size: f64,
     access_points: Vec<Vec3>,
+    /// Configured receiver IDs and their positions, independent of tracking.
+    pub(crate) receivers: Vec<(String, Vec3)>,
 }
-
-#[derive(Component)]
-struct PersonMarker;
 
 impl ScenePlugin {
     /// Prepares the room geometry in Bevy coordinates.
@@ -39,6 +38,7 @@ impl ScenePlugin {
                 origin: space.origin,
                 footprint: Vec2::new(space.width as f32, space.depth as f32),
                 voxel_size: space.voxel_size,
+                receivers: Vec::new(),
                 access_points: space
                     .access_points
                     .iter()
@@ -47,22 +47,28 @@ impl ScenePlugin {
             },
         }
     }
+
+    /// Overlay receiver locations from the simulator's validated radio layout.
+    /// Access points still come from the mapped space.
+    pub fn with_layout(mut self, layout: &cc_sim::RadioLayout) -> anyhow::Result<Self> {
+        for (id, [x, y, _]) in layout.receivers() {
+            let p = self.room.floor_position(x, y);
+            let size = self.room.footprint();
+            anyhow::ensure!(
+                (0.0..=size.x).contains(&p.x) && (-size.y..=0.0).contains(&p.z),
+                "receiver {id:?} falls outside the configured floor plan"
+            );
+            self.room.receivers.push((id.to_owned(), p));
+        }
+        Ok(self)
+    }
 }
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ClearColor(Color::srgb_u8(27, 30, 27)))
-            .insert_resource(self.room.clone())
-            .add_systems(Startup, setup)
-            .add_systems(
-                Update,
-                (
-                    draw_room,
-                    draw_occupied_voxels,
-                    draw_track_trails,
-                    update_person_marker,
-                ),
-            );
+        app.insert_resource(self.room.clone())
+            .init_resource::<TrackTrails>()
+            .add_systems(Update, update_trails);
     }
 }
 
@@ -77,17 +83,44 @@ impl Room {
         &self.access_points
     }
 
+    /// Maps a floor-plane point back to project x and y in metres.
+    pub(crate) fn project_position(&self, point: Vec3) -> [f64; 2] {
+        let [ox, oy, _] = self.origin;
+        [f64::from(point.x) + ox, oy - f64::from(point.z)]
+    }
+
     /// Maps a project position in metres to the floor plane.
     pub(crate) fn floor_position(&self, x: f64, y: f64) -> Vec3 {
         floor_position(x, y, self.origin)
     }
 
-    fn person_marker_radius(&self) -> f32 {
-        self.footprint.max_element() * 0.023
+    /// Midpoint of the floor in Bevy coordinates.
+    pub(crate) fn centre(&self) -> Vec3 {
+        Vec3::new(self.footprint.x * 0.5, 0.0, -self.footprint.y * 0.5)
     }
 
-    fn centre(&self) -> Vec3 {
-        Vec3::new(self.footprint.x * 0.5, 0.0, -self.footprint.y * 0.5)
+    /// Floor cells with an occupied voxel in any layer, as opposite corners
+    /// on the floor plane. Partial cells at the grid edge are clipped.
+    pub(crate) fn occupied_cells<'a>(
+        &self,
+        grid: &'a OccupancyGrid,
+    ) -> impl Iterator<Item = [Vec3; 2]> + 'a {
+        occupied_floor_cells(grid, self.origin)
+            .map(|cell| [cell.min, cell.max].map(|corner| Vec3::new(corner.x, 0.0, -corner.y)))
+    }
+
+    /// All current centroids, including those from a source without track IDs.
+    pub(crate) fn centroids<'a>(
+        &'a self,
+        feed: &'a LatestOccupancy,
+        connected: bool,
+    ) -> impl Iterator<Item = Vec3> + 'a {
+        feed.0
+            .iter()
+            .filter(move |_| connected)
+            .flat_map(|frame| &frame.centroids)
+            .map(|p| self.floor_position(p.x, p.y))
+            .filter(|p| p.is_finite())
     }
 }
 
@@ -96,107 +129,7 @@ fn floor_position(x: f64, y: f64, [ox, oy, _]: [f64; 3]) -> Vec3 {
     Vec3::new((x - ox) as f32, 0.0, (oy - y) as f32)
 }
 
-fn setup(
-    mut commands: Commands,
-    room: Res<Room>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let centre = room.centre();
-    let [width, depth] = room.footprint.to_array();
-    let size = room.footprint.max_element();
-    let altitude = size * 2.0;
-    commands.spawn((
-        Camera3d::default(),
-        Tonemapping::Linear,
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::AutoMin {
-                min_width: width + size * 0.42,
-                min_height: depth + size * 0.50,
-            },
-            far: altitude + size * 2.0,
-            ..OrthographicProjection::default_3d()
-        }),
-        Transform::from_translation(centre.with_y(altitude)).looking_at(centre, Vec3::NEG_Z),
-    ));
-
-    let thickness = size * 0.018;
-    commands.spawn((
-        Mesh3d(meshes.add(Cuboid::new(width, thickness, depth))),
-        MeshMaterial3d(materials.add(flat_material(Color::srgb_u8(
-            ROOM_RGB[0],
-            ROOM_RGB[1],
-            ROOM_RGB[2],
-        )))),
-        Transform::from_translation(centre.with_y(-thickness * 0.5)),
-    ));
-
-    let radius = room.person_marker_radius();
-    let [red, green, blue] = PERSON_RGB;
-    let person = materials.add(flat_material(Color::srgb_u8(red, green, blue)));
-    commands.spawn((
-        PersonMarker,
-        Mesh3d(meshes.add(Cylinder::new(radius, radius * 0.2))),
-        MeshMaterial3d(person),
-        Transform::default(),
-        Visibility::Hidden,
-    ));
-
-    if !room.access_points.is_empty() {
-        let marker = meshes.add(Cuboid::from_size(Vec3::new(1.0, 0.16, 1.0) * size * 0.028));
-        let [red, green, blue] = AP_RGB;
-        let material = materials.add(flat_material(Color::srgb_u8(red, green, blue)));
-        for &position in &room.access_points {
-            commands.spawn((
-                Mesh3d(marker.clone()),
-                MeshMaterial3d(material.clone()),
-                Transform::from_translation(position.with_y(size * 0.006))
-                    .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4)),
-            ));
-        }
-    }
-}
-
-fn flat_material(color: Color) -> StandardMaterial {
-    StandardMaterial {
-        base_color: color,
-        unlit: true,
-        ..default()
-    }
-}
-
-fn draw_room(room: Res<Room>, mut gizmos: Gizmos) {
-    let [width, depth] = room.footprint.to_array();
-    let size = width.max(depth);
-    let floor = size * 0.00015;
-    let edge = Color::srgb_u8(148, 165, 149);
-    let corners = [
-        Vec3::new(0.0, floor, 0.0),
-        Vec3::new(width, floor, 0.0),
-        Vec3::new(width, floor, -depth),
-        Vec3::new(0.0, floor, -depth),
-    ];
-    gizmos.linestrip(corners.into_iter().chain([corners[0]]), edge);
-
-    let grid = Color::srgba(0.65, 0.72, 0.65, 0.24);
-    for x in grid_lines(width, room.voxel_size) {
-        gizmos.line(Vec3::new(x, floor, 0.0), Vec3::new(x, floor, -depth), grid);
-    }
-    for y in grid_lines(depth, room.voxel_size) {
-        gizmos.line(Vec3::new(0.0, floor, -y), Vec3::new(width, floor, -y), grid);
-    }
-}
-
-fn grid_lines(extent: f32, voxel_size: f64) -> impl Iterator<Item = f32> {
-    let cells = (f64::from(extent) / voxel_size).ceil() as usize;
-    // Thin dense grids without moving any line off a voxel boundary.
-    let stride = cells.div_ceil(80).max(1);
-    (stride..cells)
-        .step_by(stride)
-        .map(move |index| (index as f64 * voxel_size) as f32)
-        .filter(move |&position| position < extent)
-}
-
+/// Occupied x/y columns in room-local metres, from #96's floor-cell outline.
 fn occupied_floor_cells(
     grid: &OccupancyGrid,
     room_origin: [f64; 3],
@@ -235,116 +168,113 @@ fn occupied_floor_cells(
     })
 }
 
-fn draw_occupied_voxels(
-    room: Res<Room>,
-    occupancy: Res<LatestOccupancy>,
-    stats: Res<BridgeStats>,
-    mut outlines: Local<Vec<Rect>>,
-    mut gizmos: Gizmos,
-) {
-    if occupancy.is_changed() || room.is_changed() {
-        outlines.clear();
-        if let Some(frame) = &occupancy.0 {
-            outlines.extend(occupied_floor_cells(&frame.grid, room.origin));
+/// Evenly thin dense grids while keeping lines on actual voxel boundaries.
+pub(crate) fn grid_lines(extent: f32, voxel_size: f64, every: u32) -> impl Iterator<Item = f32> {
+    let cells = (f64::from(extent) / voxel_size).ceil() as usize;
+    // Thin dense grids without moving any line off a voxel boundary.
+    let stride = cells.div_ceil(80).max(every as usize).max(1);
+    (stride..cells)
+        .step_by(stride)
+        .map(move |index| (index as f64 * voxel_size) as f32)
+        .filter(move |&position| position < extent)
+}
+
+/// Current tracks in stable ID order, shared by the legend and plan.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct TrackTrails(pub(crate) BTreeMap<u64, Trail>);
+
+/// Display state for a single temporary track ID.
+#[derive(Debug)]
+pub(crate) struct Trail {
+    /// Measured positions before the latest reading, oldest first.
+    pub(crate) history: VecDeque<Vec3>,
+    /// Last measured position. Numeric readouts always use this.
+    pub(crate) latest: Vec3,
+    timestamp: u64,
+    from: Vec3,
+    started: f64,
+    duration: f64,
+}
+
+impl Trail {
+    fn new(point: Vec3, timestamp: u64) -> Self {
+        Self {
+            history: VecDeque::new(),
+            latest: point,
+            timestamp,
+            from: point,
+            started: 0.0,
+            duration: 0.0,
         }
     }
-    if !stats.shows_occupancy() {
-        return;
+
+    fn record(&mut self, point: Vec3, timestamp: u64, now: f64, theme: &Theme) {
+        if timestamp != self.timestamp || point != self.latest {
+            let interval =
+                std::time::Duration::from_nanos(timestamp.saturating_sub(self.timestamp));
+            if interval.is_zero() || interval > LATENCY_TARGET {
+                // No invented motion across a restart, correction or long outage.
+                *self = Self::new(point, timestamp);
+            } else {
+                self.from = self.position(now, theme);
+                self.history.push_back(self.latest);
+                self.latest = point;
+                self.timestamp = timestamp;
+                self.started = now;
+                self.duration = interval.as_secs_f64().min(f64::from(theme.motion()));
+            }
+        }
+        while self.history.len() > theme.behaviour.trail_frames as usize {
+            self.history.pop_front();
+        }
     }
-    let [red, green, blue] = OCCUPIED_RGB;
-    let color = Color::srgb_u8(red, green, blue);
-    let elevation = room.footprint.max_element() * 0.00030;
-    for cell in outlines.iter() {
-        let [left, near] = cell.min.to_array();
-        let [right, far] = cell.max.to_array();
-        let corners = [
-            Vec3::new(left, elevation, -near),
-            Vec3::new(right, elevation, -near),
-            Vec3::new(right, elevation, -far),
-            Vec3::new(left, elevation, -far),
-        ];
-        gizmos.linestrip(corners.into_iter().chain([corners[0]]), color);
+
+    /// Interpolate only between readings. Never predict a future position.
+    pub(crate) fn position(&self, now: f64, theme: &Theme) -> Vec3 {
+        if self.duration <= 0.0 || theme.motion() == 0.0 {
+            return self.latest;
+        }
+        let t = ((now - self.started) / self.duration).clamp(0.0, 1.0);
+        self.from.lerp(self.latest, t as f32)
     }
 }
 
-fn draw_track_trails(
-    room: Res<Room>,
+fn update_trails(
+    tracks: Res<LatestTracks>,
     stats: Res<BridgeStats>,
-    trails: Res<TrackTrails>,
-    mut gizmos: Gizmos,
+    room: Res<Room>,
+    theme: Res<Theme>,
+    time: Res<Time>,
+    mut trails: ResMut<TrackTrails>,
 ) {
-    if !stats.shows_occupancy() {
+    if !stats.positions_available() {
+        trails.0.clear();
         return;
     }
-    let [red, green, blue] = PERSON_RGB;
-    let color = Color::srgba_u8(red, green, blue, 160);
-    for path in trails.paths() {
-        gizmos.linestrip(
-            path.map(|[x, y]| room.floor_position(x, y).with_y(0.01)),
-            color,
-        );
-    }
-}
-
-fn update_person_marker(
-    room: Res<Room>,
-    occupancy: Res<LatestOccupancy>,
-    stats: Res<BridgeStats>,
-    marker: Single<(&mut Transform, &mut Visibility), With<PersonMarker>>,
-) {
-    let (mut transform, mut visibility) = marker.into_inner();
-    if !stats.shows_occupancy() {
-        *visibility = Visibility::Hidden;
+    if !tracks.is_changed() && !theme.is_changed() {
         return;
     }
-
-    let Some(person) = occupancy
+    let now = time.elapsed_secs_f64();
+    trails
         .0
-        .as_ref()
-        .and_then(|frame| frame.centroids.first())
-        .filter(|person| person.x.is_finite() && person.y.is_finite())
-    else {
-        *visibility = Visibility::Hidden;
-        return;
-    };
-
-    transform.translation = room
-        .floor_position(person.x, person.y)
-        .with_y(room.person_marker_radius());
-    *visibility = Visibility::Visible;
+        .retain(|id, _| tracks.0.iter().any(|t| t.id == *id));
+    for track in &tracks.0 {
+        let point = room.floor_position(track.position.x, track.position.y);
+        if point.is_finite() {
+            trails
+                .0
+                .entry(track.id)
+                .or_insert_with(|| Trail::new(point, track.timestamp))
+                .record(point, track.timestamp, now, &theme);
+        } else {
+            trails.0.remove(&track.id);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn floor_plan_projects_a_ceiling_ap_to_its_horizontal_position() {
-        let space = SpaceConfig::from_toml(
-            r#"
-origin = [10.0, -3.0, 4.0]
-width = 5.0
-depth = 4.0
-height = 2.5
-voxel_size = 0.5
-access_points = [[11.0, 1.0, 6.5]]
-"#,
-        )
-        .unwrap();
-        let room = ScenePlugin::new(space).room;
-
-        assert_eq!(room.footprint, Vec2::new(5.0, 4.0));
-        assert_eq!(room.centre(), Vec3::new(2.5, 0.0, -2.0));
-        assert_eq!(room.access_points, [Vec3::new(1.0, 0.0, -4.0)]);
-    }
-
-    #[test]
-    fn grid_lines_follow_voxel_boundaries_inside_the_room() {
-        assert_eq!(grid_lines(1.25, 0.5).collect::<Vec<_>>(), [0.5, 1.0]);
-        assert_eq!(grid_lines(1.0, 0.5).collect::<Vec<_>>(), [0.5]);
-        assert_eq!(grid_lines(100.0, 0.5).next(), Some(1.5));
-        assert!(grid_lines(100.0, 0.5).count() <= 80);
-    }
 
     #[test]
     fn floor_outlines_merge_stacked_voxels_and_clip_partial_edge_cells() {
@@ -369,150 +299,156 @@ access_points = [[11.0, 1.0, 6.5]]
             ]
         );
     }
-
     #[test]
-    fn ground_truth_walk_reaches_the_marker_and_keeps_the_final_pose() {
-        use std::{
-            path::Path,
-            thread,
-            time::{Duration, Instant},
-        };
-
-        use crate::{
-            bridge::{BridgePlugin, LatestTracks, ReplayStatus},
-            ground_truth::GroundTruthFeed,
-        };
-
-        let config = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../config/ground-truth.example.toml"
-        ));
-        let (space, feed) = GroundTruthFeed::open(config).unwrap();
-        let room = ScenePlugin::new(space).room;
-        let mut app = App::new();
-        app.add_plugins(BridgePlugin)
-            .insert_non_send(feed)
-            .insert_resource(room)
-            .add_systems(Update, update_person_marker);
-        let marker = app
-            .world_mut()
-            .spawn((PersonMarker, Transform::default(), Visibility::Hidden))
-            .id();
-
-        let started = Instant::now();
-        let deadline = started + Duration::from_secs(10);
-        loop {
-            app.update();
-            let stats = app.world().resource::<BridgeStats>();
-            if stats.replay == ReplayStatus::Finished {
-                assert_eq!(stats.frames, 120);
-                assert!(!stats.connected);
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "ground-truth replay did not finish"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
-        app.update();
-
-        let world = app.world();
-        let frame = world.resource::<LatestOccupancy>().0.as_ref().unwrap();
-        assert_eq!(frame.timestamp, 3_966_666_666);
-        assert!(started.elapsed() >= Duration::from_nanos(frame.timestamp));
-        assert_eq!(frame.centroids.len(), 1);
-        assert_eq!(frame.centroids[0].x, 3.5);
-        let outlines: Vec<_> = occupied_floor_cells(&frame.grid, [0.0; 3]).collect();
-        assert_eq!(outlines, [Rect::new(3.5, 1.5, 4.0, 2.0)]);
-        assert_eq!(world.get::<Visibility>(marker), Some(&Visibility::Visible));
-        let translation = world.get::<Transform>(marker).unwrap().translation;
-        assert_eq!(translation.x, 3.5);
-        assert!((translation.z + 1.966_666_7).abs() < 1e-6);
-        let tracks = &world.resource::<LatestTracks>().0;
-        assert_eq!(tracks.len(), 1);
-        assert_eq!(tracks[0].id, 1);
-        assert_eq!(tracks[0].timestamp, frame.timestamp);
-        assert_eq!(tracks[0].position.y, frame.centroids[0].y);
-        let trails = world.resource::<TrackTrails>();
+    fn receivers_use_the_actual_layout_and_the_same_bounds_as_the_plan() {
+        let space =
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
+        let layout = cc_sim::RadioLayout::from_toml(include_str!(
+            "../../../crates/cc-sim/layouts/one-receiver.toml"
+        ))
+        .unwrap();
+        let scene = ScenePlugin::new(space.clone())
+            .with_layout(&layout)
+            .unwrap();
         assert_eq!(
-            trails.paths().count(),
-            0,
-            "finished replay should clear trails"
+            scene.room.receivers,
+            [("rx1".to_owned(), Vec3::new(3., 0., 0.))]
         );
+        let mut moved = space;
+        moved.origin[0] = 10.;
+        assert!(ScenePlugin::new(moved).with_layout(&layout).is_err());
     }
 
     #[test]
-    fn person_marker_follows_centroids_and_hides_for_empty_frames() {
+    fn floor_plan_projects_a_ceiling_ap_to_its_horizontal_position() {
+        let space = SpaceConfig::from_toml(
+            r#"
+origin = [10.0, -3.0, 4.0]
+width = 5.0
+depth = 4.0
+height = 2.5
+voxel_size = 0.5
+access_points = [[11.0, 1.0, 6.5]]
+"#,
+        )
+        .unwrap();
+        let room = ScenePlugin::new(space).room;
+
+        assert_eq!(room.footprint, Vec2::new(5.0, 4.0));
+        assert_eq!(room.centre(), Vec3::new(2.5, 0.0, -2.0));
+        assert_eq!(room.access_points, [Vec3::new(1.0, 0.0, -4.0)]);
+        assert_eq!(room.project_position(room.access_points[0]), [11.0, 1.0]);
+    }
+
+    #[test]
+    fn stale_trails_and_labels_are_removed_on_disconnect() {
+        let room = ScenePlugin::new(
+            SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap(),
+        )
+        .room;
+        let mut app = App::new();
+        app.insert_resource(room)
+            .insert_resource(BridgeStats {
+                connected: true,
+                ..default()
+            })
+            .insert_resource(LatestTracks(vec![cc_core::Track {
+                id: 7,
+                timestamp: 100_000_000,
+                position: cc_core::Position {
+                    x: 1.0,
+                    y: 2.0,
+                    z: None,
+                },
+            }]))
+            .init_resource::<Time>()
+            .init_resource::<Theme>()
+            .init_resource::<TrackTrails>()
+            .add_systems(Update, update_trails);
+        app.update();
+        assert!(app.world().resource::<TrackTrails>().0.contains_key(&7));
+        app.world_mut().resource_mut::<BridgeStats>().connected = false;
+        app.update();
+        assert!(app.world().resource::<TrackTrails>().0.is_empty());
+    }
+
+    #[test]
+    fn grid_lines_follow_voxel_boundaries_inside_the_room() {
+        assert_eq!(grid_lines(1.25, 0.5, 1).collect::<Vec<_>>(), [0.5, 1.0]);
+        assert_eq!(grid_lines(1.0, 0.5, 1).collect::<Vec<_>>(), [0.5]);
+        assert_eq!(grid_lines(100.0, 0.5, 1).next(), Some(1.5));
+        assert!(grid_lines(100.0, 0.5, 1).count() <= 80);
+        assert_eq!(grid_lines(3.0, 0.5, 2).collect::<Vec<_>>(), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn person_markers_follow_every_centroid_and_hide_for_empty_frames() {
         use crate::{bridge::PipelineOutput, fake_source::frame_outputs};
         use cc_mapping::VoxelGrid;
 
         let space =
             SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
-        let demo_grid = VoxelGrid::new(&space).unwrap();
-        let mut app = App::new();
-        app.insert_resource(Room {
-            origin: [1.0, 0.0, 4.0],
-            footprint: Vec2::new(5.0, 4.0),
-            voxel_size: 0.5,
-            access_points: Vec::new(),
-        })
-        .init_resource::<LatestOccupancy>()
-        .insert_resource(BridgeStats {
-            connected: true,
-            ..default()
-        })
-        .add_systems(Update, update_person_marker);
-
-        let marker = app
-            .world_mut()
-            .spawn((PersonMarker, Transform::default(), Visibility::Hidden))
-            .id();
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(marker),
-            Some(&Visibility::Hidden)
-        );
-
+        let grid = VoxelGrid::new(&space).unwrap();
+        let mut room = ScenePlugin::new(space).room;
+        room.origin = [1.0, 0.0, 4.0];
+        let mut feed = LatestOccupancy::default();
+        assert_eq!(room.centroids(&feed, true).count(), 0);
         for tick in [0, 10] {
-            let Some(PipelineOutput::Occupancy(frame)) =
-                frame_outputs(&demo_grid, tick).into_iter().next()
+            let Some(PipelineOutput::Occupancy(mut frame)) =
+                frame_outputs(&grid, tick).into_iter().next()
             else {
                 panic!("expected an occupancy frame");
             };
             let person = &frame.centroids[0];
-            let expected = Vec3::new((person.x - 1.0) as f32, 5.0 * 0.023, -person.y as f32);
-            app.world_mut().resource_mut::<LatestOccupancy>().0 = Some(frame);
-            app.update();
+            let expected = Vec3::new((person.x - 1.0) as f32, 0.0, -person.y as f32);
+            frame.centroids.push(cc_core::Position {
+                x: 2.0,
+                y: 1.0,
+                z: None,
+            });
+            frame.centroids.push(cc_core::Position {
+                x: f64::NAN,
+                y: 0.0,
+                z: None,
+            });
+            feed.0 = Some(frame);
             assert_eq!(
-                app.world().get::<Visibility>(marker),
-                Some(&Visibility::Visible)
-            );
-            assert_eq!(
-                app.world().get::<Transform>(marker).unwrap().translation,
-                expected
+                room.centroids(&feed, true).collect::<Vec<_>>(),
+                [expected, Vec3::new(1.0, 0.0, -1.0)]
             );
         }
+        assert_eq!(room.centroids(&feed, false).count(), 0);
+        feed.0.as_mut().unwrap().centroids.clear();
+        assert_eq!(room.centroids(&feed, true).count(), 0);
+    }
 
-        app.world_mut().resource_mut::<BridgeStats>().connected = false;
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(marker),
-            Some(&Visibility::Hidden)
-        );
+    #[test]
+    fn display_interpolates_without_extrapolating_or_changing_measurements() {
+        let mut theme = Theme::default();
+        let mut trail = Trail::new(Vec3::ZERO, 0);
+        trail.record(Vec3::X, 100_000_000, 1.0, &theme);
+        assert_eq!(trail.latest, Vec3::X);
+        assert!((trail.position(1.05, &theme).x - 0.5).abs() < 0.001);
+        assert_eq!(trail.position(1.2, &theme), Vec3::X);
+        theme.behaviour.reduced_motion = true;
+        assert_eq!(trail.position(1.05, &theme), Vec3::X);
+        theme.behaviour.reduced_motion = false;
+        trail.record(Vec3::Z, 800_000_000, 1.8, &theme);
+        assert_eq!(trail.position(1.8, &theme), Vec3::Z, "skip a stale gap");
+        assert!(trail.history.is_empty());
+    }
 
-        app.world_mut().resource_mut::<BridgeStats>().connected = true;
-        app.world_mut()
-            .resource_mut::<LatestOccupancy>()
-            .0
-            .as_mut()
-            .unwrap()
-            .centroids
-            .clear();
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(marker),
-            Some(&Visibility::Hidden)
-        );
+    #[test]
+    fn trails_ignore_duplicate_ticks_and_trim_on_a_live_theme_change() {
+        let mut theme = Theme::default();
+        theme.behaviour.trail_frames = 2;
+        let mut trail = Trail::new(Vec3::ZERO, 0);
+        for i in [1, 2, 3, 3] {
+            trail.record(Vec3::X * i as f32, i * 100_000_000, i as f64 / 10.0, &theme);
+        }
+        assert_eq!(trail.history, [Vec3::X, Vec3::X * 2.0]);
+        theme.behaviour.trail_frames = 0;
+        trail.record(Vec3::X * 3.0, 300_000_000, 0.31, &theme);
+        assert!(trail.history.is_empty());
     }
 }

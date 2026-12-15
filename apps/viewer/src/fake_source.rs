@@ -1,4 +1,4 @@
-//! Fake pipeline producer used until `cc-pipeline` exists.
+//! Continuous walking demo used when no pipeline configuration is selected.
 //!
 //! A background thread sends a scripted scene through the bridge: one person
 //! walking in a circle inside the configured room, with a zone-entry alert
@@ -15,7 +15,7 @@ use cc_core::{
 };
 use cc_mapping::{SpaceConfig, VoxelGrid, VoxelGridError};
 
-use crate::bridge::{self, PipelineOutput, PipelineSender, SendError};
+use crate::bridge::{self, FeedName, PipelineOutput, PipelineSender, SendError};
 use crate::dashboard_sink::{DEFAULT_DISPLAY_TIMEOUT, DashboardSink};
 
 /// Output rate of the fake source in frames per second.
@@ -40,29 +40,41 @@ pub struct FakeSourcePlugin {
 impl FakeSourcePlugin {
     /// Builds the demo grid from the same configuration as the floor plan.
     pub fn new(space: &SpaceConfig) -> Result<Self, VoxelGridError> {
-        let mut demo_space = space.clone();
-        demo_space.max_grid_bytes = demo_space.max_grid_bytes.min(DEMO_GRID_LIMIT);
         Ok(Self {
-            room: Arc::new(VoxelGrid::new(&demo_space)?),
+            room: demo_room(space)?,
         })
+    }
+}
+
+/// The demo grid for `space`, limited so a stalled viewer cannot queue too much.
+pub(crate) fn demo_room(space: &SpaceConfig) -> Result<Arc<VoxelGrid>, VoxelGridError> {
+    let mut demo_space = space.clone();
+    demo_space.max_grid_bytes = demo_space.max_grid_bytes.min(DEMO_GRID_LIMIT);
+    Ok(Arc::new(VoxelGrid::new(&demo_space)?))
+}
+
+/// Starts the demo thread and connects it to the bridge, replacing any
+/// previous receiver. The thread ends once that receiver is dropped.
+pub(crate) fn spawn_demo(world: &mut World, room: Arc<VoxelGrid>) {
+    let (tx, rx) = bridge::channel();
+    let (sink, confirmations) = DashboardSink::new(tx.clone(), DEFAULT_DISPLAY_TIMEOUT);
+    let spawned = thread::Builder::new()
+        .name("fake-pipeline".into())
+        .spawn(move || run(&tx, sink, &room));
+    match spawned {
+        Ok(_) => {
+            world.insert_resource(rx);
+            world.insert_resource(confirmations);
+            world.insert_resource(FeedName("Simulated feed"));
+        }
+        // Without the receiver the bridge shows "disconnected" instead of crashing.
+        Err(err) => error!("could not start fake pipeline thread: {err}"),
     }
 }
 
 impl Plugin for FakeSourcePlugin {
     fn build(&self, app: &mut App) {
-        let (tx, rx) = bridge::channel();
-        let (sink, confirmations) = DashboardSink::new(tx.clone(), DEFAULT_DISPLAY_TIMEOUT);
-        let room = Arc::clone(&self.room);
-        let spawned = thread::Builder::new()
-            .name("fake-pipeline".into())
-            .spawn(move || run(&tx, sink, &room));
-        match spawned {
-            Ok(_) => {
-                app.insert_resource(rx).insert_resource(confirmations);
-            }
-            // Without the receiver the bridge shows "disconnected" instead of crashing.
-            Err(err) => error!("could not start fake pipeline thread: {err}"),
-        }
+        spawn_demo(app.world_mut(), Arc::clone(&self.room));
     }
 }
 
@@ -94,6 +106,7 @@ fn run(tx: &PipelineSender, mut sink: DashboardSink, room: &VoxelGrid) {
                 // Alerts are never refused.
                 Err(SendError::Full(skipped)) => {
                     let kind = match *skipped {
+                        PipelineOutput::Frame { .. } => "frame",
                         PipelineOutput::Occupancy(_) => "occupancy",
                         PipelineOutput::Tracks(_) => "tracks",
                         PipelineOutput::Alert(_) => "alert",

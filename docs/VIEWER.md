@@ -1,97 +1,107 @@
-# Viewer structure
+# Connected Care viewer
 
-The viewer (`apps/viewer`, package `cc-viewer`) is the Bevy desktop app. It is split into plugins so that the floor plan, the panels and the data feed can be worked on separately.
+Run the native Bevy application from the repository root. Everything runs locally. The examples use synthetic data and their results are **simulator-verified**.
 
-## Plugins
+| Command | Input |
+| --- | --- |
+| `cargo run -p cc-viewer` | Continuous walking demo in `config/space.example.toml`. One track updates at 10 Hz, zone entries arrive every 5 s and possible falls every 17 s. |
+| `cargo run -p cc-viewer -- path/to/space.toml` | Same demo in a different configured space. |
+| `cargo run -p cc-viewer -- --pipeline config/ground-truth.example.toml` | The scripted walk through the local pipeline. Scene and space paths resolve relative to the pipeline file. This example uses a timer-based fake classifier, so the fall during walking is intentional. |
+| `cargo run -p cc-viewer -- --ground-truth config/viewer-walk.example.toml` | The 18-second walk from #96. It pauses for one second, walks at a steady pace and stops at the centre of a cell. `--ground-truth` is another name for `--pipeline`. |
+| `cargo run -p cc-viewer -- --pipeline config/plugins.example.toml` | The headless runner's short fake session. An optional positional space chooses the viewport when the pipeline does not specify one. |
+| `cargo run -p cc-viewer -- --layout crates/cc-sim/layouts/one-receiver.toml` | Overlay configured receivers on the plan. Can be combined with either input. This displays geometry only. The space still owns the access points. |
 
-| Module | Plugin | Responsibility | Extended by |
-| --- | --- | --- | --- |
-| `bridge.rs` | `BridgePlugin` | Receives demo or ground-truth output and exposes it to Bevy | Viewer pipeline integration |
-| `fake_source.rs` | `FakeSourcePlugin` | Supplies the default circular walking demo | Demo mode |
-| `ground_truth.rs` | (none) | Starts the scripted occupancy pipeline and owns its output queue | Room view (#27) |
-| `scene.rs` | `ScenePlugin` | Top-down camera, room outline and position markers | Room view (#27) |
-| `alert_log.rs` | `AlertLogPlugin` | The session's alerts, newest first, capped at 1000, with acknowledgement state | `cc-alerts` integration (#28) |
-| `dashboard_sink.rs` | (none) | `DashboardSink`, the `AlertSink` whose `Ok(())` means the alert panel has drawn the alert's row | Built by the viewer and handed to `cc-pipeline`, which wraps it in `cc_alerts::RetryingSink` (#42) |
-| `telemetry.rs` | `TelemetryPlugin` | Input and render frame rates; the 250 ms latency target | Pipeline latency metrics (#5) |
-| `ui.rs` | `UiPlugin` | 2D panels drawn with egui ([ADR 0004](adr/0004-viewer-ui-toolkit.md)): the floor plan legend with telemetry, and the alert feed (#30) | Zone editor (#29), heatmap (#31) |
+Scripted replay shows each capture once, at most one per render update, at the scene's capture rate. After a render stall it resumes in order instead of skipping captures, so the run can take longer than the scene. Ground-truth scenes use a floor at z = 0 m. A space that excludes that floor fails when the replay starts.
 
-From the repository root, run `cargo run -p cc-viewer` to render the room from
-`config/space.example.toml`. Pass a different file with
-`cargo run -p cc-viewer -- path/to/space.toml`. The viewer draws the configured
-room as a top-down plan with labelled access points and a faint voxel grid.
-Blue outlines mark occupied floor cells, including partial cells along the room
-edges. Occupied voxels stacked at the same x/y location share one outline. Scroll
-or pinch over the map to zoom, drag to pan, and use **Fit** in the Floor plan
-panel to restore the starting view.
-Fine grids show every few voxel boundaries to keep the room readable. The person marker follows
-the first occupancy centroid from the demo feed and hides if the feed
-disconnects. The demo uses the same config as the floor plan and limits
-each queued occupancy grid to 256 KiB of cell data.
+A completed pipeline leaves the final frame labelled **Replay complete** for inspection. A failed replay shows **Replay failed** in the header, with the reason on hover, and clears positions. An unexpected disconnect clears live positions and raises a technical alert. Restart the viewer for a new session. Acknowledgements and alert history stay in memory.
 
-To display the simulator's scripted occupancy through the headless pipeline, run
-`cargo run -p cc-viewer -- --ground-truth config/viewer-walk.example.toml`.
-The viewer uses the room config and scene selected by that file. Playback starts
-when the viewer first polls the feed. The example captures at 30 Hz. The viewer
-presents at most one capture per render update and resumes in order after a
-render stall, which can extend the wall-clock runtime. It holds the final pose
-after the scene finishes. Ground-truth scenes use a floor at `z = 0` metres.
-A replay failure is shown in the Floor plan panel, with the reason on hover.
-The 18-second viewer example pauses for one second before walking at a steady
-pace, then stops at the centre of a cell. The original four-second walk is
-available through `config/ground-truth.example.toml`. Copy the viewer config and change its
-`scene` path to play a different route, for example
-`../crates/cc-sim/scenes/two-occupants.toml`.
-Track labels use the scene's scripted occupant IDs. Each trail shows up to one
-second of recent floor positions, capped at 32 points. A stationary track's
-trail disappears as its old positions expire. At the end of replay the viewer
-clears the trails and keeps the final markers and labels. These tracks are
-scripted for the demo. The actual tracker and alert integration are separate work.
+## Using the dashboard
 
-## How data reaches the app
+- **Care** shows current information, the plan and the alert rail. **Engineering** adds telemetry, pointer coordinates, receiver information and the shared colour scale. Both modes share the same session.
+- Use **View → Scenario** to switch between the walking demo, the `--pipeline` file and the `cc-sim` example scenes (walk, long walk, sit down, fall, two occupants) without rebuilding or restarting. **Restart scenario** replays the current one. Each switch starts a new session: positions, trails, alerts and counters are cleared. The example scenes are built into the viewer and replay in the room on screen, with the threshold fall classifier from `config/viewer-walk.example.toml`. They were written for `config/space.example.toml`; an example that would leave a custom room is greyed out, and hovering it says why. Scripted replay also limits each grid to 4 MiB of cells, so a space the headless runner accepts may need a larger voxel size in the viewer.
+- Use **View** to toggle panels. In a narrow window the last requested side remains visible. Widening the window restores both sides. Short windows let you expand Telemetry and return through Alerts. The bell jumps to open alerts even from an expanded map.
+- Click a track or device on the plan or in the left panel to focus it. Click again or double-click the plan to fit the room. Scroll to zoom at the pointer and drag to pan. The layers menu toggles the grid, occupied cells, labels and trails. Occupied cells shade each floor cell with an occupied voxel at any height, clipped at the room edge. The expand button temporarily hides the side panels.
+- **Open** lists alerts requiring acknowledgement. **All alerts** also shows acknowledged cards. Open falls come first, then zone entries and technical conditions, newest first in each group. The actions menu can acknowledge medium and low alerts together.
+- **Dismiss for now**, Escape and **Show alerts** leave a possible fall open. **Acknowledge** marks that individual event as seen. It makes no claim about the person's condition.
 
+## Data flow and plugins
+
+| Module | Responsibility |
+| --- | --- |
+| `fake_source.rs` | `FakeSourcePlugin` sends demo occupancy, tracks and unique alert IDs. |
+| `scenario.rs` | `ScenarioPlugin` stops the current producer, clears the session and starts the scenario chosen in the View menu. |
+| `pipeline_source.rs` | Loads the runner's configuration. Scripted replay starts `spawn_ground_truth` after the first render, with the simulator's real-time pacing. A worker consumes the ordered output and stops the pipeline on exit. |
+| `bridge.rs` | `BridgePlugin` drains bounded state updates and a separate alert lane in PreUpdate. `LatestOccupancy`, `LatestTracks`, `BridgeStats` and `AlertReceived` are shared with the other plugins. |
+| `dashboard_sink.rs` | `DashboardSink` waits on the producer thread for a matching display confirmation. |
+| `alert_log.rs`, `alarms.rs` | `AlertLogPlugin` keeps one bounded history, deduplicates retries, groups technical conditions and tracks acknowledgement separately from display. |
+| `telemetry.rs` | `TelemetryPlugin` measures input frames independently of Bevy's render rate. |
+| `scene.rs` | `ScenePlugin` owns room geometry, device positions, tracks and display-only interpolation. |
+| `theme.rs` | `ThemePlugin` loads tokens and installs the fonts and egui style. |
+| `ui/` | `UiPlugin` owns the camera and the egui pass. One module per panel, following [ADR 0004](adr/0004-viewer-ui-toolkit.md) and [ADR 0007](adr/0007-viewer-design-system.md). |
+
+### Timing and delivery
+
+For the walking demo, the bridge measures elapsed time from the session start plus each event's timestamp. Pipeline frames and their alerts share the frame's `ingested_at` instant. The dashboard measures through arrival at the bridge. The headless runner reports its own stage timings through the configured sink. The dashboard consumes the output separately. An unknown measurement displays a dash. Engineering shows dropped updates, current frame latency and the session's worst alert latency against the 250 ms target.
+
+A full state queue counts skipped updates. Scripted replay waits for room instead, so it skips none. The demo allows 256 updates with at most 256 KiB of cell data per grid. The pipeline adapter queues four complete frames, each pairing tracks with occupancy. Scripted grids are limited to 4 MiB apiece to respect the combined 64 MiB cell budget. Alerts have their own unbounded channel. Each pass handles at most 1,024 items per lane.
+
+The rail lays out only visible rows of the 1,000-entry session history. Acknowledged entries are evicted first, then routine events before open falls. A retry of a retained ID keeps its acknowledgement. The sink succeeds only after a visible card title is drawn on a retained egui pass. A closed rail fails immediately. A filtered or scrolled-out card cannot confirm delivery and the default timeout is 100 ms. In either case the alert is still logged. Seeing the pop-up alone does not confirm the rail.
+
+### Coordinates and animation
+
+Project coordinates are in metres with z up ([ADR 0002](adr/0002-shared-data-contracts.md)). The plan subtracts the configured origin, maps project x to screen right and project y to screen up, and clips the plan and its labels to the same central panel. The current plan is top-down. The orbit view belongs to #27. Occupancy over time (#31) is not built, so the viewer shows no heatmap or heatmap scale.
+
+A reactive window wakes for input and requests updates at approximately 60 Hz while focused and 30 Hz in the background. Track markers interpolate between measured positions without extrapolation. Long gaps, corrections and restarts reset the trail. Numeric positions, alarm timing and the session clock always use the source readings. Reduced motion disables interpolation and UI transitions and keeps urgent outlines steady.
+
+## Design system
+
+The defaults follow the light blueprint palette from the Connected Care Figma page “Polished · 1920 × 1080”. Inter Regular and SemiBold ship under the SIL Open Font License in `apps/viewer/assets/fonts/`. The default egui fonts provide fallback glyphs. Live telemetry uses monospace with units.
+
+### Tokens
+
+| Group | Tokens | Used for |
+| --- | --- | --- |
+| `surface` | `canvas`, `panel`, `raised`, `shadow` | Map background, panels and the room floor, information lists, shadow base |
+| `line` | `subtle`, `strong` | Hairlines and the voxel grid, room outline |
+| `text` | `primary`, `muted`, `on_accent` | Body text, labels, text on filled buttons |
+| `accent` | `selection`, `tint`, `soft` | Buttons, selections and pressed states |
+| `marker` | `access_point`, `receiver`, `person` | Map markers |
+| `alarm` | `high`, `high_soft`, `high_line`, `medium`, `low` | Alarm priorities |
+| `status` | `ok`, `warning` | Healthy and degraded conditions |
+| `size` | `body`, `spacing`, `radius`, `left_panel_width`, `right_panel_width` | Type scale (13 / 14 / 16 / 20 / 24 / 28 at body 14), 4-point spacing grid, corners, panel widths |
+| `behaviour` | `flash_hz`, `reduced_motion`, `motion_ms`, `trail_frames`, `grid_every` | Alarm flashing, track trails, voxel grid density |
+
+Track colours come from the Okabe–Ito palette by track ID (`theme::track_colour`). There is no heatmap colour scale yet: the occupancy heatmap (#31) adds its colour scale, token and legend together with the layer that uses them.
+
+### Rules
+
+- Add colours only in `theme.rs`. The workspace `clippy.toml` disallows raw egui and Bevy colour constructors elsewhere.
+- Check normal text at 4.5:1 and meaningful icons and marker outlines at 3:1. `Theme::contrast_checks` supplies the tests and live contrast checks. Each priority has its own icon and label. Controls target at least 24 × 24 logical points.
+- Use the shared typography, spacing, radius, shadow and motion helpers. The default body is 14 points, spacing unit 8, radius 8 and preferred side widths 320. Smaller screens reserve space for the plan.
+
+| Priority | Trigger | Appearance |
+| --- | --- | --- |
+| High | Possible fall | Red warning triangle and a care dialog. The outline flashes at 2 Hz by default, capped at 3 Hz until acknowledgement. |
+| Medium | Zone entry | Blue entry icon and steady card. |
+| Low | Disconnect, dropped updates or latency over 250 ms | Information icon and descriptive text. Repeated drops are grouped. |
+
+The priority scheme takes inspiration from IEC 60601-1-8. No medical certification is claimed.
+
+### Local theme and F12
+
+A missing `config/viewer-theme.toml` uses the defaults. A partial file overrides only its supplied values. Unknown tokens, invalid colours or out-of-range values restore the defaults and show **Theme file invalid** in the header. Hover for the reason or click to open tuning.
+
+```toml
+[behaviour]
+reduced_motion = true
+trail_frames = 20
 ```
-pipeline thread                                Bevy app (one pass per rendered frame)
-PipelineSender --[state: bounded channel]--+--> drain_pipeline --> LatestOccupancy, LatestTracks  (resources)
-               --[alerts: own channel]-----+                   --> AlertReceived                  (message per alert)
-                                                               --> BridgeStats                    (received, dropped, connected)
-```
 
-- The producer runs on its own thread and calls `PipelineSender::send`, which never blocks. It sends on two lanes:
-  - **State** (occupancy and tracks) uses a bounded channel. If it is full, the update is counted in `BridgeStats::dropped` and handed back in `SendError::Full`, so the producer can retry or let it go.
-  - **Alerts** use their own unbounded channel, so a busy state lane can never push an alert out.
-- `drain_pipeline` runs in `PreUpdate`, takes everything waiting without blocking, and updates the resources and messages above before other systems run.
-- Occupancy and tracks keep only the latest value. Every alert is delivered as an `AlertReceived` message: alerts are never dropped by the bridge, and if more arrive than one frame handles, the rest wait for the next frame.
-- Other plugins read only these resources and messages. They do not know about threads or channels.
+Press **F12** or choose **View → Theme tuning**. Edits preview immediately. **Save** writes only the ignored local TOML file. **Reload** reads it back. **Figma defaults** restores the built-in values in memory.
 
-## Latency
+## Adding a panel
 
-Pipeline timestamps count nanoseconds from the session's first capture, not wall-clock time. The producer calls `PipelineSender::start_session` with the `Instant` of that first capture, and the bridge then measures end-to-end latency as the time from an item's timestamp to its arrival in the viewer:
-
-- `BridgeStats::state_latency` for the most recent occupancy or track update.
-- `AlertReceived::latency` for each alert, kept on its entry in the alert log.
-
-Until `start_session` is called, latency shows as unknown. The fake source sends each tick at its scheduled time, so its latency does not drift. Latency measured with the fake source is simulator-verified only; the real end-to-end figure comes with `cc-pipeline` (#5).
-
-`cc-pipeline` stamps each frame with `ingested_at`, the `Instant` its source received the frame, and measures its own latency from it (see `docs/PIPELINE.md`). The viewer leaves latency blank for ground-truth playback.
-
-The telemetry shows each latency in green with "(within target)" or in amber with "(over target)", so the result does not depend on colour alone. Red is used only for possible falls.
-
-## Adding a feature
-
-- New visuals: add a plugin (or systems in `ScenePlugin`) that reads `LatestOccupancy` or `LatestTracks`.
-- New panels: add a system to `UiPlugin` in the `EguiPrimaryContextPass` schedule.
-- Delivering alerts: the viewer builds a `DashboardSink` (it needs the viewer's end of the bridge) and hands it to the pipeline, which publishes through it from a pipeline thread. `publish` returns `Ok(())` only once the alert panel has drawn the alert's row: the window open and not collapsed, the row scrolled into view and not hidden by the "Unacknowledged only" filter. If the panel is collapsed, `publish` fails at once without waiting, so it adds no latency, but the alert is still logged for when the panel is opened. If the panel is open but does not draw the row in time (100 ms by default), `publish` fails so the caller can retry. A resent alert is not shown twice.
-- Reacting to alerts: read `MessageReader<AlertReceived>`, or read the `AlertLog` resource for the session's history.
-
-## Coordinates
-
-The project frame (ADR 0002) is z-up; Bevy is y-up. The floor plan subtracts the configured room origin and displays project x to
-the right and y upwards. Access points and person positions are projected onto
-the plan using their horizontal coordinates.
-
-## Selecting the viewer feed
-
-The demo uses `FakeSourcePlugin` and `bridge::channel()`. Ground-truth mode starts
-`cc-pipeline` and drains its bounded output queue directly in the bridge. Both
-feeds update `LatestOccupancy`, so the position marker uses the same rendering
-system in either mode.
+1. Add a `PanelId`, title and entry in `PanelId::ALL`. Add the default visibility and toggle logic in `PanelVisibility`. The View menu uses this list.
+2. Implement the panel in `apps/viewer/src/ui/<panel>.rs`. Read bridge resources and the shared `Theme`. Keep input and blocking work outside the UI pass.
+3. Allocate its space before `CentralPanel` in `ui::dashboard`. Give scrolling views and actions stable IDs and preserve the user's panel choices when resizing.
+4. Add a headless interaction test in `ui/interaction_tests.rs`. Check keyboard operation, reduced motion, long labels and the 640 × 480 window as well as the normal size.

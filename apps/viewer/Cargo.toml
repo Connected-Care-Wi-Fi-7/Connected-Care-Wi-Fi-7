@@ -13,3 +13,5 @@ cc-core.workspace = true
 cc-mapping.workspace = true
 cc-pipeline.workspace = true
 cc-sim.workspace = true
+serde.workspace = true
+toml.workspace = true

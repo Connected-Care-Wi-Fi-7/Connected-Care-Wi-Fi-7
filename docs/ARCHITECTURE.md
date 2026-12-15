@@ -22,7 +22,7 @@ crates/cc-pipeline  wires stages with channels, per-stage latency metrics (headl
 apps/viewer         Bevy app: 3D view, zone editor, alert panel
 ```
 
-The current workspace has `cc-core`, `cc-sim`, `cc-mapping`, `cc-pipeline`, and `cc-viewer`. The simulator provides scripted CSI through `CsiSource`. `cc-pipeline` runs the stages on threads joined by channels, with fake stages for now, and reports per-stage and end-to-end latency. The viewer uses its own fake producer by default. In `--ground-truth` mode it plays scripted occupancy and tracks from `cc-pipeline`, using the same scene and space loader as the headless runner. [Simulator guide](SIMULATOR.md) · [Pipeline guide](PIPELINE.md) · [Viewer guide](VIEWER.md)
+The simulator provides scripted CSI through `CsiSource`. `cc-pipeline` runs the stages on threads joined by channels, with fake stages for now, and reports per-stage and end-to-end latency. The viewer runs a continuous walking demo by default. Pass `--pipeline` (or `--ground-truth`) and a local configuration file to consume the runner's frame and alert outputs, loaded with the same scene and space loader as the headless runner. [Simulator guide](SIMULATOR.md) · [Pipeline guide](PIPELINE.md) · [Viewer guide](VIEWER.md)
 
 ## Data flow
 

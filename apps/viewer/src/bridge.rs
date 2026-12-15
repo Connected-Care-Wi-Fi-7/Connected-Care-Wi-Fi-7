@@ -1,6 +1,6 @@
 //! Pipeline bridge: moves `cc-core` output from pipeline threads into Bevy.
 //!
-//! The viewer's fake producer sends
+//! The walking demo or a configured `cc-pipeline` session sends
 //! [`PipelineOutput`] values through two lanes:
 //!
 //! - **State** (occupancy and tracks) uses a bounded channel. Only the newest
@@ -12,28 +12,23 @@
 //! blocking and exposes it as resources (latest state) and messages (every
 //! alert). Other plugins read only those, so they never deal with threads or
 //! channels.
-//! The ground-truth mode drains the bounded `cc-pipeline` output queue directly
-//! and updates the same occupancy resource.
 //!
 //! Timestamps count nanoseconds from the session's first capture. The producer
 //! calls [`PipelineSender::start_session`] with the wall-clock instant of that
 //! capture, so the viewer can measure end-to-end latency: how long after an
 //! event happened it reached the viewer.
 //!
-//! `start_session` is for producers without their own latency clock, today the
-//! fake source. `cc-pipeline` already stamps each frame with `ingested_at`, the
-//! `Instant` its source received the frame, and measures latency from it.
-//! Ground-truth mode leaves viewer latency unset for the scripted demo.
+//! `start_session` is for the walking demo. Pipeline frames carry their own
+//! `ingested_at` clock, shared with the corresponding alerts.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use cc_core::{Alert, OccupancyFrame, Track};
-
-use crate::{ground_truth::GroundTruthFeed, track_trails::TrackTrails};
 
 /// How many state updates the channel holds before the producer starts dropping.
 pub const CHANNEL_CAPACITY: usize = 256;
@@ -45,6 +40,16 @@ const MAX_OUTPUTS_PER_FRAME: usize = 1024;
 /// One item of pipeline output, as delivered to the viewer.
 #[derive(Debug, Clone)]
 pub enum PipelineOutput {
+    /// A complete pipeline frame. Queue occupancy and tracks together so a
+    /// full queue cannot update one without the other.
+    Frame {
+        /// Occupancy for this capture.
+        occupancy: OccupancyFrame,
+        /// Tracks at this same instant.
+        tracks: Vec<Track>,
+        /// Pipeline clock origin for this frame.
+        ingested_at: Instant,
+    },
     /// A new occupancy estimate.
     Occupancy(OccupancyFrame),
     /// The current set of tracks, replacing the previous set.
@@ -67,7 +72,8 @@ pub enum SendError {
 #[derive(Debug, Clone)]
 pub struct PipelineSender {
     state: SyncSender<PipelineOutput>,
-    alerts: Sender<Alert>,
+    alerts: Sender<(Alert, Option<Instant>)>,
+    replay: Arc<Mutex<ReplayStatus>>,
     dropped: Arc<AtomicU64>,
     session_start: Arc<OnceLock<Instant>>,
 }
@@ -77,10 +83,69 @@ impl PipelineSender {
     /// machine's clock. Only the first call has an effect. Until it is called,
     /// the viewer reports latency as unknown.
     ///
-    /// Used by the viewer's fake producer, which supplies its own session clock.
+    /// Only for producers without a latency clock of their own, such as the
+    /// fake source. Configured pipeline frames use their ingestion instants.
     pub fn start_session(&self, first_capture: Instant) {
         // A second session start is ignored: the first defines time zero.
         let _ = self.session_start.set(first_capture);
+    }
+
+    /// Marks a configured pipeline session, so the interface can tell it
+    /// apart from the walking demo.
+    pub(crate) fn begin_replay(&self) {
+        self.set_replay(ReplayStatus::Playing);
+    }
+
+    /// A completed replay can keep its last frame on screen. An unexpected
+    /// disconnect must clear it and trigger a technical alarm.
+    pub(crate) fn finish(&self) {
+        self.set_replay(ReplayStatus::Finished);
+    }
+
+    /// A failed replay clears its positions and shows the reason.
+    pub(crate) fn fail(&self, reason: String) {
+        self.set_replay(ReplayStatus::Failed(reason));
+    }
+
+    fn set_replay(&self, status: ReplayStatus) {
+        if let Ok(mut replay) = self.replay.lock() {
+            *replay = status;
+        }
+    }
+
+    /// Send an alert with the clock of its originating frame if available.
+    pub(crate) fn send_alert(
+        &self,
+        alert: Alert,
+        ingested_at: Option<Instant>,
+    ) -> Result<(), SendError> {
+        self.alerts
+            .send((alert, ingested_at))
+            .map_err(|_| SendError::Disconnected)
+    }
+
+    /// Waits for room in the state lane instead of dropping, so scripted
+    /// replay shows every capture in order. Gives up once `cancelled` is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SendError::Disconnected`] when the viewer has gone away or
+    /// the wait was cancelled.
+    pub(crate) fn send_in_order(
+        &self,
+        mut output: PipelineOutput,
+        cancelled: &AtomicBool,
+    ) -> Result<(), SendError> {
+        loop {
+            match self.state.try_send(output) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(back)) if !cancelled.load(Ordering::Acquire) => {
+                    output = back;
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => return Err(SendError::Disconnected),
+            }
+        }
     }
 
     /// Sends without blocking. Alerts always go through; a state update is
@@ -92,7 +157,7 @@ impl PipelineSender {
     /// [`SendError::Disconnected`] when the viewer has gone away.
     pub fn send(&self, output: PipelineOutput) -> Result<(), SendError> {
         if let PipelineOutput::Alert(alert) = output {
-            return self.alerts.send(alert).map_err(|_| SendError::Disconnected);
+            return self.send_alert(alert, None);
         }
         match self.state.try_send(output) {
             Ok(()) => Ok(()),
@@ -110,30 +175,78 @@ impl PipelineSender {
 pub struct PipelineReceiver {
     // `Receiver` is not `Sync`; the mutexes make it usable as a resource.
     state: Mutex<Receiver<PipelineOutput>>,
-    alerts: Mutex<Receiver<Alert>>,
+    alerts: Mutex<Receiver<(Alert, Option<Instant>)>>,
+    replay: Arc<Mutex<ReplayStatus>>,
     dropped: Arc<AtomicU64>,
     session_start: Arc<OnceLock<Instant>>,
+    playback: Mutex<Option<PlaybackSchedule>>,
+}
+
+impl PipelineReceiver {
+    /// Show at most one frame per render update, no faster than one per
+    /// `period`. Only for scripted replay; a live source shows the newest frame.
+    pub(crate) fn with_playback(self, period: Duration) -> Self {
+        Self {
+            playback: Mutex::new(Some(PlaybackSchedule {
+                period,
+                next_due: None,
+            })),
+            ..self
+        }
+    }
+}
+
+/// Scripted replay cadence on the viewer side.
+#[derive(Debug)]
+struct PlaybackSchedule {
+    period: Duration,
+    next_due: Option<Instant>,
+}
+
+impl PlaybackSchedule {
+    fn is_due(&self, now: Instant) -> bool {
+        self.next_due.is_none_or(|due| now >= due)
+    }
+
+    fn presented(&mut self, now: Instant) {
+        // Keep the cadence for ordinary render jitter. A longer stall resets
+        // the deadline so the viewer never races through queued captures.
+        let base = self
+            .next_due
+            .filter(|&due| now.saturating_duration_since(due) < self.period)
+            .unwrap_or(now);
+        self.next_due = Some(base + self.period);
+    }
 }
 
 /// Creates a connected sender and receiver. The state lane has
 /// [`CHANNEL_CAPACITY`] slots; the alert lane is unbounded.
 pub fn channel() -> (PipelineSender, PipelineReceiver) {
-    let (state_tx, state_rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
+    with_capacity(CHANNEL_CAPACITY)
+}
+
+/// Fewer slots for sources that produce larger occupancy grids.
+pub(crate) fn with_capacity(capacity: usize) -> (PipelineSender, PipelineReceiver) {
+    let (state_tx, state_rx) = mpsc::sync_channel(capacity);
     let (alert_tx, alert_rx) = mpsc::channel();
     let dropped = Arc::new(AtomicU64::new(0));
+    let replay = Arc::new(Mutex::new(ReplayStatus::Inactive));
     let session_start = Arc::new(OnceLock::new());
     (
         PipelineSender {
             state: state_tx,
             alerts: alert_tx,
+            replay: Arc::clone(&replay),
             dropped: Arc::clone(&dropped),
             session_start: Arc::clone(&session_start),
         },
         PipelineReceiver {
             state: Mutex::new(state_rx),
             alerts: Mutex::new(alert_rx),
+            replay,
             dropped,
             session_start,
+            playback: Mutex::new(None),
         },
     )
 }
@@ -156,15 +269,26 @@ pub struct AlertReceived {
     pub latency: Option<Duration>,
 }
 
-/// The scripted feed's lifecycle, independent of the default demo.
+/// What the connected producer is called in the interface.
+#[derive(Resource, Debug, Clone)]
+pub struct FeedName(pub &'static str);
+
+impl Default for FeedName {
+    fn default() -> Self {
+        Self("Pipeline")
+    }
+}
+
+/// The lifecycle of a configured pipeline session. The walking demo stays
+/// [`ReplayStatus::Inactive`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum ReplayStatus {
     /// The viewer is using its default demo feed.
     #[default]
     Inactive,
-    /// The script is playing.
+    /// The configured pipeline is running.
     Playing,
-    /// The script ended and the last frame is available.
+    /// The source ended and the last frame is available.
     Finished,
     /// The pipeline stopped with an error.
     Failed(String),
@@ -181,15 +305,15 @@ pub struct BridgeStats {
     pub dropped: u64,
     /// Whether a producer is still attached.
     pub connected: bool,
-    /// State of the scripted feed.
+    /// State of a configured pipeline session.
     pub replay: ReplayStatus,
     /// End-to-end latency of the most recent state update, or `None` if unknown.
     pub state_latency: Option<Duration>,
 }
 
 impl BridgeStats {
-    /// Whether the map should display the latest data, if any.
-    pub fn shows_occupancy(&self) -> bool {
+    /// A current frame or a clearly labelled final frame may be inspected.
+    pub fn positions_available(&self) -> bool {
         self.connected || self.replay == ReplayStatus::Finished
     }
 }
@@ -216,46 +340,62 @@ impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LatestOccupancy>()
             .init_resource::<LatestTracks>()
-            .init_resource::<TrackTrails>()
             .init_resource::<BridgeStats>()
+            .init_resource::<FeedName>()
             .add_message::<AlertReceived>()
             .add_systems(PreUpdate, drain_pipeline);
     }
 }
 
 /// Moves all waiting pipeline output into Bevy resources and messages.
-fn drain_pipeline(
+pub fn drain_pipeline(
     receiver: Option<Res<PipelineReceiver>>,
-    ground_truth: Option<NonSendMut<GroundTruthFeed>>,
     mut stats: ResMut<BridgeStats>,
     mut occupancy: ResMut<LatestOccupancy>,
     mut tracks: ResMut<LatestTracks>,
-    mut trails: ResMut<TrackTrails>,
     mut alerts: MessageWriter<AlertReceived>,
 ) {
-    if let Some(mut feed) = ground_truth {
-        drain_ground_truth(&mut feed, &mut stats, occupancy, tracks, trails);
-        return;
-    }
     let Some(receiver) = receiver else {
         stats.connected = false;
+        stats.replay = ReplayStatus::Inactive;
         return;
     };
     stats.dropped = receiver.dropped.load(Ordering::Relaxed);
     let (Ok(state_rx), Ok(alert_rx)) = (receiver.state.lock(), receiver.alerts.lock()) else {
         // Only possible if a panic occurred while a lock was held.
         stats.connected = false;
+        stats.replay = ReplayStatus::Failed("the bridge lock was poisoned".into());
         return;
     };
     let mut connected = true;
     let session_start = receiver.session_start.get();
     let now = Instant::now();
+    let mut playback = receiver.playback.lock().ok();
+    let mut schedule = playback.as_mut().and_then(|guard| (**guard).as_mut());
+    let state_budget = match &schedule {
+        Some(schedule) if !schedule.is_due(now) => 0,
+        _ => MAX_OUTPUTS_PER_FRAME,
+    };
 
-    for _ in 0..MAX_OUTPUTS_PER_FRAME {
+    for _ in 0..state_budget {
         match state_rx.try_recv() {
             Ok(output) => {
                 stats.received += 1;
                 match output {
+                    PipelineOutput::Frame {
+                        occupancy: frame,
+                        tracks: latest,
+                        ingested_at,
+                    } => {
+                        stats.frames += 1;
+                        stats.state_latency = Some(now.saturating_duration_since(ingested_at));
+                        occupancy.0 = Some(frame);
+                        tracks.0 = latest;
+                        if let Some(schedule) = schedule.as_mut() {
+                            schedule.presented(now);
+                            break;
+                        }
+                    }
                     PipelineOutput::Occupancy(frame) => {
                         stats.frames += 1;
                         stats.state_latency = latency_since(session_start, frame.timestamp, now);
@@ -265,7 +405,6 @@ fn drain_pipeline(
                         if let Some(newest) = latest.iter().map(|t| t.timestamp).max() {
                             stats.state_latency = latency_since(session_start, newest, now);
                         }
-                        trails.record(&latest);
                         tracks.0 = latest;
                     }
                     // `send` routes alerts to their own lane; handle one here anyway.
@@ -285,69 +424,36 @@ fn drain_pipeline(
 
     for _ in 0..MAX_OUTPUTS_PER_FRAME {
         match alert_rx.try_recv() {
-            Ok(alert) => {
+            Ok((alert, ingested_at)) => {
                 stats.received += 1;
-                let latency = latency_since(session_start, alert.timestamp, now);
+                let latency = ingested_at
+                    .map(|at| now.saturating_duration_since(at))
+                    .or_else(|| latency_since(session_start, alert.timestamp, now));
                 alerts.write(AlertReceived { alert, latency });
             }
-            Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Disconnected) => {
-                connected = false;
-                break;
-            }
+            // Both lanes close together. Only the state lane decides, once
+            // its queued frames have been shown.
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
         }
     }
 
     stats.connected = connected;
-}
-
-fn drain_ground_truth(
-    feed: &mut GroundTruthFeed,
-    stats: &mut BridgeStats,
-    mut occupancy: ResMut<LatestOccupancy>,
-    mut tracks: ResMut<LatestTracks>,
-    mut trails: ResMut<TrackTrails>,
-) {
-    if !feed.is_running() {
-        return;
-    }
-    stats.connected = true;
-    stats.replay = ReplayStatus::Playing;
-    let now = Instant::now();
-    for _ in 0..MAX_OUTPUTS_PER_FRAME {
-        match feed.try_recv(now) {
-            Ok(cc_pipeline::PipelineOutput::Frame {
-                occupancy: frame,
-                tracks: frame_tracks,
-                ..
-            }) => {
-                stats.received += 1;
-                stats.frames += 1;
-                trails.record(&frame_tracks);
-                tracks.0 = frame_tracks;
-                occupancy.0 = Some(frame);
-                break;
-            }
-            // The walking demo's fake classifier can raise timer-based alerts.
-            // Alert integration is tracked separately in #80.
-            Ok(cc_pipeline::PipelineOutput::Alert(_)) => {}
-            Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Disconnected) => {
-                stats.connected = false;
-                if let Some(result) = feed.finish() {
-                    stats.replay = match result {
-                        Ok(_) => ReplayStatus::Finished,
-                        Err(error) => {
-                            error!("ground-truth pipeline stopped: {error}");
-                            occupancy.0 = None;
-                            tracks.0.clear();
-                            ReplayStatus::Failed(error.to_string())
-                        }
-                    };
-                    trails.clear();
-                }
-                break;
-            }
+    let replay = receiver
+        .replay
+        .lock()
+        .map(|status| status.clone())
+        .unwrap_or_else(|_| ReplayStatus::Failed("the replay state was poisoned".into()));
+    stats.replay = match replay {
+        // Queued frames are still playing. Show them before the outcome.
+        ReplayStatus::Finished | ReplayStatus::Failed(_) if connected => ReplayStatus::Playing,
+        other => other,
+    };
+    if matches!(stats.replay, ReplayStatus::Failed(_)) {
+        if occupancy.0.is_some() {
+            occupancy.0 = None;
+        }
+        if !tracks.0.is_empty() {
+            tracks.0.clear();
         }
     }
 }
@@ -386,6 +492,150 @@ mod tests {
             track_id: Some(1),
             zone_id: None,
         }
+    }
+
+    #[test]
+    fn pipeline_frames_keep_their_clock_and_end_normally() {
+        let (mut app, tx) = test_app();
+        let first = Instant::now() - Duration::from_millis(370);
+        let frame = OccupancyFrame {
+            timestamp: 9_700_000_000,
+            centroids: vec![],
+            grid: cc_core::OccupancyGrid {
+                origin: [0.; 3],
+                dimensions: [1; 3],
+                extent: [1.; 3],
+                voxel_size: [1.; 3],
+                cells: vec![cc_core::OccupancyState::Empty],
+            },
+        };
+        tx.send(PipelineOutput::Frame {
+            occupancy: frame,
+            tracks: vec![track(13)],
+            ingested_at: first,
+        })
+        .unwrap();
+        tx.send_alert(alert(5), Some(first)).unwrap();
+        tx.finish();
+        drop(tx);
+        app.update();
+        let stats = app.world().resource::<BridgeStats>();
+        assert!(stats.replay == ReplayStatus::Finished && !stats.connected);
+        assert!(stats.positions_available());
+        assert_eq!(stats.frames, 1);
+        assert!(stats.state_latency.unwrap() >= Duration::from_millis(370));
+        assert_eq!(app.world().resource::<LatestTracks>().0[0].id, 13);
+        let messages = app.world().resource::<Messages<AlertReceived>>();
+        let mut cursor = messages.get_cursor();
+        let incoming = cursor.read(messages).next().unwrap();
+        assert_eq!(incoming.latency, stats.state_latency);
+    }
+
+    fn frame(timestamp: u64) -> PipelineOutput {
+        PipelineOutput::Frame {
+            occupancy: OccupancyFrame {
+                timestamp,
+                centroids: vec![],
+                grid: cc_core::OccupancyGrid {
+                    origin: [0.; 3],
+                    dimensions: [1; 3],
+                    extent: [1.; 3],
+                    voxel_size: [1.; 3],
+                    cells: vec![cc_core::OccupancyState::Empty],
+                },
+            },
+            tracks: vec![track(timestamp)],
+            ingested_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn playback_preserves_cadence_and_recovers_after_a_stall() {
+        let start = Instant::now();
+        let period = Duration::from_millis(33);
+        let mut schedule = PlaybackSchedule {
+            period,
+            next_due: None,
+        };
+        schedule.presented(start);
+        assert!(!schedule.is_due(start + Duration::from_millis(32)));
+        schedule.presented(start + Duration::from_millis(36));
+        assert!(schedule.is_due(start + period * 2));
+
+        let resumed = start + Duration::from_millis(300);
+        assert!(schedule.is_due(resumed));
+        schedule.presented(resumed);
+        assert!(!schedule.is_due(resumed + Duration::from_millis(16)));
+        assert!(schedule.is_due(resumed + period));
+    }
+
+    #[test]
+    fn scripted_replay_shows_every_frame_in_order_and_a_live_feed_the_newest() {
+        let mut app = App::new();
+        app.add_plugins(BridgePlugin);
+        let (tx, rx) = with_capacity(2);
+        app.insert_resource(rx.with_playback(Duration::from_millis(1)));
+        let cancelled = AtomicBool::new(false);
+        let producer = thread::spawn(move || {
+            for timestamp in 1..=4 {
+                tx.send_in_order(frame(timestamp), &cancelled).unwrap();
+            }
+        });
+        let mut shown = Vec::new();
+        while shown.len() < 4 {
+            app.update();
+            let tracks = &app.world().resource::<LatestTracks>().0;
+            if let Some(track) = tracks.first()
+                && shown.last() != Some(&track.id)
+            {
+                shown.push(track.id);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        producer.join().unwrap();
+        assert_eq!(shown, [1, 2, 3, 4]);
+        assert_eq!(app.world().resource::<BridgeStats>().dropped, 0);
+
+        let (mut live, tx) = test_app();
+        for timestamp in 1..=3 {
+            tx.send(frame(timestamp)).unwrap();
+        }
+        live.update();
+        assert_eq!(live.world().resource::<LatestTracks>().0[0].id, 3);
+    }
+
+    #[test]
+    fn cancelled_ordered_send_stops_waiting() {
+        let (tx, _rx) = with_capacity(1);
+        let cancelled = AtomicBool::new(false);
+        tx.send_in_order(frame(1), &cancelled).unwrap();
+        cancelled.store(true, Ordering::Release);
+        assert!(matches!(
+            tx.send_in_order(frame(2), &cancelled),
+            Err(SendError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn failed_replay_clears_positions_and_keeps_the_reason() {
+        let (mut app, tx) = test_app();
+        tx.begin_replay();
+        tx.send(PipelineOutput::Tracks(vec![track(4)])).unwrap();
+        app.update();
+        assert_eq!(
+            app.world().resource::<BridgeStats>().replay,
+            ReplayStatus::Playing
+        );
+        tx.fail("occupant 4 left the grid".into());
+        drop(tx);
+        app.update();
+        let stats = app.world().resource::<BridgeStats>();
+        assert!(!stats.positions_available());
+        assert!(
+            matches!(&stats.replay, ReplayStatus::Failed(reason) if reason.contains("occupant 4"))
+        );
+        assert!(app.world().resource::<LatestOccupancy>().0.is_none());
+        assert!(app.world().resource::<LatestTracks>().0.is_empty());
     }
 
     #[test]
