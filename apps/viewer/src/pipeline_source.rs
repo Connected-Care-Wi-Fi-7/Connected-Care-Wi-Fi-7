@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use bevy::prelude::{
     App, IntoScheduleConfigs, Local, Plugin, PreUpdate, Resource, World, error, info, warn,
 };
@@ -50,9 +50,13 @@ impl Launch {
                 source,
                 space,
                 ..
-            } => {
-                cc_pipeline::spawn_ground_truth(&config, &FakeOptions::default(), *source, &space)?
-            }
+            } => cc_pipeline::spawn_ground_truth(&config, &FakeOptions::default(), *source, &space)
+                .with_context(|| {
+                    format!(
+                        "the viewer limits scripted replay to {} MiB of cells per grid",
+                        space.max_grid_bytes / (1024 * 1024)
+                    )
+                })?,
             Self::Stages(stages, options) => cc_pipeline::spawn(stages, options)?,
         })
     }
@@ -63,6 +67,16 @@ struct Prepared(Launch, bridge::PipelineSender);
 /// Plug-in choices for the built-in example scenes. The threshold classifier
 /// raises a possible fall from the scripted fall.
 const EXAMPLE_PLUGINS: &str = include_str!("../../../config/viewer-walk.example.toml");
+
+/// Cell memory per grid in scripted replay. The factory budgets 11 grids;
+/// four more queued by the viewer and one on screen keep the total cell data
+/// within 64 MiB. A space the headless runner accepts can exceed this.
+const VIEWER_MAX_GRID_BYTES: usize = 4 * 1024 * 1024;
+
+/// The update pass that starts a queued pipeline. Pass 1 draws the first
+/// frame and pass 2 uploads the fonts it laid out, so GPU start-up is never
+/// counted as frame delay.
+const START_PASS: u8 = 3;
 
 /// Starts queued pipelines once the window has drawn, so GPU initialisation
 /// time is never counted as a frame delay.
@@ -107,8 +121,9 @@ pub(crate) fn load(
         )?;
         (space, launch, "Scripted replay")
     } else {
-        let space =
-            SpaceConfig::load(space.unwrap_or_else(|| Path::new("config/space.example.toml")))?;
+        let path = space.unwrap_or_else(|| Path::new("config/space.example.toml"));
+        let space = SpaceConfig::load(path)
+            .with_context(|| format!("could not load space config {}", path.display()))?;
         let stages = cc_pipeline::build_stages(&config, &FakeOptions::default())?;
         (
             space,
@@ -134,9 +149,14 @@ fn prepare_scripted(
     rate_hz: u64,
     seed: u64,
 ) -> Result<(SpaceConfig, Launch)> {
-    // The factory budgets 11 grids. Allow four more queued by the viewer
-    // and one on screen while keeping total cell data within 64 MiB.
-    space.max_grid_bytes = space.max_grid_bytes.min(4 * 1024 * 1024);
+    if space.max_grid_bytes > VIEWER_MAX_GRID_BYTES {
+        info!(
+            "limiting scripted replay to {} MiB of cells per grid (space allows {} bytes)",
+            VIEWER_MAX_GRID_BYTES / (1024 * 1024),
+            space.max_grid_bytes
+        );
+        space.max_grid_bytes = VIEWER_MAX_GRID_BYTES;
+    }
     // The clock starts at the first poll, after the window has drawn.
     let source = SimulatedSource::new(scene, rate_hz, seed)?.with_pacing(Pacing::RealTime);
     let launch = Launch::Scripted {
@@ -185,7 +205,7 @@ pub(crate) fn fail(world: &mut World, name: &'static str, reason: String) {
 
 fn after_initial_render(mut pass: Local<u8>) -> bool {
     *pass = pass.saturating_add(1);
-    *pass >= 3
+    *pass >= START_PASS
 }
 
 #[derive(Resource)]
@@ -366,13 +386,32 @@ mod tests {
         space.validate().unwrap();
         let scene = Scene::from_toml("duration_ms = 1\noccupants = []").unwrap();
         let mut app = replay_app(scene, space);
-        for _ in 0..3 {
+        for _ in 0..START_PASS {
             app.update();
         }
         let stats = app.world().resource::<BridgeStats>();
         assert!(!stats.connected);
         assert!(
             matches!(&stats.replay, ReplayStatus::Failed(reason) if reason.contains("floor at z = 0 m"))
+        );
+    }
+
+    #[test]
+    fn replay_error_names_the_viewer_grid_limit() {
+        // About 6 MB of cells: within the space's own limit, over the viewer's.
+        let mut space = example_space();
+        space.voxel_size = 0.02;
+        space.validate().unwrap();
+        let scene = Scene::from_toml("duration_ms = 1\noccupants = []").unwrap();
+        let mut app = replay_app(scene, space);
+        for _ in 0..START_PASS {
+            app.update();
+        }
+        let stats = app.world().resource::<BridgeStats>();
+        assert!(
+            matches!(&stats.replay, ReplayStatus::Failed(reason) if reason.contains("viewer limits scripted replay to 4 MiB")),
+            "{:?}",
+            stats.replay
         );
     }
 
