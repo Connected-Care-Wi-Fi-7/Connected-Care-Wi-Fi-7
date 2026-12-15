@@ -17,7 +17,7 @@ id = "rx1"
 position = [4.0, 0.0, 1.0]
 [receivers.antennas]
 count = 2
-spacing_m = 0.025
+spacing_m = 0.02
 orientation_deg = 90
 "#;
 
@@ -68,7 +68,7 @@ fn fixed_seed_runs_repeat_and_chain_zero_matches_a_single_antenna_receiver() {
     let (session, first) = layout_frames(LAYOUT, 42);
     let (_, second) = layout_frames(LAYOUT, 42);
     let single_text = LAYOUT.replace(
-        "[receivers.antennas]\ncount = 2\nspacing_m = 0.025\norientation_deg = 90\n",
+        "[receivers.antennas]\ncount = 2\nspacing_m = 0.02\norientation_deg = 90\n",
         "",
     );
     let (single_session, single) = layout_frames(&single_text, 42);

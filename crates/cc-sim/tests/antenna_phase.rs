@@ -69,7 +69,7 @@ fn model(router: [f64; 3], antennas: [[f64; 3]; 2]) -> SyntheticSignal {
 #[test]
 fn direct_path_phase_difference_matches_antenna_geometry() {
     let router = [0., 0., 1.];
-    let antennas = [[4., 0., 1.], [4., 0.025, 1.]];
+    let antennas = [[4., 0., 1.], [4., 0.02, 1.]];
     let model = model(router, antennas);
     let excess = distance(router, antennas[1]) - distance(router, antennas[0]);
     let measured = phase_differences(&model, &Scene::from_toml(EMPTY).unwrap());
@@ -82,7 +82,7 @@ fn direct_path_phase_difference_matches_antenna_geometry() {
 #[test]
 fn reflected_path_phase_difference_matches_each_antenna_position() {
     let router = [0., 0., 1.];
-    let antennas = [[4., 0., 1.], [4., 0.025, 1.]];
+    let antennas = [[4., 0., 1.], [4., 0.02, 1.]];
     let model = model(router, antennas);
     let empty = chains(&model, &Scene::from_toml(EMPTY).unwrap());
     let occupied = chains(&model, &Scene::from_toml(STANDING).unwrap());
@@ -100,7 +100,7 @@ fn reflected_path_phase_difference_matches_each_antenna_position() {
 
 #[test]
 fn far_field_phase_difference_follows_arrival_angle() {
-    let spacing = 0.025;
+    let spacing = 0.02;
     let antennas = [[0., 0., 1.], [spacing, 0., 1.]];
     for degrees in [0., 30., 60., 90., 135.] {
         let angle = f64::to_radians(degrees);
