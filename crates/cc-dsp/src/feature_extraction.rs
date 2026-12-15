@@ -53,7 +53,9 @@ pub enum Side {
 }
 
 /// one transmitter and one receiver, each with its own antennas
-/// we measure reflections from TX 0 using RX 0 and RX 1
+/// We measure reflections from TX 0 using a horizontal RX 0–RX 1 pair.
+/// Bearing assumes the reflector is at receiver height. Elevation biases
+/// the floor-plan angle and cannot be recovered from this pair alone.
 #[derive(Clone, Copy, Debug)]
 pub struct Antennas {
     /// distance between the two RX antennas in metres
@@ -127,37 +129,66 @@ impl Estimator {
             .take(WINDOW)
             .collect();
 
-        let dt = interval(current, frames.get(1)?)?;
-        if dt == 0 || interval(frames[1], frames.get(2)?)? != dt {
+        let recent = frames.get(..3)?;
+        if !regular(recent) {
             return None;
         }
 
-        let recent = [frames[2], frames[1], current];
-        if let Some(path) = self.short_fit(recent) {
+        let tones = self.available_tones(recent)?;
+        if let Some(path) = self.short_fit([frames[2], frames[1], current], &tones) {
             return Some(path);
         }
 
-        if frames.len() < WINDOW || frames.windows(2).any(|w| interval(w[0], w[1]) != Some(dt)) {
+        if frames.len() < WINDOW || !regular(&frames) {
             return None;
         }
 
-        let phases = fit_doppler(&frames, self.frequencies.len())?;
-        self.observation(&phases, 0.2)
+        let tones = self.available_tones(&frames)?;
+        let phases = fit_doppler(&frames, self.frequencies.len(), &tones)?;
+        self.observation(&tones, &phases, 0.2)
     }
 
-    /// check both antennas see the same movement across all subcarriers
-    fn short_fit(&self, frames: [&SignalFrame; 3]) -> Option<ReflectionObservation> {
-        let tones = self.frequencies.len();
-        let mut phases = Vec::with_capacity(tones);
+    /// Keep the original indices of tones present on both chains throughout the fit.
+    fn available_tones(&self, frames: &[&SignalFrame]) -> Option<Vec<usize>> {
+        let count = self.frequencies.len();
+        let tones: Vec<_> = (0..count)
+            .filter(|&k| {
+                frames.iter().all(|frame| {
+                    [k, count + k]
+                        .into_iter()
+                        .all(|i| frame.amplitudes()[i].is_some() && frame.phases()[i].is_some())
+                })
+            })
+            .collect();
+
+        // Skipping a tone can hide half a turn even on a valid session layout.
+        if tones.len() < 3
+            || tones.windows(2).any(|pair| {
+                let gap = self.frequencies[pair[1]] - self.frequencies[pair[0]];
+                gap * self.antennas.max_path_m >= C / 2.0
+            })
+        {
+            return None;
+        }
+        Some(tones)
+    }
+
+    /// Check both antennas see the same movement across the available subcarriers.
+    fn short_fit(
+        &self,
+        frames: [&SignalFrame; 3],
+        tones: &[usize],
+    ) -> Option<ReflectionObservation> {
+        let mut phases = Vec::with_capacity(tones.len());
         let mut first_step = None;
 
-        for (k, &frequency) in self.frequencies.iter().enumerate() {
+        for &k in tones {
             // TX 0 comes first in the tensor, with all RX 0 tones followed by RX 1
             let (phase0, step0) = moving_phase(frames, k)?;
-            let (phase1, step1) = moving_phase(frames, tones + k)?;
+            let (phase1, step1) = moving_phase(frames, self.frequencies.len() + k)?;
 
             // compare the phase changes at a common frequency
-            let scaled = step0 * self.centre_hz / frequency;
+            let scaled = step0 * self.centre_hz / self.frequencies[k];
             let reference = *first_step.get_or_insert(scaled);
             if (step1 - step0).abs() > 0.05 || (scaled - reference).abs() > 0.05 {
                 return None;
@@ -166,16 +197,22 @@ impl Estimator {
             phases.push([phase0, phase1]);
         }
 
-        self.observation(&phases, 0.05)
+        self.observation(tones, &phases, 0.05)
     }
 
     /// compare the antennas for bearing and the subcarriers for path length
-    fn observation(&self, phases: &[[f64; 2]], tolerance: f64) -> Option<ReflectionObservation> {
+    fn observation(
+        &self,
+        tones: &[usize],
+        phases: &[[f64; 2]],
+        tolerance: f64,
+    ) -> Option<ReflectionObservation> {
         let antennas = self.antennas;
         let mut points = Vec::new();
         let mut phase = 0.0;
 
-        for (&frequency, &[a, b]) in self.frequencies.iter().zip(phases) {
+        for (&k, &[a, b]) in tones.iter().zip(phases) {
+            let frequency = self.frequencies[k];
             let difference = wrap(b - a);
             let cosine = difference * C / (TAU * frequency * antennas.spacing_m);
 
@@ -185,6 +222,8 @@ impl Estimator {
         }
 
         let (slope, cosine) = fit_path(&points, tolerance)?;
+        // The slope measures travel in 3D. Only the conversion from the
+        // baseline projection to a floor-plan bearing assumes zero elevation.
         let path_length_m = -slope * C / TAU + antennas.spacing_m * cosine / 2.0;
         if !(path_length_m > antennas.direct_m && path_length_m <= antennas.max_path_m) {
             return None;
@@ -232,9 +271,22 @@ fn fit_path(points: &[(f64, f64, f64)], tolerance: f64) -> Option<(f64, f64)> {
     (cosine.abs() < 1.0).then_some((slope, cosine))
 }
 
-/// time between two captures in nanoseconds
-fn interval(newer: &SignalFrame, older: &SignalFrame) -> Option<u64> {
-    newer.captured_at_ns().checked_sub(older.captured_at_ns())
+/// Integer nanosecond timestamps can round a regular period up or down.
+/// Compare the whole window so successive one-nanosecond changes cannot drift.
+fn regular(frames: &[&SignalFrame]) -> bool {
+    let mut shortest = u64::MAX;
+    let mut longest = 0;
+    for pair in frames.windows(2) {
+        let Some(dt) = pair[0]
+            .captured_at_ns()
+            .checked_sub(pair[1].captured_at_ns())
+        else {
+            return false;
+        };
+        shortest = shortest.min(dt);
+        longest = longest.max(dt);
+    }
+    shortest > 0 && longest.abs_diff(shortest) <= 1
 }
 
 /// rebuild a complex sample from the raw amplitude and phase
@@ -348,13 +400,13 @@ fn best_wave(channels: &[[Iq; WINDOW]]) -> [Iq; WINDOW] {
 }
 
 /// use the same Doppler frequency for both antennas
-fn fit_doppler(frames: &[&SignalFrame], tones: usize) -> Option<Vec<[f64; 2]>> {
+fn fit_doppler(frames: &[&SignalFrame], count: usize, tones: &[usize]) -> Option<Vec<[f64; 2]>> {
     let mut channels = Vec::new();
     let mut energies = Vec::new();
 
     // keep both RX antennas together for each subcarrier
-    for k in 0..tones {
-        for index in [k, tones + k] {
+    for &k in tones {
+        for index in [k, count + k] {
             let mut data = [(0., 0.); WINDOW];
             for (value, frame) in data.iter_mut().zip(frames) {
                 *value = sample(frame, index)?;
