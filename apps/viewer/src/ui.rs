@@ -3,6 +3,8 @@
 //! A telemetry panel and the alert feed (#30). The zone editor (#29) adds its
 //! own panel here.
 
+mod map_navigation;
+
 use std::time::Duration;
 
 use bevy::{
@@ -17,9 +19,9 @@ use cc_core::AlertKind;
 
 use crate::{
     alert_log::{AlertEntry, AlertLog},
-    bridge::{BridgeStats, LatestOccupancy, LatestTracks},
+    bridge::{BridgeStats, LatestOccupancy, LatestTracks, ReplayStatus},
     dashboard_sink::AlertConfirmations,
-    scene::{AP_RGB, PERSON_RGB, Room},
+    scene::{AP_RGB, OCCUPIED_RGB, PERSON_RGB, Room},
     telemetry::{InputRate, LATENCY_TARGET, within_target},
 };
 
@@ -37,9 +39,14 @@ pub struct UiPlugin;
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(EguiPlugin::default())
+            .init_resource::<map_navigation::MapNavigation>()
+            .add_systems(Update, map_navigation::apply)
             .add_systems(
                 EguiPrimaryContextPass,
-                ((alert_panel, status_panel).chain(), map_labels),
+                (
+                    (alert_panel, status_panel, map_navigation::capture).chain(),
+                    map_labels,
+                ),
             )
             .configure_sets(
                 PostUpdate,
@@ -93,11 +100,11 @@ fn per_second(rate: Option<f64>) -> String {
 fn status_panel(
     mut contexts: EguiContexts,
     stats: Res<BridgeStats>,
-    occupancy: Res<LatestOccupancy>,
-    tracks: Res<LatestTracks>,
+    (occupancy, tracks): (Res<LatestOccupancy>, Res<LatestTracks>),
     input_rate: Res<InputRate>,
     alerts: Res<AlertLog>,
     diagnostics: Res<DiagnosticsStore>,
+    mut navigation: ResMut<map_navigation::MapNavigation>,
 ) -> Result {
     let session_time = occupancy
         .0
@@ -110,16 +117,33 @@ fn status_panel(
     egui::Window::new("Floor plan")
         .default_pos(egui::pos2(16.0, 16.0))
         .show(contexts.ctx_mut()?, |ui| {
+            navigation.buttons(ui);
             let [r, g, b] = AP_RGB;
             ui.colored_label(egui::Color32::from_rgb(r, g, b), "◆ Access point");
             let [r, g, b] = PERSON_RGB;
             ui.colored_label(egui::Color32::from_rgb(r, g, b), "● Person position");
+            let [r, g, b] = OCCUPIED_RGB;
+            ui.colored_label(egui::Color32::from_rgb(r, g, b), "□ Occupied voxel");
             ui.separator();
-            ui.label(if stats.connected {
-                "Demo feed connected"
-            } else {
-                "Demo feed disconnected"
-            });
+            match &stats.replay {
+                ReplayStatus::Inactive => {
+                    ui.label(if stats.connected {
+                        "Demo feed connected"
+                    } else {
+                        "Demo feed disconnected"
+                    });
+                }
+                ReplayStatus::Playing => {
+                    ui.label("Ground-truth replay playing");
+                }
+                ReplayStatus::Finished => {
+                    ui.label("Ground-truth replay complete");
+                }
+                ReplayStatus::Failed(reason) => {
+                    ui.colored_label(WARNING_COLOUR, "Ground-truth replay failed")
+                        .on_hover_text(reason);
+                }
+            }
             ui.label(format!("Session time: {session_time}"));
             ui.label(format!("Tracks: {}", tracks.0.len()));
             ui.separator();
@@ -145,6 +169,8 @@ fn map_labels(
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     window: Single<&Window, With<PrimaryWindow>>,
     room: Res<Room>,
+    tracks: Res<LatestTracks>,
+    stats: Res<BridgeStats>,
 ) -> Result {
     let context = contexts.ctx_mut()?;
     let painter = context.layer_painter(egui::LayerId::background());
@@ -167,6 +193,25 @@ fn map_labels(
                 font.clone(),
                 ink,
             );
+        }
+    }
+    if stats.shows_occupancy() {
+        let [red, green, blue] = PERSON_RGB;
+        let color = egui::Color32::from_rgb(red, green, blue);
+        for track in &tracks.0 {
+            let position = room.floor_position(track.position.x, track.position.y);
+            if position.is_finite()
+                && let Some(point) = project(position)
+            {
+                painter.circle_filled(point, 3.0, color);
+                painter.text(
+                    point + egui::vec2(12.0, -8.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("Track {}", track.id),
+                    font.clone(),
+                    color,
+                );
+            }
         }
     }
 

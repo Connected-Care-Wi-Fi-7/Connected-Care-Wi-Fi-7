@@ -1,0 +1,15 @@
+# Pause at the start, walk at a steady pace, then stop at a cell centre.
+duration_ms = 18000
+
+[[occupants]]
+id = 1
+keyframes = [
+    { time_ms = 0, x_m = 0.75, y_m = 0.75, height_m = 1.75 },
+    { time_ms = 1000, x_m = 0.75, y_m = 0.75, height_m = 1.75 },
+    { time_ms = 5800, x_m = 3.75, y_m = 0.75, height_m = 1.75 },
+    { time_ms = 9000, x_m = 3.75, y_m = 2.75, height_m = 1.75 },
+    { time_ms = 13000, x_m = 1.25, y_m = 2.75, height_m = 1.75 },
+    { time_ms = 14600, x_m = 1.25, y_m = 1.75, height_m = 1.75 },
+    { time_ms = 16200, x_m = 2.25, y_m = 1.75, height_m = 1.75 },
+    { time_ms = 18000, x_m = 2.25, y_m = 1.75, height_m = 1.75 },
+]

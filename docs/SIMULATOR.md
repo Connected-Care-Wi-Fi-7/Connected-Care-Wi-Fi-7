@@ -48,7 +48,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `Scene::sample_at_ns` takes nanoseconds since scene start. It returns exact poses at keyframes, linearly interpolates each coordinate and height between keyframes, and yields occupants in file order. Queries at the endpoint are valid. Later queries return `None`.
 
-`SimulatedSource` generates one frame on demand per successful poll until the scene ends. For frame index `n`, the capture timestamp is `floor(n × 1,000,000,000 / rate_hz)` nanoseconds. The rate must be a whole number between 1 and 1,000,000,000 Hz, inclusive. At 30 Hz, example timestamps are `0`, `33_333_333`, `66_666_666`, and `100_000_000`. Only timestamps strictly before the scene endpoint produce frames. Polls at and after the end return `EndOfStream`. The rate specifies simulation time, and callers can poll without waiting between frames.
+`SimulatedSource` generates one frame on demand per successful poll until the scene ends. For frame index `n`, the capture timestamp is `floor(n × 1,000,000,000 / rate_hz)` nanoseconds. The rate must be a whole number between 1 and 1,000,000,000 Hz, inclusive. At 30 Hz, example timestamps are `0`, `33_333_333`, `66_666_666`, and `100_000_000`. Only timestamps strictly before the scene endpoint produce frames. Polls at and after the end return `EndOfStream`.
+
+The source is unpaced by default. Call `with_pacing(Pacing::RealTime)` to release
+frames on the clock at their capture offsets from the first poll. Early polls
+return `Pending`, and due frames are delivered in order without changing their
+timestamps.
 
 ## How movement changes the signal
 
