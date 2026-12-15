@@ -155,6 +155,6 @@ fn documented_two_antenna_layout_loads() {
     assert!((distance(antennas[0], antennas[1]) - 0.02).abs() < 1e-12);
     assert_eq!(
         layout.channel(),
-        Channel::new(5_955_000_000, 160, Sampling::Uniform { step: 8 }).unwrap()
+        Channel::new(6_025_000_000, 160, Sampling::Uniform { step: 8 }).unwrap()
     );
 }

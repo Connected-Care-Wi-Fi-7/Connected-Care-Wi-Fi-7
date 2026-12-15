@@ -1,12 +1,12 @@
 # One receiver with two phase-coherent antennas 2 cm apart (under half a
-# wavelength at 6 GHz), on a 160 MHz channel sampled every 8 tones.
+# wavelength at 6 GHz), on 160 MHz channel 15 (6025 MHz) sampled every 8 tones.
 router = [0.0, 0.0, 1.0]
 noise_enabled = true
 distance_attenuation_enabled = true
 
 [channel]
 bandwidth_mhz = 160
-center_frequency_mhz = 5955
+center_frequency_mhz = 6025
 sampling = "uniform"
 tone_step = 8
 
