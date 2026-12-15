@@ -5,8 +5,10 @@
 Run the full suite from the workspace root.
 
 ```sh
-cargo test -p cc-dsp
+cargo test -p cc-dsp --features heatmaps
 ```
+
+Run `cargo test -p cc-dsp` to exercise the default build without the two PNG tests.
 
 ## QuickCheck-style testing
 

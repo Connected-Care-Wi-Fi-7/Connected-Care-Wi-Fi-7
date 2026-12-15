@@ -30,7 +30,7 @@ Each signal position identifies a transmit stream, receive chain and subcarrier.
 | `src/frame_buffer.rs` | Stores snapshots oldest first and evicts the oldest when full. |
 | `src/signal_frame.rs` | Converts raw CSI and lends read-only amplitude and phase slices. |
 | `src/processed_frame.rs` | Combines denoised amplitudes, signed residuals and phases into an owned output. |
-| `src/graphs.rs` | Renders committed amplitude and phase history for one transmitter and receiver pair. |
+| `src/graphs.rs` | Optional `heatmaps` feature. Renders committed amplitude and phase history for one transmitter and receiver pair. |
 | `examples/demo.rs` | Drives the public API with a simulated walk and plots input and all six stages at each interval. |
 | `tests/feature_extraction.rs` | Compare measurements with simulated CSI and scripted ground truth. |
 | `tests/pipeline.rs`, `tests/support/` | Generate repeatable inputs, run streams and check stage results. |
@@ -50,6 +50,6 @@ Each signal position identifies a transmit stream, receive chain and subcarrier.
 
 Stages read committed history. The input and six stage outputs remain pending until `finish()` succeeds. The caller can inspect each borrowed snapshot before advancing. The final output keeps both the stage 5 amplitude and the stage 6 signed residual.
 
-Each of the seven queues holds up to `history_length` captures. Zero capacity disables storage while background adaptation continues. A plot reads only completed captures and never advances the pipeline.
+Each of the seven queues holds up to `history_length` captures. Zero capacity disables storage while background adaptation continues. With `heatmaps` enabled, a plot reads only completed captures and never advances the pipeline.
 
 Starting another capture discards unfinished work. Early finish or failed validation leaves the last committed state intact. Reuse the pipeline for the next valid capture, or create a new one when the layout or settings change.

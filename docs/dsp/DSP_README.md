@@ -10,8 +10,8 @@ Run these from the workspace root.
 
 | Task | Command |
 | --- | --- |
-| Run the walking demo | `cargo run -p cc-dsp --example demo` |
-| Run the full DSP suite | `cargo test -p cc-dsp` |
+| Run the walking demo | `cargo run -p cc-dsp --features heatmaps --example demo` |
+| Run the full DSP suite | `cargo test -p cc-dsp --features heatmaps` |
 | Run the generated cases only | `cargo test -p cc-dsp generated_pipelines_satisfy_propositions` |
 | List tests | `cargo test -p cc-dsp -- --list` |
 | Build the crate | `cargo build -p cc-dsp` |
@@ -130,7 +130,7 @@ Both features use squared linear amplitude units under the source's amplitude co
 
 - `motion_energy` is the mean squared signed residual across all available TX/RX/tone positions in this capture. An all-missing capture returns `None`.
 - Each `variance` is the population variance of that position's residuals over the current capture and up to `history_length` preceding committed captures (17 total by default). Missing readings are skipped. Fewer than two usable values give `None`. An unavailable current sample leaves the whole position absent. Non-finite feature results are omitted.
-- `reflections` is empty by default. For a calibrated pair, see [geometry, Doppler, units and limitations](DSP_ASSUMPTIONS.md). A configured antenna pair needs at least two retained captures for the short fit and 16 for the longer fit. Rejected captures never enter either history.
+- `reflections` is empty by default. For a calibrated pair, see [geometry, Doppler, units and limitations](DSP_ASSUMPTIONS.md). With antennas configured, a history length below 2 is rejected. Lengths 2–15 support only the short fit. At 16 or above the Doppler fallback becomes available once 16 past captures are present. Rejected captures never enter either history.
 
 Run `cargo test -p cc-dsp --test feature_extraction walking_has -- --nocapture` for the motion comparison. With the 2 × 2 antenna setup at 20 Hz for four seconds, mean energy was 0.00001116 in the empty room and 0.00025940 while walking (simulator-verified).
 
@@ -144,7 +144,7 @@ Run `cargo test -p cc-dsp --test feature_extraction walking_has -- --nocapture` 
 | `start_frame(&mut self, capture: CsiFrame) -> Result<(), PipelineError>` | Discard any unfinished capture and convert the new one. |
 | `next_stage(&mut self) -> Result<Option<(Stage, &SignalFrame)>, PipelineError>` | Run one stage. Inspect its borrowed snapshot before advancing. Returns `None` when idle or complete. |
 | `finish(&mut self) -> Result<ProcessedFrame, PipelineError>` | Validate the output and commit the six stages and input together. |
-| `heatmap(&self, stage: Option<Stage>, tx: usize, rx: usize) -> Result<Vec<u8>, HeatmapError>` | Rows use zero-based subcarrier positions within the selected TX/RX link. Grey marks missing samples. Use `None` for input or `Some(stage)` for stage history. |
+| `heatmap(&self, stage: Option<Stage>, tx: usize, rx: usize) -> Result<Vec<u8>, HeatmapError>` | Requires the `heatmaps` feature. Rows use zero-based subcarrier positions within the selected TX/RX link. Grey marks missing samples. Use `None` for input or `Some(stage)` for stage history. |
 | `SignalFrame::captured_at_ns(&self) -> u64` | Capture time in nanoseconds. |
 | `SignalFrame::amplitudes(&self) -> &[Option<f64>]` | Linear amplitudes, or signed residuals after background subtraction. |
 | `SignalFrame::phases(&self) -> &[Option<f64>]` | Phase in radians at each tensor position. |
@@ -165,9 +165,18 @@ Run `cargo test -p cc-dsp --test feature_extraction walking_has -- --nocapture` 
 | --- | --- |
 | `Stage` | In order, `SubcarrierUnwrap`, `TemporalUnwrap`, `PhaseResiduals`, `Hampel`, `Wavelet`, `Background`. |
 | `PipelineError` | `Session` covers invalid settings or state. Correct rejected settings before retrying construction. For `Frame`, `Output` or an early or repeated finish (`Incomplete`), resume with the next valid capture. |
-| `HeatmapError` | `InvalidInput`, `Frame`, `Font`, `Draw`, `Encode`. Check the link and ensure history is nonempty with increasing timestamps. Plot failures leave the completed output intact. |
+| `HeatmapError` (feature `heatmaps`) | `InvalidInput`, `Frame`, `Font`, `Draw`, `Encode`. Check the link and ensure history is nonempty with increasing timestamps. Plot failures leave the completed output intact. |
+
+Settings are fixed at construction. To change them, build a replacement pipeline
+and swap it in only after construction succeeds. If validation fails, keep using
+the original pipeline with its history and background intact. At first startup,
+correct the rejected settings or explicitly retry with `SessionConfig::default()`.
+A successful replacement starts with empty histories.
 
 ## Walking demo
+
+PNG rendering is optional. The default build excludes `plotters`, `image` and
+`epaint_default_fonts`. Enable `heatmaps` for the demo, plotting API and PNG tests.
 
 [demo.rs](../../crates/cc-dsp/examples/demo.rs) replays a four-second walk with one transmitter and one receiver, each with two antennas spaced 2 cm apart at 200 frames per second. The first pass records the order of the stages for the heatmaps.
 
