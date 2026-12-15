@@ -135,7 +135,7 @@ Noise for a frame is drawn in tensor order from the receiver's stream. Chain 0 g
 | `sampling` | `"legacy"` or `"uniform"` | `"legacy"` |
 | `tone_step` | at least 1, and only with `"uniform"` | none |
 
-`"legacy"` keeps the eight v2 tones at any bandwidth. `"uniform"` samples every multiple of `tone_step` from −edge to +edge, where the edge tone is 122, 244, 500, 1012 or 2036 for 20, 40, 80, 160 or 320 MHz. The tone spacing is always 78.125 kHz. Uniform sampling includes the DC tone (index 0), which real hardware leaves empty. `CsiSession` reports the bandwidth, centre frequency and tone indices you configured.
+`"legacy"` keeps the eight v2 tones at any bandwidth. `"uniform"` samples every multiple of `tone_step` from −edge to +edge, where the edge tone is 122, 244, 500, 1012 or 2036 for 20, 40, 80, 160 or 320 MHz. The tone spacing is always 78.125 kHz. Uniform sampling includes the DC tone (index 0) and the tones beside it, which real EHT hardware leaves empty: ±1 at 20 MHz and ±1 and ±2 at wider bandwidths. The BE200 will not report those tones. `CsiSession` reports the bandwidth, centre frequency and tone indices you configured.
 
 Delay resolution is about c/B: around 15 m of path length at 20 MHz and around 0.94 m at 320 MHz. The tone step sets the longest path length that can be measured without ambiguity: c / (step × 78.125 kHz), which is about 480 m at a step of 8.
 
