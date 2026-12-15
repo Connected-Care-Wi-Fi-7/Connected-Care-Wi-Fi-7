@@ -1,0 +1,20 @@
+# One receiver with two phase-coherent antennas 2.5 cm apart (about half a
+# wavelength at 6 GHz), on a 160 MHz channel sampled every 8 tones.
+router = [0.0, 0.0, 1.0]
+noise_enabled = true
+distance_attenuation_enabled = true
+
+[channel]
+bandwidth_mhz = 160
+center_frequency_mhz = 5955
+sampling = "uniform"
+tone_step = 8
+
+[[receivers]]
+id = "rx1"
+position = [3.0, 0.0, 1.0]
+
+[receivers.antennas]
+count = 2
+spacing_m = 0.025
+orientation_deg = 90

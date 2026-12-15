@@ -76,9 +76,63 @@ id = "rx1"
 position = [3.0, 0.0, 1.0]
 ```
 
-Coordinates are finite metres from the designated floor corner, with x and y along the floor edges and z upwards. Add one receiver table per link, with a unique non-empty string ID. Both switches default to true. The single-source constructor uses the example geometry. Existing scenes use the v2 model when replayed.
+Coordinates are finite metres from the designated floor corner, with x and y along the floor edges and z upwards. Add one receiver table per link, with a unique non-empty string ID. Both switches default to true. The single-source constructor uses the example geometry. Existing scenes and layouts use the v2 model unless the v3 options below are set.
 
 Each ID maps to an independently polled source sharing the scene and frame schedule. Enabled noise uses SplitMix64 and adds samples in [-0.01, 0.01) to each component. Configured links mix the run seed with the SplitMix64 finalizer before XOR with the receiver ID’s FNV-1a hash. Each frame mixes the resulting seed again before XOR with its timestamp. Each radio therefore has a repeatable receiver-specific noise sequence. Moving a radio or reordering the layout preserves its noise sequence. Renaming a receiver changes its noise seed. Disable noise for seed-independent geometric comparisons. Replay is bitwise reproducible within the same build.
+
+## Receive antennas and channel sampling (v3)
+
+v3 adds two optional parts to the radio layout: a pair of phase-coherent receive antennas on a receiver, and a configurable channel. A layout without them behaves exactly like v2, and `SimulatedSource::new` always uses the v2 defaults. These options let you test ellipse-and-ray localisation (#83, #23) with simulated CSI.
+
+Run the two-antenna example from the repository root. It prints one line per receive chain for each frame.
+
+```sh
+cargo run -p cc-sim --example radio_layout -- crates/cc-sim/scenes/walk.toml crates/cc-sim/layouts/two-antenna-uniform.toml
+```
+
+```toml
+router = [0.0, 0.0, 1.0]
+
+[channel]
+bandwidth_mhz = 160
+center_frequency_mhz = 5955
+sampling = "uniform"
+tone_step = 8
+
+[[receivers]]
+id = "rx1"
+position = [3.0, 0.0, 1.0]
+
+[receivers.antennas]
+count = 2
+spacing_m = 0.025
+orientation_deg = 90
+```
+
+### Receive antennas
+
+- `count` is 1 or 2. With 1, leave out `spacing_m` and `orientation_deg`; this is the same as leaving out the table.
+- The receiver's `position` is antenna 0, which is receive chain 0. This is the reference receiver (`rxs[0]`) in ADR 0006.
+- Antenna 1 is receive chain 1. It sits `spacing_m` metres from antenna 0, at the same height, in the floor-plan direction `orientation_deg`. That angle is measured from +x towards +y, the same convention as the ADR 0006 bearing.
+- `spacing_m` must be finite and positive. A spacing above half a wavelength (about 2.5 cm at 6 GHz) makes the bearing ambiguous. The simulator allows it, so you can test that case.
+- `RadioLayout::antenna_positions` returns each receiver's antenna positions in chain order, for code that needs the geometry. The positions are not part of `CsiSession`.
+
+The direct path and every occupant reflection are calculated separately for each antenna, from its own position. With no noise, the phase of `H1 × conj(H0)` at a tone of frequency f is −2πf(L1 − L0)/299792458, where L0 and L1 are the path lengths to the two antennas. Both chains are in the same `CsiFrame`, ordered `[tx, rx, subcarrier]`, so they share one capture timestamp. `CsiSession.layout.rx_count` is 2.
+
+Noise for a frame is drawn in tensor order from the receiver's stream. Chain 0 gets exactly the samples a one-antenna receiver would get, and chain 1 continues the same stream. Adding the second antenna therefore leaves chain 0 bit-for-bit unchanged, and moving a receiver still keeps its noise sequence.
+
+### Channel
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `bandwidth_mhz` | 20, 40, 80, 160 or 320 | 20 |
+| `center_frequency_mhz` | above half the bandwidth | 5955 |
+| `sampling` | `"legacy"` or `"uniform"` | `"legacy"` |
+| `tone_step` | at least 1, and only with `"uniform"` | none |
+
+`"legacy"` keeps the eight v2 tones at any bandwidth. `"uniform"` samples every multiple of `tone_step` from −edge to +edge, where the edge tone is 122, 244, 500, 1012 or 2036 for 20, 40, 80, 160 or 320 MHz. The tone spacing is always 78.125 kHz. Uniform sampling includes the DC tone (index 0), which real hardware leaves empty. `CsiSession` reports the bandwidth, centre frequency and tone indices you configured.
+
+Delay resolution is about c/B: around 15 m of path length at 20 MHz and around 0.94 m at 320 MHz. The tone step sets the longest path length that can be measured without ambiguity: c / (step × 78.125 kHz), which is about 480 m at a step of 8.
 
 ## Recording and replay
 
@@ -166,4 +220,4 @@ With `--real-time` the eight frames appear half a second apart, and the elapsed 
 
 ## Model limits
 
-The attenuation and reflection weights are synthetic. Reflected amplitude decays with total path length as 1/(1 + d1 + d2), while a simple bistatic spreading model scales it approximately as 1/(d1 × d2) for leg lengths d1 and d2 in metres. Walls, furniture, antenna patterns, shared interference, hardware calibration and physical clock synchronisation are outside the model. Report results as simulator-verified.
+The attenuation and reflection weights are synthetic. Reflected amplitude decays with total path length as 1/(1 + d1 + d2), while a simple bistatic spreading model scales it approximately as 1/(d1 × d2) for leg lengths d1 and d2 in metres. Walls, furniture, antenna patterns, shared interference, hardware calibration and physical clock synchronisation are outside the model. The two receive chains are perfectly phase-coherent, with no mutual coupling, per-chain phase or gain offset, or null DC tone. Report results as simulator-verified.
