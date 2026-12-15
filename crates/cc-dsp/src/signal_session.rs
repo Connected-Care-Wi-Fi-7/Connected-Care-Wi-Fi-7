@@ -152,6 +152,7 @@ impl SignalSession {
     }
 
     /// Returns the history after wavelet denoising.
+    #[cfg(any(test, feature = "heatmaps"))]
     pub fn wavelet_denoised(&self) -> &FrameBuffer {
         &self.wavelet_denoised
     }
@@ -162,7 +163,7 @@ impl SignalSession {
     }
 
     /// Returns a mutable reference to the background.
-    pub fn background_mut(&mut self) -> &mut Background {
+    pub(crate) fn background_mut(&mut self) -> &mut Background {
         &mut self.background
     }
 

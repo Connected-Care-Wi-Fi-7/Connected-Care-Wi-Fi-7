@@ -7,12 +7,19 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+heatmaps = ["dep:epaint_default_fonts", "dep:image", "dep:plotters"]
+
 [dependencies]
 cc-core.workspace = true
 thiserror.workspace = true
-epaint_default_fonts = "0.36"
-image = { version = "0.25", default-features = false, features = ["png"] }
-plotters = { version = "0.3.7", default-features = false, features = ["ab_glyph", "bitmap_backend", "colormaps", "full_palette"] }
+epaint_default_fonts = { version = "0.36", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+plotters = { version = "0.3.7", optional = true, default-features = false, features = ["ab_glyph", "bitmap_backend", "colormaps", "full_palette"] }
+
+[[example]]
+name = "demo"
+required-features = ["heatmaps"]
 
 [dev-dependencies]
 anyhow.workspace = true

@@ -1,11 +1,13 @@
 use cc_core::{CsiFrame, CsiLayout, ProcessedFrame, ReflectionObservation};
 
 use crate::{
-    Background, HeatmapError, ProcessedFrameError, ProcessedFrameExt, SessionConfig, SignalFrame,
+    Background, ProcessedFrameError, ProcessedFrameExt, SessionConfig, SignalFrame,
     SignalFrameError, SignalSession, SignalSessionError, hampel_filter, remove_background,
-    remove_linear_offset, render_heatmap, unwrap_over_frames, unwrap_over_subcarriers,
-    wavelet_denoise,
+    remove_linear_offset, unwrap_over_frames, unwrap_over_subcarriers, wavelet_denoise,
 };
+
+#[cfg(feature = "heatmaps")]
+use crate::{HeatmapError, render_heatmap};
 
 /// The transform that produced a snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +75,9 @@ impl Pipeline {
     }
 
     /// Uses TX antenna 0 and RX antennas 0 and 1 for one reflection per capture.
+    ///
+    /// With 2–15 retained captures only the three-frame fit is available.
+    /// At least 16 retained captures enable the 17-frame Doppler fallback.
     pub fn with_antennas(
         session: &cc_core::CsiSession,
         config: SessionConfig,
@@ -100,6 +105,7 @@ impl Pipeline {
     /// Returns a PNG of committed amplitude and phase history for a zero-based
     /// transmitter and receiver pair. Select a stage or use None for raw input.
     /// Requires a nonempty history with increasing capture timestamps.
+    #[cfg(feature = "heatmaps")]
     pub fn heatmap(
         &self,
         stage: Option<Stage>,
@@ -183,19 +189,20 @@ impl Pipeline {
 
     /// Estimates reflections from raw snapshots before committing the capture.
     pub fn finish(&mut self) -> Result<ProcessedFrame, PipelineError> {
-        // the first snapshot still has the phase slope removed by PhaseResiduals later on
-        let observation = self
-            .estimator
-            .as_ref()
-            .and_then(|estimator| estimator.estimate(&self.session, self.snapshots.first()?));
-
-        self.finish_with_reflections(observation.into_iter().collect())
+        self.finish_with_reflections(|pipeline, raw| {
+            pipeline
+                .estimator
+                .as_ref()
+                .and_then(|estimator| estimator.estimate(&pipeline.session, raw))
+                .into_iter()
+                .collect()
+        })
     }
 
     /// Validates the output before committing all snapshots and the updated background.
     pub(crate) fn finish_with_reflections(
         &mut self,
-        reflections: Vec<ReflectionObservation>,
+        estimate: impl FnOnce(&Self, &SignalFrame) -> Vec<ReflectionObservation>,
     ) -> Result<ProcessedFrame, PipelineError> {
         let snapshots = std::mem::take(&mut self.snapshots);
         let Progress::Complete(background) = std::mem::replace(&mut self.stage, Progress::Idle)
@@ -206,6 +213,8 @@ impl Pipeline {
             .try_into()
             .map_err(|_| PipelineError::Incomplete)?;
 
+        // Estimate only after all stages complete, using the original phase slope.
+        let reflections = estimate(self, &frames[0]);
         // take amplitude from Wavelet and the change in amplitude from Background
         let [.., denoised, residual] = &frames;
         let output = ProcessedFrame::from_signal_frame_with_reflections(
