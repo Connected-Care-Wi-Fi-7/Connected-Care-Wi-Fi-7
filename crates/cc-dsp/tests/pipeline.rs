@@ -283,6 +283,9 @@ fn early_finish_and_failed_output_do_not_commit() {
     assert!(matches!(pipeline.finish(), Err(PipelineError::Incomplete)));
     assert_same_state(pipeline.session(), control.session());
     pipeline.start_frame(capture(&layout, 1)).unwrap();
+    let early = pipeline.finish_with_reflections(|_, _| panic!("estimated an incomplete capture"));
+    assert!(matches!(early, Err(PipelineError::Incomplete)));
+    pipeline.start_frame(capture(&layout, 2)).unwrap();
     while pipeline.next_stage().unwrap().is_some() {}
     let invalid = ReflectionObservation {
         tx: 0,
@@ -290,7 +293,7 @@ fn early_finish_and_failed_output_do_not_commit() {
         path_length_m: 1.0,
         bearing_rad: 0.0,
     };
-    let result = pipeline.finish_with_reflections(vec![invalid]);
+    let result = pipeline.finish_with_reflections(|_, _| vec![invalid]);
     assert!(matches!(result, Err(PipelineError::Output(_))));
     assert_same_state(pipeline.session(), control.session());
 }
@@ -349,6 +352,29 @@ fn non_finite_samples_leave_gaps_in_the_output() {
         pipeline.session().background().amplitudes(),
         [None, Some(5.0), None]
     );
+}
+
+#[test]
+fn rejected_replacement_keeps_the_active_pipeline_and_history() {
+    let layout = synthetic_layout(1, 1, 8);
+    let mut active = test_pipeline(&layout, 16);
+    let mut control = test_pipeline(&layout, 16);
+    for pipeline in [&mut active, &mut control] {
+        pipeline.process(capture(&layout, 0)).unwrap();
+    }
+
+    let invalid = SessionConfig {
+        wavelet_levels: 3,
+        ..Default::default()
+    };
+    assert!(matches!(
+        Pipeline::new(&layout, invalid),
+        Err(PipelineError::Session(_))
+    ));
+    let next = active.process(capture(&layout, 1)).unwrap();
+    assert_eq!(next.captured_at_ns, 1);
+    assert_same_output(&layout, next, control.process(capture(&layout, 1)).unwrap());
+    assert_same_state(active.session(), control.session());
 }
 
 /// checks that invalid settings are rejected before they can be used in a session
@@ -422,6 +448,7 @@ fn invalid_stage_inputs_are_rejected_before_mutation() {
 
 /// checks that each plot uses only finished captures and a bad link doesn't
 /// stop the current capture from finishing
+#[cfg(feature = "heatmaps")]
 #[test]
 fn heatmaps_only_show_committed_history() {
     let layout = synthetic_layout(1, 1, 8);
@@ -443,6 +470,7 @@ fn heatmaps_only_show_committed_history() {
 
 /// checks that changing the spacing between tones doesn't move the rows
 /// when the samples for the selected link stay the same
+#[cfg(feature = "heatmaps")]
 #[test]
 fn heatmap_rows_follow_frame_order_for_sparse_subcarriers() {
     let mut layout = synthetic_layout(1, 2, 8);
