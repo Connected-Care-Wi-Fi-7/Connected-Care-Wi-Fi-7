@@ -21,6 +21,28 @@ fn binary_runs_example_config_and_prints_latency() {
 }
 
 #[test]
+fn demo_config_runs_the_real_stages_and_reports_the_position_error() {
+    let config = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/demo.example.toml"
+    );
+    let output = Command::new(BIN)
+        .args([config, "--frames", "600"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("frames: 600"), "{stdout}");
+    assert!(
+        stdout.contains("dsp") && stdout.contains("mapping"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("position error: mean"), "{stdout}");
+    assert!(stdout.contains("simulator-verified"), "{stdout}");
+    assert!(stdout.contains("zone entry"), "{stdout}");
+}
+
+#[test]
 fn binary_rejects_missing_config() {
     let output = Command::new(BIN)
         .arg("does/not/exist.toml")

@@ -1,0 +1,26 @@
+# The end-to-end simulated demo (#104): cc-sim -> cc-dsp -> cc-mapping ->
+# cc-fall -> cc-alerts. Paths are relative to this config.
+# csi_source is required by the plug-in config; [ground_truth] replaces it
+# with the simulator, which also supplies the scripted position.
+csi_source = "fake"
+# TEMPORARY stub until the collaborator's fall model is integrated.
+fall_classifier = "threshold"
+aux_sensor = "fake"
+alert_sink = "fake"
+
+[ground_truth]
+scene = "../crates/cc-sim/scenes/viewer-walk.toml"
+space = "space.example.toml"
+# cc-dsp needs about 200 captures a second to follow walking and falling
+# without the phase wrapping between captures.
+frame_rate_hz = 200
+seed = 42
+
+# Run the real DSP, mapping and alert stages instead of scripted mapping.
+[real_stages]
+layout = "../crates/cc-sim/layouts/demo-two-antenna.toml"
+alerts = "alerts.example.toml"
+# Every alert is appended here; alerts the sink never accepts go to the
+# undelivered log. Both stay on this machine.
+alert_log = "../logs/alerts.jsonl"
+undelivered_log = "../logs/undelivered.jsonl"

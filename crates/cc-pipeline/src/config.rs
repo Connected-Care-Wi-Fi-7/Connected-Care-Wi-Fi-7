@@ -310,6 +310,27 @@ mod tests {
         assert_eq!(inputs.frame_rate_hz, 30);
     }
 
+    #[test]
+    fn loads_real_stage_inputs_relative_to_the_pipeline_config() {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/demo.example.toml"
+        ));
+        let (_, inputs) = load_pipeline_config(path).unwrap();
+        let inputs = inputs.unwrap();
+        assert_eq!(inputs.frame_rate_hz, 200);
+        let real = inputs.real_stages.unwrap();
+        assert_eq!(real.layout.antenna_positions().count(), 1);
+        assert_eq!(real.alerts.zones.len(), 2);
+        assert_eq!(real.reflector_height_m, None);
+        let directory = path.parent().unwrap();
+        assert_eq!(real.alert_log, directory.join("../logs/alerts.jsonl"));
+        assert_eq!(
+            real.undelivered_log,
+            directory.join("../logs/undelivered.jsonl")
+        );
+    }
+
     const REAL_STAGES: &str =
         "\n[real_stages]\nlayout = \"radios.toml\"\nalerts = \"alerts.toml\"\n";
 
