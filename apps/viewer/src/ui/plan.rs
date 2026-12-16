@@ -154,6 +154,16 @@ impl Lens {
 }
 
 impl Plan {
+    /// The real-stage layers the layers menu has switched on.
+    fn overlays(&self, p: &Painter, theme: &Theme, lens: Lens, feed: &Feed) {
+        if self.zones {
+            overlays::zones(p, theme, lens, feed);
+        }
+        if self.ray {
+            overlays::ray(p, theme, lens, feed);
+        }
+    }
+
     fn reset(&mut self) {
         self.selection = None;
         self.orbit = None;
@@ -289,6 +299,7 @@ impl Plan {
             let area = p.with_clip_rect(viewport);
             area.image(texture, viewport, uv, egui::Color32::WHITE);
             let lens = self.orbit_view(ui, theme, viewport, feed);
+            self.overlays(&area, theme, lens, feed);
             map_labels::show(ui, &area, theme, lens, feed, log, self);
             self.tools(ui, theme, inner, panels);
             return;
@@ -308,12 +319,7 @@ impl Plan {
         if self.cells {
             occupied_cells(&area, theme, projection, feed);
         }
-        if self.zones {
-            overlays::zones(&area, theme, projection, feed);
-        }
-        if self.ray {
-            overlays::ray(&area, theme, projection, feed);
-        }
+        self.overlays(&area, theme, Lens::Plan(projection), feed);
         map_labels::show(ui, &area, theme, Lens::Plan(projection), feed, log, self);
         self.tools(ui, theme, inner, panels);
         scale_bar(&p, theme, inner, projection.scale);
