@@ -28,7 +28,7 @@ A completed pipeline leaves the final frame labelled **Replay complete** for ins
 
 ### 3D room view
 
-The 3D view (#27) draws the configured room as a floor with a wireframe outline of its walls and ceiling. Access points sit at their configured mounting height. Occupied voxels are translucent cubes in their own height layer. Each track is a ball in its track colour on a stick down to the floor, at the centroid height the source reports, or at 1 m when it reports none. Its trail runs along the floor. A centroid without a track ID is a wire ball in the person colour. The layers menu applies to both views: **Occupied cells** shows or hides the voxels, **Movement trails** the trails and **Labels** the labels. For real-stage feeds, **Scripted position** rings appear on the floor in 3D too. The reflection ray and zones are drawn in 2D only.
+The 3D view (#27) draws the configured room as a floor with a wireframe outline of its walls and ceiling. Access points (balls) and receivers (cubes) sit at their mounting height. Real-stage scenarios show their own router and receiver, as the left panel lists them. Occupied voxels are translucent cubes in their own height layer. Each track is a ball in its track colour on a stick down to the floor, at the centroid height the source reports, or at 1 m when it reports none. Its trail runs along the floor. A centroid without a track ID is a wire ball in the person colour. The layers menu applies to both views: **Occupied cells** shows or hides the voxels, **Movement trails** the trails and **Labels** the labels. For real-stage feeds, **Scripted position** rings appear on the floor, **Zones** outlines each alert zone on the floor with its name, and **Reflection ray** draws the latest reflection's bearing level with the receiver, out to the estimate or the room edge.
 
 | Control | Action |
 | --- | --- |
@@ -36,10 +36,10 @@ The 3D view (#27) draws the configured room as a floor with a wireframe outline 
 | Right-drag, middle-drag or Shift + left-drag | Pan. This also clears the selection. |
 | Scroll, or **−** and **+** | Zoom. The readout between the buttons shows the zoom against the fitted view. |
 | Double-click, or the fit button | Clear the selection and fit the whole room. |
-| Hover a ball or AP | Show its label and a ring, even with labels turned off. |
-| Click a ball or AP, or its row in the left panel | Select it. The view glides to keep it in the centre while it moves. Rotate and zoom keep the selection. Click again to deselect and fit the room. |
+| Hover a ball, AP or receiver | Show its label and a ring, even with labels turned off. |
+| Click a ball, AP or receiver, or its row in the left panel | Select it. The view glides to keep it in the centre while it moves. Rotate and zoom keep the selection. Click again to deselect and fit the room. |
 
-To try it, run `cargo run -p cc-viewer`, select **3D** above the plan and watch Track 1 walk its circle. Use **View → Scenario → Two occupants** to see two tracks and their labels.
+To try it, run `cargo run -p cc-viewer`, select **3D** above the plan and watch Track 1 walk its circle. Use **View → Scenario → Two occupants** with **Estimate positions** unticked to see two tracks and their labels; the real stages estimate one person. Leave it ticked on **Fall** to see the zones, the receiver and the reflection ray.
 
 ## Data flow and plugins
 
