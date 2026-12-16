@@ -85,43 +85,51 @@ type Running = (
 
 impl Launch {
     fn spawn(self, sink: DashboardSink) -> Result<Running> {
-        if let Self::RealStages {
-            config,
-            source,
-            space,
-            inputs,
-        } = self
-        {
-            let clock = IngestClock::default();
-            let sink = Box::new(sink.with_ingest_clock(clock.clone()));
-            let (pipeline, outputs) = cc_pipeline::spawn_real_stages(
-                &config,
-                &FakeOptions::default(),
-                *source,
-                &space,
-                &inputs,
-                sink,
-                Some(clock),
-            )?;
-            return Ok((pipeline, outputs, None));
-        }
-        let (pipeline, outputs) = match self {
+        match self {
+            Self::RealStages {
+                config,
+                source,
+                space,
+                inputs,
+            } => {
+                let clock = IngestClock::default();
+                let sink = Box::new(sink.with_ingest_clock(clock.clone()));
+                let (pipeline, outputs) = cc_pipeline::spawn_real_stages(
+                    &config,
+                    &FakeOptions::default(),
+                    *source,
+                    &space,
+                    &inputs,
+                    sink,
+                    Some(clock),
+                )?;
+                Ok((pipeline, outputs, None))
+            }
             Self::Scripted {
                 config,
                 source,
                 space,
                 ..
-            } => cc_pipeline::spawn_ground_truth(&config, &FakeOptions::default(), *source, &space)
+            } => {
+                let (pipeline, outputs) = cc_pipeline::spawn_ground_truth(
+                    &config,
+                    &FakeOptions::default(),
+                    *source,
+                    &space,
+                )
                 .with_context(|| {
                     format!(
                         "the viewer limits scripted replay to {} MiB of cells per grid",
                         space.max_grid_bytes / (1024 * 1024)
                     )
-                })?,
-            Self::Stages(stages, options) => cc_pipeline::spawn(stages, options)?,
-            Self::RealStages { .. } => unreachable!("handled above"),
-        };
-        Ok((pipeline, outputs, Some(sink)))
+                })?;
+                Ok((pipeline, outputs, Some(sink)))
+            }
+            Self::Stages(stages, options) => {
+                let (pipeline, outputs) = cc_pipeline::spawn(stages, options)?;
+                Ok((pipeline, outputs, Some(sink)))
+            }
+        }
     }
 }
 
@@ -411,6 +419,10 @@ fn start(world: &mut World) {
                         ..
                     } => {
                         origin = Some(ingested_at);
+                        // Diagnostics and stage latency update only on shown
+                        // frames (one per 1/30 s of capture time, about 1 in 7
+                        // at 200 Hz), so gaps look longer and the latency mean
+                        // is sampled.
                         if occupancy.timestamp < next_shown_ns {
                             continue;
                         }
