@@ -102,7 +102,7 @@ fn main() -> Result<()> {
         let mean = errors.iter().sum::<f64>() / errors.len() as f64;
         let p95 = errors[(errors.len() * 95 / 100).min(errors.len() - 1)];
         println!(
-            "position error: mean {mean:.3} m, p95 {p95:.3} m over {} of {} frames with an estimate",
+            "position error to the nearest scripted occupant: mean {mean:.3} m, p95 {p95:.3} m over {} of {} frames with an estimate",
             errors.len(),
             report.frames
         );

@@ -69,7 +69,10 @@ fn demo_config_runs_the_real_stages_and_reports_the_position_error() {
         stdout.contains("dsp") && stdout.contains("mapping"),
         "{stdout}"
     );
-    assert!(stdout.contains("position error: mean"), "{stdout}");
+    assert!(
+        stdout.contains("position error to the nearest scripted occupant: mean"),
+        "{stdout}"
+    );
     assert!(stdout.contains("simulator-verified"), "{stdout}");
     assert!(stdout.contains("zone entry"), "{stdout}");
     let logged = fs::read_to_string(dir.join("alert_log.jsonl")).unwrap();
