@@ -87,6 +87,21 @@ pub fn spawn_ground_truth(
     source: SimulatedSource,
     space: &SpaceConfig,
 ) -> Result<(RunningPipeline, Receiver<PipelineOutput>), SpawnGroundTruthError> {
+    let (grid, options) = budgeted_grid(space)?;
+    let scene = source.shared_scene();
+    let mapping = Box::new(move |frame: &cc_core::ProcessedFrame| {
+        ground_truth_mapping(&scene, &grid, frame.captured_at_ns)
+            .map_err(|error| StageError(Box::new(error)))
+    });
+    let stages = assemble_stages(config, fakes, Box::new(source), mapping)?;
+    Ok(spawn(stages, options)?)
+}
+
+/// Checks that the space holds the scripted floor and builds its grid
+/// within the memory budget for occupancy frames in flight.
+pub(crate) fn budgeted_grid(
+    space: &SpaceConfig,
+) -> Result<(VoxelGrid, PipelineOptions), SpawnGroundTruthError> {
     let origin_z = space.origin[2];
     let ceiling = origin_z + space.height;
     if origin_z > 0.0 || ceiling <= 0.0 {
@@ -110,17 +125,10 @@ pub fn spawn_ground_truth(
     space.max_grid_bytes = space
         .max_grid_bytes
         .min(OCCUPANCY_BUDGET_BYTES / grids_in_memory);
-    let grid = VoxelGrid::new(&space)?;
-    let scene = source.shared_scene();
-    let mapping = Box::new(move |frame: &cc_core::ProcessedFrame| {
-        ground_truth_mapping(&scene, &grid, frame.captured_at_ns)
-            .map_err(|error| StageError(Box::new(error)))
-    });
-    let stages = assemble_stages(config, fakes, Box::new(source), mapping)?;
-    Ok(spawn(stages, options)?)
+    Ok((VoxelGrid::new(&space)?, options))
 }
 
-fn assemble_stages(
+pub(crate) fn assemble_stages(
     config: &PluginConfig,
     fakes: &FakeOptions,
     source: Box<dyn CsiSource>,
