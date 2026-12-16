@@ -1,7 +1,11 @@
 //! The real DSP, mapping and alert stages run end to end on the simulator.
 //! Every figure here is simulator-verified.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use cc_alerts::AlertsConfig;
 use cc_core::{Alert, AlertKind};
@@ -21,8 +25,10 @@ fn repo(path: &str) -> PathBuf {
 /// Runs a scene at 200 Hz and returns its frames, its alerts and the number
 /// of lines in the alert log.
 fn run(scene: &str) -> (Vec<PipelineOutput>, Vec<Alert>, usize) {
-    let logs =
-        std::env::temp_dir().join(format!("cc-pipeline-real-{}-{scene}", std::process::id()));
+    // Tests run in parallel, so each run gets its own directory.
+    static RUN: AtomicUsize = AtomicUsize::new(0);
+    let run = RUN.fetch_add(1, Ordering::Relaxed);
+    let logs = std::env::temp_dir().join(format!("cc-pipeline-real-{}-{run}", std::process::id()));
     let _ = fs::remove_dir_all(&logs);
     let inputs = RealStagesInputs {
         layout: RadioLayout::load(repo("crates/cc-sim/layouts/demo-two-antenna.toml")).unwrap(),
@@ -105,4 +111,16 @@ fn fall_raises_one_possible_fall_and_logs_every_alert() {
     assert_eq!(falls.len(), 1, "{alerts:?}");
     assert_eq!(falls[0].track_id, Some(1));
     assert_eq!(logged, alerts.len());
+}
+
+#[test]
+fn walking_into_a_zone_raises_a_zone_entry() {
+    let (_, alerts, _) = run("walk");
+    let zones: Vec<_> = alerts
+        .iter()
+        .filter(|a| matches!(a.kind, AlertKind::ZoneEntry))
+        .map(|a| a.zone_id)
+        .collect();
+    // walk.toml starts in the Doorway zone (id 1) and ends in the Bed zone (id 2).
+    assert!(zones.contains(&Some(2)), "{alerts:?}");
 }
