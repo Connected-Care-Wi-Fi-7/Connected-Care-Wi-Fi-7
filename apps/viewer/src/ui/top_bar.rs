@@ -291,6 +291,13 @@ fn scenario_menu(ui: &mut Ui, scenarios: &mut Scenarios) {
             ui.close();
         }
     }
+    let mut estimated = scenarios.estimated;
+    ui.checkbox(&mut estimated, "Estimate positions")
+        .on_hover_text(
+            "Run example scenes through the DSP, mapping and alert stages. \
+             Off replays the scripted positions.",
+        );
+    scenarios.set_estimated(estimated);
     if ui.button("Restart scenario").clicked() {
         scenarios.request(current);
         ui.close();

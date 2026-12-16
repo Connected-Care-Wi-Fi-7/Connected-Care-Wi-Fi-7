@@ -2,7 +2,7 @@
 //! real-time pacing; the headless runner keeps its unpaced, deterministic replay.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,13 +16,14 @@ use anyhow::{Context as _, Result, ensure};
 use bevy::prelude::{
     App, IntoScheduleConfigs, Local, Plugin, PreUpdate, Resource, World, error, info, warn,
 };
+use cc_alerts::AlertsConfig;
 use cc_core::PluginConfig;
 use cc_mapping::SpaceConfig;
 use cc_pipeline::{
     FakeOptions, IngestClock, PipelineOptions, PipelineOutput, RealStagesInputs, RunningPipeline,
     Stages, StopHandle,
 };
-use cc_sim::{Scene, SimulatedSource, recording::Pacing};
+use cc_sim::{RadioLayout, Scene, SimulatedSource, recording::Pacing};
 
 use crate::{
     bridge::{self, FeedName, SendError},
@@ -106,6 +107,16 @@ struct Prepared(Launch, bridge::PipelineSender);
 /// raises a possible fall from the scripted fall.
 const EXAMPLE_PLUGINS: &str = include_str!("../../../config/viewer-walk.example.toml");
 
+/// Plug-ins, radio layout and alert zones for example scenes run through the
+/// real stages, the same files the demo config names.
+const DEMO_PLUGINS: &str = include_str!("../../../config/demo.example.toml");
+const DEMO_LAYOUT: &str = include_str!("../../../crates/cc-sim/layouts/demo-two-antenna.toml");
+const DEMO_ALERTS: &str = include_str!("../../../config/alerts.example.toml");
+
+/// Capture rate for the real stages. `cc-dsp` needs about 200 Hz to follow
+/// walking and falling without the phase wrapping between captures.
+const REAL_STAGE_RATE_HZ: u64 = 200;
+
 /// Real-stage frames shown per second of capture time. The bridge presents
 /// one frame per render update, so the rest are skipped, not queued.
 const DISPLAY_RATE_HZ: u64 = 30;
@@ -187,11 +198,33 @@ pub(crate) fn load(
     Ok((space, launch, name))
 }
 
-/// Scripted replay of a built-in example scene in `space`.
-pub(crate) fn example(scene: &str, space: SpaceConfig) -> Result<Launch> {
-    let (config, _) = cc_pipeline::parse_pipeline_config(EXAMPLE_PLUGINS)?;
-    let (_, launch) = prepare_scripted(config, Scene::from_toml(scene)?, space, 30, 42)?;
-    Ok(launch)
+/// A built-in example scene in `space`, through the real stages when
+/// `estimated`, otherwise scripted replay. Alert logs go under `logs`.
+pub(crate) fn example(
+    scene: &str,
+    space: SpaceConfig,
+    estimated: bool,
+    logs: &Path,
+) -> Result<Launch> {
+    let scene = Scene::from_toml(scene)?;
+    if !estimated {
+        let (config, _) = cc_pipeline::parse_pipeline_config(EXAMPLE_PLUGINS)?;
+        return Ok(prepare_scripted(config, scene, space, 30, 42)?.1);
+    }
+    let (config, _) = cc_pipeline::parse_pipeline_config(DEMO_PLUGINS)?;
+    let inputs = RealStagesInputs {
+        layout: RadioLayout::from_toml(DEMO_LAYOUT)?,
+        alerts: AlertsConfig::from_toml(DEMO_ALERTS)?,
+        reflector_height_m: None,
+        alert_log: logs.join("alerts.jsonl"),
+        undelivered_log: logs.join("undelivered.jsonl"),
+    };
+    Ok(prepare_real(config, scene, space, REAL_STAGE_RATE_HZ, 42, inputs)?.1)
+}
+
+/// Default directory for the example scenes' alert logs.
+pub(crate) fn default_log_dir() -> PathBuf {
+    PathBuf::from("logs")
 }
 
 /// Prepare the real stages on simulated CSI and return the space they map into.
@@ -462,12 +495,62 @@ mod tests {
         assert!(log.worst_latency().is_some());
     }
 
+    fn temp_logs(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cc-viewer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn fall_example_through_the_real_stages_raises_one_open_possible_fall() {
+        let logs = temp_logs("real-fall");
+        let fall = include_str!("../../../crates/cc-sim/scenes/fall.toml");
+        let launch = example(fall, example_space(), true, &logs).unwrap();
+        assert!(matches!(launch, Launch::RealStages { .. }));
+        let mut app = App::new();
+        app.add_plugins((BridgePlugin, AlertLogPlugin));
+        install(&mut app, launch, "Fall");
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            app.update();
+            let stats = app.world().resource::<BridgeStats>();
+            if stats.replay == ReplayStatus::Finished {
+                break;
+            }
+            assert!(Instant::now() < end, "replay did not finish: {stats:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let stats = app.world().resource::<BridgeStats>();
+        // 3 s of capture at 200 Hz, shown at 30 Hz.
+        assert!((85..=95).contains(&stats.frames), "{} frames", stats.frames);
+        assert_eq!(stats.dropped, 0);
+        let diagnostics = app.world().resource::<crate::bridge::LatestDiagnostics>();
+        assert_eq!(
+            diagnostics.frame.height_source,
+            cc_pipeline::HeightSource::Scripted
+        );
+        let log = app.world().resource::<AlertLog>();
+        assert_eq!(log.unacknowledged_high(), 1);
+        assert_eq!(log.raised(), 1);
+        assert!(log.worst_latency().is_some());
+        let written = std::fs::read_to_string(logs.join("alerts.jsonl")).unwrap();
+        assert_eq!(written.lines().count(), 1);
+        let _ = std::fs::remove_dir_all(&logs);
+    }
+
     #[test]
     fn demo_config_launches_the_real_stages() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/demo.example.toml");
         let (_, launch, name) = load(&path, None).unwrap();
         assert!(matches!(launch, Launch::RealStages { .. }));
         assert_eq!(name, "Real stages");
+    }
+
+    #[test]
+    fn scripted_examples_still_replay_without_the_real_stages() {
+        let fall = include_str!("../../../crates/cc-sim/scenes/fall.toml");
+        let launch = example(fall, example_space(), false, &temp_logs("scripted")).unwrap();
+        assert!(matches!(launch, Launch::Scripted { .. }));
     }
 
     fn walk_plugins() -> PluginConfig {

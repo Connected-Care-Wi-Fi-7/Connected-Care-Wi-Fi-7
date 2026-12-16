@@ -9,6 +9,7 @@ publish.workspace = true
 anyhow.workspace = true
 bevy.workspace = true
 bevy_egui.workspace = true
+cc-alerts.workspace = true
 cc-core.workspace = true
 cc-mapping.workspace = true
 cc-pipeline.workspace = true

@@ -1652,6 +1652,7 @@ dependencies = [
  "anyhow",
  "bevy",
  "bevy_egui",
+ "cc-alerts",
  "cc-core",
  "cc-mapping",
  "cc-pipeline",
