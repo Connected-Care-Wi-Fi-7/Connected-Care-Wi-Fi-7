@@ -29,9 +29,12 @@ pub const DEFAULT_DISPLAY_TIMEOUT: Duration = Duration::from_millis(100);
 ///
 /// - the viewer has closed;
 /// - the panel is collapsed, or has not been drawn yet. This fails at once,
-///   without waiting, so a collapsed panel adds no latency to the pipeline and
-///   a retrying caller does not wait on every attempt. The alert is still
-///   added to the log, so it is there when the panel is opened;
+///   without waiting, so this sink adds no latency for a collapsed panel and
+///   a retrying caller does not wait on every attempt. A retrying caller still
+///   sleeps between attempts: with `cc-alerts` retries, as for real-stage
+///   launches, each failed alert holds the alerts stage for the retry delays.
+///   The alert is still added to the log, so it is there when the panel is
+///   opened;
 /// - the panel is open but does not confirm within the timeout.
 ///
 /// Resending an alert that did reach the panel does not add it twice.

@@ -25,7 +25,8 @@ tarpaulin-report.*
 # Raw CSI captures and recordings stay on the machine that made them.
 /data/
 # Local alert logs written by the demo pipeline.
-/logs/
+# Demo alert logs, wherever the demo was started from.
+logs/
 *.pcap
 *.pcapng
 
