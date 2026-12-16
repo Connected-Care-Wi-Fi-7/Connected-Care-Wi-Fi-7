@@ -18,7 +18,7 @@ Connected Care Wi-Fi 7 is a UCL COMP0016 team project with Intel. It is a Rust a
 - `crates/cc-fall`: the temporary stub threshold fall classifier, to be replaced by the external collaborator's model (see `docs/FALL_CLASSIFIER.md`).
 - `crates/cc-prompt-log`: developer tooling, not part of the pipeline. Writes the PR prompt summary from the logs that `scripts/prompt-log.py` adds to `ai-logs/` (see `docs/PROMPT_LOGGING.md`).
 
-The target architecture includes two future crates (`cc-dsp` and `cc-alerts`). See `docs/ARCHITECTURE.md` for their planned responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
+`crates/cc-dsp` and `crates/cc-alerts` are wired into the end-to-end demo (see `docs/DEMO.md`). See `docs/ARCHITECTURE.md` for their responsibilities. The backlog lives in GitHub issues and the project board "Connected Care Wi-Fi 7".
 
 ## Read before changing anything
 

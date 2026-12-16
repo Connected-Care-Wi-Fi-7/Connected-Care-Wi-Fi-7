@@ -1,0 +1,53 @@
+# End-to-end demo
+
+The demo runs every merged stage on simulated CSI, with no hardware and no network:
+
+```text
+cc-sim (two-antenna layout, 200 Hz) --> cc-dsp --> cc-mapping PlanarMapper --> cc-fall threshold
+    --> cc-alerts rules --> log file and retrying dashboard sink --> viewer
+```
+
+All results here are **simulator-verified**. None are hardware-verified.
+
+## Run it
+
+```sh
+cargo run -p cc-viewer -- --pipeline config/demo.example.toml
+```
+
+The config runs the 18-second walk in `config/space.example.toml` with the two-antenna layout in `crates/cc-sim/layouts/demo-two-antenna.toml` and the zones in `config/alerts.example.toml`. Alerts are written to `logs/alerts.jsonl`; alerts the dashboard did not confirm after the retries go to `logs/undelivered.jsonl`. The `logs/` directory is git-ignored.
+
+Without the viewer, `cargo run -p cc-pipeline -- config/demo.example.toml` runs the same stages unpaced and prints the alerts, the latency table and the mean and 95th-percentile position error. On the development machine, that run gave a mean position error of 0.025 m (p95 0.043 m) over the 2,038 of 3,600 frames with an estimate, and a mean end-to-end time of 7.9 ms per frame (p95 10.3 ms). Both are simulator-verified.
+
+## What each scene shows
+
+Use **View → Scenario** in the viewer. The example scenes run through the real stages by default. Untick **Estimate positions** in the same menu to replay their scripted positions instead; the running example restarts in the new mode.
+
+| Scene | What to look for |
+| --- | --- |
+| Walk, Long walk | The estimated track, the scripted position ring behind it, the reflection ray from the receiver, and the position error in Current information. A zone-entry card when the estimate enters a zone; the long walk (the demo config's scene) raised two in the headless run. |
+| Fall | A possible-fall card in the alert rail, once. |
+| Sit down | The estimate stops while the occupant is still (see limits). |
+| Two occupants | One estimate only (see limits). |
+
+In **Engineering** mode, telemetry adds the latest and mean time of each stage, the motion energy, and the latest reflection's path length and bearing.
+
+## Panels and their sources
+
+| Panel or layer | Crate | Issue | Area lead |
+| --- | --- | --- | --- |
+| Simulated CSI, two-antenna layout | `cc-sim` | #69, #85 | Daniel Harrington |
+| Reflection ray, motion energy, path length and bearing | `cc-dsp` | #18, #83 | Ben Dalton |
+| Estimated track, position error | `cc-mapping` (`PlanarMapper`) | #100 | Daniel Wheeler |
+| Possible-fall card | `cc-fall` threshold classifier | #74 | Matej Pechoucek |
+| Zones, zone-entry and fall alerts, alert log, retries | `cc-alerts` | #28, #42 | Magizh Umashankar |
+| Stage latency, wiring | `cc-pipeline` | #104 | Matej Pechoucek |
+| Plan, rail and panels | `apps/viewer` | #79, #80 | Magizh Umashankar |
+
+## Known limits
+
+- **One reflection per frame.** `cc-dsp` reports at most one reflection, so the mapper gives at most one estimate, even with two occupants.
+- **No estimate while still.** Reflections come from Doppler, so a standing or sitting occupant gives no estimate until they move again. The demo does not hold the last position.
+- **Scripted height.** The planar mapper estimates floor position only. The estimate's height is the nearest scripted occupant's body height, so the threshold fall classifier sees the scripted drop. Current information says "height: scripted".
+- **Warm-up.** The first frames have no estimate while the DSP fills its window.
+- **200 Hz capture.** At 30 Hz the phase wraps between captures and almost no reflections are found, so the demo captures at 200 Hz. The viewer shows one frame per 1/30 s of capture time; the others are processed but not drawn.
