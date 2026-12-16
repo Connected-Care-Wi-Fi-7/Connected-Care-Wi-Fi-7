@@ -46,12 +46,13 @@ pub(crate) struct Devices {
 impl Devices {
     /// Project the radios that actually generate the simulated CSI.
     pub(crate) fn from_layout(layout: &cc_sim::RadioLayout, origin: [f64; 3]) -> Self {
-        let [x, y, _] = layout.router();
+        let mounted =
+            |[x, y, z]: [f64; 3]| floor_position(x, y, origin).with_y(elevation(z, origin));
         Self {
-            access_points: vec![("Router".into(), floor_position(x, y, origin))],
+            access_points: vec![("Router".into(), mounted(layout.router()))],
             receivers: layout
                 .receivers()
-                .map(|(id, [x, y, _])| (id.to_owned(), floor_position(x, y, origin)))
+                .map(|(id, point)| (id.to_owned(), mounted(point)))
                 .collect(),
         }
     }
@@ -497,7 +498,7 @@ access_points = [[11.0, 1.0, 4.0]]
             .unwrap();
         assert_eq!(
             scene.room.devices.receivers,
-            [("rx1".to_owned(), Vec3::new(3., 0., 0.))]
+            [("rx1".to_owned(), Vec3::new(3., 1., 0.))]
         );
         let mut moved = space;
         moved.origin[0] = 10.;

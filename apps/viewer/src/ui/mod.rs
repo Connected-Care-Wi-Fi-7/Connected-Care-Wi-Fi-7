@@ -224,7 +224,7 @@ struct Feed<'w> {
 
 impl Feed<'_> {
     fn devices(&self) -> &Devices {
-        self.overlay.devices.as_ref().unwrap_or(&self.room.devices)
+        self.overlay.devices(&self.room)
     }
 
     fn render_fps(&self) -> Option<f64> {

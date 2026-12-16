@@ -13,6 +13,7 @@ use bevy_egui::{EguiTextureHandle, EguiUserTextures, egui};
 use crate::{
     bridge::{BridgeStats, LatestOccupancy, LatestTracks},
     orbit::Orbit,
+    pipeline_source::StageOverlay,
     scene::{Room, TrackTrails},
     theme::{Theme, track_colour},
 };
@@ -21,6 +22,8 @@ use crate::{
 const LAYER: usize = 1;
 /// Access point marker radius, in metres.
 const AP_RADIUS: f32 = 0.12;
+/// Receiver marker edge length, in metres.
+const RECEIVER_SIZE: f32 = 0.16;
 /// Person marker radius, in metres.
 const PERSON_RADIUS: f32 = 0.18;
 /// Radius of the stick from the floor up to a person's ball, in metres.
@@ -43,7 +46,7 @@ impl Plugin for RoomViewPlugin {
             .add_systems(Startup, (setup, keep_lines_in_3d))
             .add_systems(
                 Update,
-                (resize, recolour, outline, voxels, people, markings),
+                (resize, recolour, outline, radios, voxels, people, markings),
             );
     }
 }
@@ -66,14 +69,21 @@ pub(crate) struct RoomView {
     image: Handle<Image>,
     floor: Handle<StandardMaterial>,
     access_point: Handle<StandardMaterial>,
+    receiver: Handle<StandardMaterial>,
     voxel: Handle<StandardMaterial>,
     cube: Handle<Mesh>,
     person: Handle<Mesh>,
     stick: Handle<Mesh>,
+    ap_mesh: Handle<Mesh>,
+    receiver_mesh: Handle<Mesh>,
 }
 
 #[derive(Component)]
 struct Voxel;
+
+/// An access point or receiver marker.
+#[derive(Component)]
+struct Radio;
 
 /// The ball or the stick of one track's marker.
 #[derive(Component)]
@@ -131,6 +141,7 @@ fn setup(
         texture: textures.add_image(EguiTextureHandle::Strong(image.clone())),
         floor: materials.add(matte(theme.surface.panel.bevy())),
         access_point: materials.add(matte(theme.marker.access_point.bevy())),
+        receiver: materials.add(matte(theme.marker.receiver.bevy())),
         voxel: materials.add(StandardMaterial {
             alpha_mode: AlphaMode::Blend,
             ..matte(theme.marker.person.bevy_alpha(VOXEL_ALPHA))
@@ -138,6 +149,8 @@ fn setup(
         cube: meshes.add(Cuboid::from_length(1.0)),
         person: meshes.add(Sphere::new(PERSON_RADIUS)),
         stick: meshes.add(Cylinder::new(STICK_RADIUS, 1.0)),
+        ap_mesh: meshes.add(Sphere::new(AP_RADIUS)),
+        receiver_mesh: meshes.add(Cuboid::from_length(RECEIVER_SIZE)),
         image: image.clone(),
     };
 
@@ -170,15 +183,6 @@ fn setup(
         Transform::from_translation(room.centre()),
         layer.clone(),
     ));
-    let marker = meshes.add(Sphere::new(AP_RADIUS));
-    for &(_, ap) in &room.devices.access_points {
-        commands.spawn((
-            Mesh3d(marker.clone()),
-            MeshMaterial3d(view.access_point.clone()),
-            Transform::from_translation(ap),
-            layer.clone(),
-        ));
-    }
     commands.insert_resource(view);
 }
 
@@ -220,6 +224,7 @@ fn recolour(
     for (material, colour) in [
         (&view.floor, theme.surface.panel.bevy()),
         (&view.access_point, theme.marker.access_point.bevy()),
+        (&view.receiver, theme.marker.receiver.bevy()),
         (&view.voxel, theme.marker.person.bevy_alpha(VOXEL_ALPHA)),
     ] {
         if let Some(mut material) = materials.get_mut(material) {
@@ -245,6 +250,37 @@ fn outline(
             .with_scale(Vec3::new(size.x, height, size.y)),
         theme.line.strong.bevy(),
     );
+}
+
+/// Access points and receivers at their mounting height. A real-stage
+/// scenario brings its own radios, so they are rebuilt when it changes.
+fn radios(
+    mut commands: Commands,
+    view: Res<RoomView>,
+    (room, overlay): (Res<Room>, Res<StageOverlay>),
+    old: Query<Entity, With<Radio>>,
+) {
+    if !(room.is_changed() || overlay.is_changed()) {
+        return;
+    }
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    let devices = overlay.devices(&room);
+    let access_points = devices
+        .access_points
+        .iter()
+        .map(|ap| (ap, &view.ap_mesh, &view.access_point));
+    let receivers = (devices.receivers.iter()).map(|rx| (rx, &view.receiver_mesh, &view.receiver));
+    for ((_, point), mesh, material) in access_points.chain(receivers) {
+        commands.spawn((
+            Radio,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(*point),
+            RenderLayers::layer(LAYER),
+        ));
+    }
 }
 
 /// Rebuilds the occupied voxels when a new occupancy frame arrives.

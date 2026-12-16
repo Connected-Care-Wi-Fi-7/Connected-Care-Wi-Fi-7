@@ -40,7 +40,7 @@ pub(super) fn ray(p: &Painter, t: &Theme, projection: Projection, feed: &Feed) {
     };
     let reach = feed.trails.active.get(&ESTIMATED_TRACK_ID).map_or_else(
         || feed.room.footprint().length(),
-        |trail| receiver.distance(trail.latest),
+        |trail| receiver.with_y(0.0).distance(trail.latest),
     );
     let (sin, cos) = reflection.bearing_rad.sin_cos();
     let start = projection.project(*receiver);
