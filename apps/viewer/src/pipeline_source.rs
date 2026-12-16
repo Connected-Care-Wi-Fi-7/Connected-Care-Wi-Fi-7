@@ -19,7 +19,8 @@ use bevy::prelude::{
 use cc_core::PluginConfig;
 use cc_mapping::SpaceConfig;
 use cc_pipeline::{
-    FakeOptions, PipelineOptions, PipelineOutput, RunningPipeline, Stages, StopHandle,
+    FakeOptions, IngestClock, PipelineOptions, PipelineOutput, RealStagesInputs, RunningPipeline,
+    Stages, StopHandle,
 };
 use cc_sim::{Scene, SimulatedSource, recording::Pacing};
 
@@ -40,11 +41,46 @@ pub(crate) enum Launch {
     },
     /// Fake stages with the default options.
     Stages(Stages, PipelineOptions),
+    /// The real DSP, mapping and alert stages on simulated CSI. The pipeline
+    /// publishes alerts to the dashboard itself.
+    RealStages {
+        config: PluginConfig,
+        source: Box<SimulatedSource>,
+        space: SpaceConfig,
+        inputs: Box<RealStagesInputs>,
+    },
 }
 
+/// A started pipeline, and the dashboard sink if the pipeline did not take it.
+type Running = (
+    RunningPipeline,
+    Receiver<PipelineOutput>,
+    Option<DashboardSink>,
+);
+
 impl Launch {
-    fn spawn(self) -> Result<(RunningPipeline, Receiver<PipelineOutput>)> {
-        Ok(match self {
+    fn spawn(self, sink: DashboardSink) -> Result<Running> {
+        if let Self::RealStages {
+            config,
+            source,
+            space,
+            inputs,
+        } = self
+        {
+            let clock = IngestClock::default();
+            let sink = Box::new(sink.with_ingest_clock(clock.clone()));
+            let (pipeline, outputs) = cc_pipeline::spawn_real_stages(
+                &config,
+                &FakeOptions::default(),
+                *source,
+                &space,
+                &inputs,
+                sink,
+                Some(clock),
+            )?;
+            return Ok((pipeline, outputs, None));
+        }
+        let (pipeline, outputs) = match self {
             Self::Scripted {
                 config,
                 source,
@@ -58,7 +94,9 @@ impl Launch {
                     )
                 })?,
             Self::Stages(stages, options) => cc_pipeline::spawn(stages, options)?,
-        })
+            Self::RealStages { .. } => unreachable!("handled above"),
+        };
+        Ok((pipeline, outputs, Some(sink)))
     }
 }
 
@@ -67,6 +105,10 @@ struct Prepared(Launch, bridge::PipelineSender);
 /// Plug-in choices for the built-in example scenes. The threshold classifier
 /// raises a possible fall from the scripted fall.
 const EXAMPLE_PLUGINS: &str = include_str!("../../../config/viewer-walk.example.toml");
+
+/// Real-stage frames shown per second of capture time. The bridge presents
+/// one frame per render update, so the rest are skipped, not queued.
+const DISPLAY_RATE_HZ: u64 = 30;
 
 /// Cell memory per grid in scripted replay. The factory budgets 11 grids;
 /// four more queued by the viewer and one on screen keep the total cell data
@@ -107,11 +149,22 @@ pub(crate) fn load(
 ) -> Result<(SpaceConfig, Launch, &'static str)> {
     // The headless runner's loader, so both resolve the scene and space alike.
     let (config, scripted) = cc_pipeline::load_pipeline_config(path)?;
-    let (space, launch, name) = if let Some(inputs) = scripted {
+    let (space, launch, name) = if let Some(mut inputs) = scripted {
         ensure!(
             space.is_none(),
             "the ground_truth section already specifies the space"
         );
+        if let Some(real) = inputs.real_stages.take() {
+            let (space, launch) = prepare_real(
+                config,
+                inputs.scene,
+                inputs.space,
+                inputs.frame_rate_hz,
+                inputs.seed,
+                real,
+            )?;
+            return Ok((space, launch, "Real stages"));
+        }
         let (space, launch) = prepare_scripted(
             config,
             inputs.scene,
@@ -141,14 +194,28 @@ pub(crate) fn example(scene: &str, space: SpaceConfig) -> Result<Launch> {
     Ok(launch)
 }
 
-/// Prepare scripted replay and return the space it maps into.
-fn prepare_scripted(
+/// Prepare the real stages on simulated CSI and return the space they map into.
+fn prepare_real(
     config: PluginConfig,
     scene: Scene,
-    mut space: SpaceConfig,
+    space: SpaceConfig,
     rate_hz: u64,
     seed: u64,
+    inputs: RealStagesInputs,
 ) -> Result<(SpaceConfig, Launch)> {
+    let space = limit_grid(space);
+    let source = cc_pipeline::real_stage_source(scene, rate_hz, seed, &inputs.layout)?
+        .with_pacing(Pacing::RealTime);
+    let launch = Launch::RealStages {
+        config,
+        source: Box::new(source),
+        space: space.clone(),
+        inputs: Box::new(inputs),
+    };
+    Ok((space, launch))
+}
+
+fn limit_grid(mut space: SpaceConfig) -> SpaceConfig {
     if space.max_grid_bytes > VIEWER_MAX_GRID_BYTES {
         info!(
             "limiting scripted replay to {} MiB of cells per grid (space allows {} bytes)",
@@ -157,6 +224,18 @@ fn prepare_scripted(
         );
         space.max_grid_bytes = VIEWER_MAX_GRID_BYTES;
     }
+    space
+}
+
+/// Prepare scripted replay and return the space it maps into.
+fn prepare_scripted(
+    config: PluginConfig,
+    scene: Scene,
+    space: SpaceConfig,
+    rate_hz: u64,
+    seed: u64,
+) -> Result<(SpaceConfig, Launch)> {
+    let space = limit_grid(space);
     // The clock starts at the first poll, after the window has drawn.
     let source = SimulatedSource::new(scene, rate_hz, seed)?.with_pacing(Pacing::RealTime);
     let launch = Launch::Scripted {
@@ -180,8 +259,12 @@ pub(crate) fn queue(world: &mut World, launch: Launch, name: &'static str) {
     // Keep the bridge connected while the first render and the following
     // font upload complete. Start the capture clock on a later pass.
     let (tx, mut rx) = bridge::with_capacity(4);
-    if let Launch::Scripted { period, .. } = &launch {
-        rx = rx.with_playback(*period);
+    match &launch {
+        Launch::Scripted { period, .. } => rx = rx.with_playback(*period),
+        Launch::RealStages { .. } => {
+            rx = rx.with_playback(Duration::from_nanos(1_000_000_000 / DISPLAY_RATE_HZ));
+        }
+        Launch::Stages(..) => {}
     }
     tx.begin_replay();
     world.insert_non_send(Prepared(launch, tx));
@@ -233,10 +316,17 @@ fn start(world: &mut World) {
         return;
     };
     // Scripted replay shows every capture; a live source drops stale state.
-    let in_order = matches!(launch, Launch::Scripted { .. });
+    let in_order = matches!(launch, Launch::Scripted { .. } | Launch::RealStages { .. });
+    // Real stages run faster than the display, so only some frames are shown.
+    let display_every_ns = match launch {
+        Launch::RealStages { .. } => 1_000_000_000 / DISPLAY_RATE_HZ,
+        _ => 0,
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let cancelled = Arc::clone(&cancel);
-    let (pipeline, outputs) = match launch.spawn() {
+    let (sink, confirmations) = DashboardSink::new(tx.clone(), DEFAULT_DISPLAY_TIMEOUT);
+    // The real stages take the sink; other pipelines leave it to this worker.
+    let (pipeline, outputs, mut sink) = match launch.spawn(sink) {
         Ok(running) => running,
         Err(err) => {
             error!("could not start pipeline: {err:#}");
@@ -244,7 +334,6 @@ fn start(world: &mut World) {
             return;
         }
     };
-    let (mut sink, confirmations) = DashboardSink::new(tx.clone(), DEFAULT_DISPLAY_TIMEOUT);
     let stop = pipeline.stop_handle();
     // The configured sink still belongs to the pipeline. The dashboard is
     // a separate consumer of its frame-then-alert output stream.
@@ -252,6 +341,7 @@ fn start(world: &mut World) {
         .name("viewer-pipeline".into())
         .spawn(move || {
             let mut origin = None;
+            let mut next_shown_ns = 0;
             for output in outputs {
                 match output {
                     PipelineOutput::Frame {
@@ -263,6 +353,10 @@ fn start(world: &mut World) {
                         ..
                     } => {
                         origin = Some(ingested_at);
+                        if occupancy.timestamp < next_shown_ns {
+                            continue;
+                        }
+                        next_shown_ns = occupancy.timestamp + display_every_ns;
                         let frame = bridge::PipelineOutput::Frame {
                             occupancy,
                             tracks,
@@ -280,8 +374,11 @@ fn start(world: &mut World) {
                             break;
                         }
                     }
+                    // The real stages have already published this alert.
                     PipelineOutput::Alert(alert) => {
-                        if let Err(err) = sink.publish_timed(&alert, origin) {
+                        if let Some(sink) = sink.as_mut()
+                            && let Err(err) = sink.publish_timed(&alert, origin)
+                        {
                             warn!("alert {} not confirmed by the panel: {err}", alert.id);
                         }
                     }
@@ -363,6 +460,14 @@ mod tests {
         let log = app.world().resource::<AlertLog>();
         assert_eq!(log.unacknowledged_high(), 1);
         assert!(log.worst_latency().is_some());
+    }
+
+    #[test]
+    fn demo_config_launches_the_real_stages() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/demo.example.toml");
+        let (_, launch, name) = load(&path, None).unwrap();
+        assert!(matches!(launch, Launch::RealStages { .. }));
+        assert_eq!(name, "Real stages");
     }
 
     fn walk_plugins() -> PluginConfig {

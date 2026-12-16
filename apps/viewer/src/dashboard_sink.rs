@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use cc_core::{Alert, AlertSink, AlertSinkError};
+use cc_pipeline::IngestClock;
 
 use crate::bridge::PipelineSender;
 
@@ -44,6 +45,7 @@ pub struct DashboardSink {
     shown: Receiver<u64>,
     panel_open: Arc<AtomicBool>,
     timeout: Duration,
+    ingest_clock: Option<IngestClock>,
 }
 
 /// The viewer's end of the confirmations. Insert it as a resource; the alert
@@ -80,6 +82,7 @@ impl DashboardSink {
             shown: rx,
             panel_open: Arc::clone(&panel_open),
             timeout,
+            ingest_clock: None,
         };
         let confirmations = AlertConfirmations {
             shown: tx,
@@ -91,7 +94,17 @@ impl DashboardSink {
 
 impl AlertSink for DashboardSink {
     fn publish(&mut self, alert: &Alert) -> Result<(), AlertSinkError> {
-        self.publish_timed(alert, None)
+        let ingested_at = self.ingest_clock.as_ref().and_then(IngestClock::get);
+        self.publish_timed(alert, ingested_at)
+    }
+}
+
+impl DashboardSink {
+    /// Measures each alert's latency from the ingest time of the frame that
+    /// raised it, when `cc-pipeline` publishes to this sink itself.
+    pub(crate) fn with_ingest_clock(mut self, clock: IngestClock) -> Self {
+        self.ingest_clock = Some(clock);
+        self
     }
 }
 
