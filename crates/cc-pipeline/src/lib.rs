@@ -11,7 +11,7 @@ mod stages;
 
 pub use config::{
     GroundTruthConfig, GroundTruthInputs, PipelineConfigError, PipelineConfigLoadError,
-    load_pipeline_config, parse_pipeline_config,
+    RealStagesConfig, RealStagesInputs, load_pipeline_config, parse_pipeline_config,
 };
 pub use factory::{BuildStagesError, SpawnGroundTruthError, build_stages, spawn_ground_truth};
 pub use fakes::{

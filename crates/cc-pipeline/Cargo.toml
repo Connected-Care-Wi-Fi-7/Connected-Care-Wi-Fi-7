@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+cc-alerts.workspace = true
 cc-core.workspace = true
+cc-dsp.workspace = true
 cc-fall.workspace = true
 cc-mapping.workspace = true
 cc-sim.workspace = true
