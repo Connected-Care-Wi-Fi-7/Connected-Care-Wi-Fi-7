@@ -279,7 +279,7 @@ fn voxels(
 
 /// Where a track's marker is drawn: the same smoothed floor position as the
 /// 2D plan, raised to the centroid height when the source gives one.
-fn track_position(id: u64, floor: Vec3, room: &Room, tracks: &LatestTracks) -> Vec3 {
+pub(crate) fn track_position(id: u64, floor: Vec3, room: &Room, tracks: &LatestTracks) -> Vec3 {
     let height = tracks
         .0
         .iter()

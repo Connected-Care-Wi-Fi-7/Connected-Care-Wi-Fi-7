@@ -10,6 +10,7 @@ use super::{Feed, PanelVisibility, ViewMode, icons::Icon, map_labels, overlays, 
 use crate::{
     alert_log::AlertLog,
     orbit::Orbit,
+    room_view::track_position,
     scene::{Room, grid_lines},
     theme::{Theme, TypeStep},
 };
@@ -136,13 +137,35 @@ impl Plan {
     }
 
     /// Steers the 3D camera with the pointer: drag turns, right-drag or
-    /// Shift-drag pans, scrolling zooms, double-click refits.
-    fn orbit_view(&mut self, ui: &Ui, viewport: Rect, feed: &Feed) {
+    /// Shift-drag pans, scrolling zooms, double-click refits. A selected item
+    /// stays in the centre.
+    fn orbit_view(&mut self, ui: &Ui, theme: &Theme, viewport: Rect, feed: &Feed) {
         let drag = ui.interact(viewport, ui.id().with("orbit"), Sense::click_and_drag());
         if drag.double_clicked() {
             self.reset();
         }
+        let now = feed.time.elapsed_secs_f64();
+        let followed = self.selection.and_then(|selection| match selection {
+            Selection::Track(id) => (feed.trails.active.get(&id))
+                .map(|trail| {
+                    track_position(id, trail.position(now, theme), &feed.room, &feed.tracks)
+                })
+                // Keep following the estimate through a brief reflection gap.
+                .or_else(|| {
+                    (feed.trails.held_position()).filter(|_| id == cc_pipeline::ESTIMATED_TRACK_ID)
+                }),
+            Selection::AccessPoint(i) => feed.devices().access_points.get(i).map(|(_, p)| *p),
+            Selection::Receiver(i) => feed.devices().receivers.get(i).map(|(_, p)| *p),
+        });
+        if followed.is_none() {
+            self.selection = None;
+        }
         let orbit = self.orbit.get_or_insert_with(|| Orbit::fit(&feed.room));
+        if let Some(point) = followed {
+            // Glide to the selection rather than jump.
+            let t = 1.0 - (-feed.time.delta_secs() * 8.0).exp();
+            orbit.focus = orbit.focus.lerp(point, t);
+        }
         let delta = drag.drag_delta();
         let shift = ui.input(|input| input.modifiers.shift);
         let pan = drag.dragged_by(egui::PointerButton::Secondary)
@@ -163,6 +186,24 @@ impl Plan {
             if wheel.abs() > 0.01 {
                 orbit.zoom((-wheel * 0.004).exp());
             }
+        }
+    }
+
+    /// One press of the zoom buttons, in whichever view is shown.
+    fn zoom_step(&mut self, factor: f32) {
+        if self.three_d
+            && let Some(orbit) = self.orbit.as_mut()
+        {
+            orbit.zoom(1.0 / factor);
+        } else {
+            self.zoom_by(factor, egui::Vec2::ZERO);
+        }
+    }
+
+    fn zoom_percent(&self) -> f32 {
+        match self.orbit {
+            Some(orbit) if self.three_d => orbit.zoom_percent(),
+            _ => self.zoom * 100.0,
         }
     }
 
@@ -209,7 +250,7 @@ impl Plan {
             let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
             let area = p.with_clip_rect(viewport);
             area.image(texture, viewport, uv, egui::Color32::WHITE);
-            self.orbit_view(ui, viewport, feed);
+            self.orbit_view(ui, theme, viewport, feed);
             self.tools(ui, theme, inner, panels);
             return;
         }
@@ -382,13 +423,13 @@ impl Plan {
         p.rect_filled(region, theme.radius(), theme.surface.panel.egui());
         let at = |x: f32| Rect::from_min_size(pos2(x, region.top()), vec2(h, h));
         if widgets::tool(ui, theme, at(region.left()), Icon::Minus, "Zoom out").clicked() {
-            self.zoom_by(0.8, egui::Vec2::ZERO);
+            self.zoom_step(0.8);
         }
         if wide {
             p.text(
                 pos2(region.center().x - h * 0.5, region.center().y),
                 Align2::CENTER_CENTER,
-                format!("{:.0}%", self.zoom * 100.0),
+                format!("{:.0}%", self.zoom_percent()),
                 theme.mono(),
                 theme.text.primary.egui(),
             );
@@ -402,7 +443,7 @@ impl Plan {
         )
         .clicked()
         {
-            self.zoom_by(1.25, egui::Vec2::ZERO);
+            self.zoom_step(1.25);
         }
         if widgets::tool(
             ui,

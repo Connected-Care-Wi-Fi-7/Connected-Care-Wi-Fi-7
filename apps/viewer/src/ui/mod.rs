@@ -26,7 +26,9 @@ use bevy_egui::{
 
 use crate::{
     alert_log::AlertLog,
-    bridge::{BridgeStats, FeedName, LatestDiagnostics, LatestOccupancy, StageLatency},
+    bridge::{
+        BridgeStats, FeedName, LatestDiagnostics, LatestOccupancy, LatestTracks, StageLatency,
+    },
     dashboard_sink::AlertConfirmations,
     pipeline_source::StageOverlay,
     room_view::RoomView,
@@ -207,6 +209,7 @@ fn toggle_tuning(keys: Res<ButtonInput<KeyCode>>, mut panels: ResMut<PanelVisibi
 struct Feed<'w> {
     stats: Res<'w, BridgeStats>,
     occupancy: Res<'w, LatestOccupancy>,
+    tracks: Res<'w, LatestTracks>,
     trails: Res<'w, TrackTrails>,
     name: Res<'w, FeedName>,
     input_rate: Res<'w, InputRate>,

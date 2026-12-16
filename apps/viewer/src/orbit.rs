@@ -64,6 +64,11 @@ impl Orbit {
         }
     }
 
+    /// How far in the view is, as a percentage like the 2D zoom readout.
+    pub(crate) fn zoom_percent(&self) -> f32 {
+        self.fit / self.distance * 100.0
+    }
+
     /// The camera's place and direction.
     pub(crate) fn transform(&self) -> Transform {
         let turn = Quat::from_euler(EulerRot::YXZ, self.yaw, -self.pitch, 0.0);
@@ -107,6 +112,6 @@ mod tests {
         assert!(orbit.distance > 0.0);
         orbit.zoom(f32::NAN);
         orbit.zoom(1e6);
-        assert_eq!(orbit.distance, orbit.fit * 2.5);
+        assert_eq!(orbit.zoom_percent(), 40.0);
     }
 }

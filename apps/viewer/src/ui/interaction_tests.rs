@@ -131,6 +131,7 @@ impl Harness {
             .insert_resource(FeedName("Simulated feed"))
             .insert_resource(log_with_events(3))
             .init_resource::<LatestOccupancy>()
+            .init_resource::<LatestTracks>()
             .init_resource::<InputRate>()
             .init_resource::<StageLatency>()
             .init_resource::<crate::bridge::LatestDiagnostics>()
