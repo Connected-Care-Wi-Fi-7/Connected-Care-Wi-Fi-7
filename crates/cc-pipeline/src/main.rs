@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use cc_core::{AlertKind, Track};
 use cc_pipeline::{
-    FakeAlertSink, FakeOptions, HeightSource, PipelineOptions, PipelineOutput, build_stages,
+    FakeAlertSink, FakeOptions, PipelineOptions, PipelineOutput, build_stages,
     load_pipeline_config, real_stage_source, spawn, spawn_ground_truth, spawn_real_stages,
 };
 use cc_sim::SimulatedSource;
@@ -81,7 +81,7 @@ fn main() -> Result<()> {
             ..
         } = &output
             && let [track] = tracks.as_slice()
-            && diagnostics.height_source == HeightSource::Scripted
+            && diagnostics.estimated
         {
             errors.extend(position_error(track, &diagnostics.ground_truth));
         }

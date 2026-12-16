@@ -73,6 +73,7 @@ impl EstimatedMapping {
             diagnostics: FrameDiagnostics {
                 ground_truth: scripted.into_iter().map(|(track, _)| track).collect(),
                 height_source: HeightSource::Scripted,
+                estimated: true,
                 ..FrameDiagnostics::default()
             },
         })
@@ -155,6 +156,7 @@ mod tests {
         assert_eq!(ids, [4, 5]);
         assert_eq!(mapped.diagnostics.ground_truth[0].position.z, Some(0.8));
         assert_eq!(mapped.diagnostics.height_source, HeightSource::Scripted);
+        assert!(mapped.diagnostics.estimated);
     }
 
     #[test]

@@ -121,6 +121,7 @@ fn walk_produces_estimated_tracks_near_the_scripted_position() {
         };
         assert_eq!(diagnostics.ground_truth.len(), 1);
         assert_eq!(diagnostics.height_source, HeightSource::Scripted);
+        assert!(diagnostics.estimated);
         assert!(timings.end_to_end > timings.dsp);
         if let [track] = tracks.as_slice() {
             assert_eq!(track.position.z, Some(0.875), "half the body height");

@@ -42,7 +42,7 @@ pub struct MappingOutput {
 /// Where a track's height comes from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HeightSource {
-    /// The mapping stage estimated it, or there is none.
+    /// Set by the mapping stage, as scripted replay does.
     #[default]
     Mapped,
     /// Borrowed from the nearest scripted occupant, because the planar mapper
@@ -63,6 +63,10 @@ pub struct FrameDiagnostics {
     pub reflections: Vec<ReflectionObservation>,
     /// Where the tracks' heights come from.
     pub height_source: HeightSource,
+    /// Whether the tracks come from the real stages' estimate rather than
+    /// scripted replay or fakes. Only then is there a scripted position to
+    /// compare.
+    pub estimated: bool,
 }
 
 /// How long one frame spent in each stage, and from ingest to publish.
