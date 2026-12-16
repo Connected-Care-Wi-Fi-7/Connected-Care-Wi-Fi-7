@@ -26,6 +26,10 @@ const FRAMES_PER_LAP: u64 = 100;
 const ALERT_EVERY: u64 = 50;
 /// A possible-fall alert is raised every this many frames.
 const FALL_EVERY: u64 = 170;
+/// Radius of the fake person's body around its centre, in metres.
+const BODY_RADIUS: f64 = 0.25;
+/// Height of the fake person's body, in metres.
+const BODY_HEIGHT: f64 = 1.7;
 /// The single fake person's track ID.
 const TRACK_ID: u64 = 1;
 // A stalled viewer can queue 256 updates. Keep total queued cell data bounded
@@ -173,17 +177,28 @@ fn walking_position(grid: &OccupancyGrid, tick: u64) -> Position {
     }
 }
 
-/// An empty grid covering the room, with the person's column marked occupied.
+/// An empty grid covering the room, with every voxel the person's body
+/// reaches marked occupied. The body is an upright cylinder from the floor.
 fn grid_with_person(room: &VoxelGrid, person: &Position) -> OccupancyGrid {
     let mut grid = room.occupancy().clone();
     grid.cells.fill(OccupancyState::Empty);
-    let position = [person.x, person.y, grid.origin[2]];
-    if let Ok([x, y, _]) = room.world_to_voxel(position) {
-        let [nx, ny, nz] = grid.dimensions.map(|axis| axis as usize);
-        let column = x as usize + nx * y as usize;
-        let layers = (2.0 / grid.voxel_size[2]).ceil() as usize;
-        for layer in 0..layers.min(nz) {
-            grid.cells[layer * nx * ny + column] = OccupancyState::Occupied;
+    let [nx, ny, nz] = grid.dimensions.map(|axis| axis as usize);
+    let [ox, oy, _] = grid.origin;
+    let [vx, vy, vz] = grid.voxel_size;
+    // The point of a cell's span nearest the body's centre, along one axis.
+    let nearest = |centre: f64, start: f64, step: f64, index: usize, extent: f64| {
+        let lower = start + index as f64 * step;
+        centre.clamp(lower, (lower + step).min(start + extent))
+    };
+    for z in (0..nz).take_while(|&z| (z as f64) * vz < BODY_HEIGHT) {
+        for y in 0..ny {
+            for x in 0..nx {
+                let dx = nearest(person.x, ox, vx, x, grid.extent[0]) - person.x;
+                let dy = nearest(person.y, oy, vy, y, grid.extent[1]) - person.y;
+                if dx.hypot(dy) < BODY_RADIUS {
+                    grid.cells[(z * ny + y) * nx + x] = OccupancyState::Occupied;
+                }
+            }
         }
     }
     grid
@@ -216,7 +231,9 @@ mod tests {
             .iter()
             .filter(|c| matches!(c, OccupancyState::Occupied))
             .count();
-        assert_eq!(occupied, 4, "one column of 2 m at 0.5 m voxels");
+        // The walk starts at (3.5, 2.0), on a cell corner: the body reaches
+        // the four columns around it, in the four layers below 1.7 m.
+        assert_eq!(occupied, 16);
     }
 
     #[test]
@@ -242,8 +259,35 @@ mod tests {
                 .iter()
                 .filter(|cell| matches!(cell, OccupancyState::Occupied))
                 .count(),
-            2
+            8,
+            "the body overlaps a 2 x 2 block of columns, in both layers"
         );
+    }
+
+    #[test]
+    fn every_voxel_the_body_reaches_is_occupied() {
+        let room = example_grid();
+        let occupied = |x, y| {
+            let person = Position { x, y, z: Some(1.0) };
+            let grid = grid_with_person(&room, &person);
+            let cells = grid.cells.iter().enumerate();
+            let marked = cells.filter(|(_, cell)| matches!(cell, OccupancyState::Occupied));
+            marked.map(|(i, _)| i).collect::<Vec<_>>()
+        };
+        let [nx, ny, _] = room.occupancy().dimensions.map(|axis| axis as usize);
+        let index = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+        // Centred in a 0.5 m cell, the body only reaches that column, up to
+        // the layer that holds the top of its 1.7 m height.
+        assert_eq!(
+            occupied(2.25, 1.75),
+            (0..4).map(|z| index(4, 3, z)).collect::<Vec<_>>()
+        );
+        // On a cell corner, it reaches all four columns around the corner.
+        let corner = occupied(2.5, 2.0);
+        assert_eq!(corner.len(), 16);
+        for (x, y) in [(4, 3), (5, 3), (4, 4), (5, 4)] {
+            assert!(corner.contains(&index(x, y, 0)), "column {x}, {y}");
+        }
     }
 
     #[test]
