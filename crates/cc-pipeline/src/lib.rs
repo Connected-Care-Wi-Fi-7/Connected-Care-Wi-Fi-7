@@ -16,7 +16,7 @@ pub use config::{
     GroundTruthConfig, GroundTruthInputs, PipelineConfigError, PipelineConfigLoadError,
     RealStagesConfig, RealStagesInputs, load_pipeline_config, parse_pipeline_config,
 };
-pub use delivery::{DeliveryError, FanOut, alert_delivery};
+pub use delivery::{DeliveryError, LoggedDelivery, alert_delivery};
 pub use estimated::{ESTIMATED_TRACK_ID, EstimatedMapping};
 pub use factory::{BuildStagesError, SpawnGroundTruthError, build_stages, spawn_ground_truth};
 pub use fakes::{

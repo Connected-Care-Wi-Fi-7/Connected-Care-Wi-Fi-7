@@ -21,18 +21,33 @@ pub struct DeliveryError {
     pub source: io::Error,
 }
 
-/// Publishes each alert to every sink in order and returns the first error.
-pub struct FanOut(pub Vec<Box<dyn AlertSink>>);
+/// Writes each alert to a local log, then publishes it to the delivering
+/// sink, whose result alone decides whether the alert was delivered.
+///
+/// The log is local bookkeeping: a failed write is reported on stderr but
+/// does not fail an alert the dashboard sink accepted, so that alert still
+/// counts as delivered and stays in the end-to-end latency.
+pub struct LoggedDelivery {
+    log: Box<dyn AlertSink>,
+    sink: Box<dyn AlertSink>,
+}
 
-impl AlertSink for FanOut {
+impl LoggedDelivery {
+    /// Logs every alert to `log` before publishing it to `sink`.
+    pub fn new(log: Box<dyn AlertSink>, sink: Box<dyn AlertSink>) -> Self {
+        Self { log, sink }
+    }
+}
+
+impl AlertSink for LoggedDelivery {
     fn publish(&mut self, alert: &Alert) -> Result<(), AlertSinkError> {
-        let mut first_error = None;
-        for sink in &mut self.0 {
-            if let Err(error) = sink.publish(alert) {
-                first_error.get_or_insert(error);
-            }
+        if let Err(error) = self.log.publish(alert) {
+            eprintln!(
+                "could not write alert {} to the alert log: {error}",
+                alert.id
+            );
         }
-        first_error.map_or(Ok(()), Err)
+        self.sink.publish(alert)
     }
 }
 
@@ -60,10 +75,10 @@ pub fn alert_delivery(
     let file_log = open(alert_log, |path| FileLogSink::open(path))?;
     let undelivered = open(undelivered_log, |path| UndeliveredLog::open(path))?;
     let retrying = RetryingSink::new(BoxedSink(sink), policy, SystemClock, undelivered);
-    Ok(Box::new(FanOut(vec![
+    Ok(Box::new(LoggedDelivery::new(
         Box::new(file_log),
         Box::new(retrying),
-    ])))
+    )))
 }
 
 fn open<T>(path: &Path, open: impl FnOnce(&Path) -> io::Result<T>) -> Result<T, DeliveryError> {
@@ -126,13 +141,23 @@ mod tests {
     }
 
     #[test]
-    fn fan_out_reaches_every_sink_and_returns_the_first_error() {
-        let (refusing, refused) = recording(true);
-        let (accepting, accepted) = recording(false);
-        let mut fan_out = FanOut(vec![refusing, accepting]);
-        assert!(fan_out.publish(&alert(4)).is_err());
-        assert_eq!(*refused.lock().unwrap(), [4]);
-        assert_eq!(*accepted.lock().unwrap(), [4]);
+    fn a_log_failure_does_not_fail_a_delivered_alert() {
+        let (log, logged) = recording(true);
+        let (sink, delivered) = recording(false);
+        let mut delivery = LoggedDelivery::new(log, sink);
+        assert!(delivery.publish(&alert(4)).is_ok());
+        assert_eq!(*logged.lock().unwrap(), [4]);
+        assert_eq!(*delivered.lock().unwrap(), [4]);
+    }
+
+    #[test]
+    fn a_refused_alert_fails_even_when_logged() {
+        let (log, logged) = recording(false);
+        let (sink, refused) = recording(true);
+        let mut delivery = LoggedDelivery::new(log, sink);
+        assert!(delivery.publish(&alert(5)).is_err());
+        assert_eq!(*logged.lock().unwrap(), [5]);
+        assert_eq!(*refused.lock().unwrap(), [5]);
     }
 
     #[test]
