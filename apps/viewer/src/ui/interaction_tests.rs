@@ -441,7 +441,7 @@ fn real_stage_layers_show_zones_and_the_scripted_position() {
         .resource_mut::<crate::bridge::LatestDiagnostics>()
         .frame = cc_pipeline::FrameDiagnostics {
         ground_truth: vec![truth],
-        height_source: cc_pipeline::HeightSource::Scripted,
+        estimated: true,
         ..default()
     };
     h.draw(vec![]);
@@ -500,7 +500,7 @@ fn a_reflection_gap_holds_only_the_plan_marker_until_recovery_or_timeout() {
             },
             tracks,
             diagnostics: Box::new(cc_pipeline::FrameDiagnostics {
-                height_source: cc_pipeline::HeightSource::Scripted,
+                estimated: true,
                 ground_truth: vec![track],
                 ..default()
             }),
@@ -561,7 +561,7 @@ fn estimated_feeds_show_the_position_error_and_reflection() {
             path_length_m: 4.5,
             bearing_rad: std::f64::consts::FRAC_PI_2,
         }],
-        height_source: cc_pipeline::HeightSource::Scripted,
+        estimated: true,
         ..default()
     };
     h.draw(vec![]);

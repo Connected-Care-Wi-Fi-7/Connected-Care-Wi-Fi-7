@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use cc_core::{Alert, OccupancyFrame, Track};
-use cc_pipeline::{FrameDiagnostics, HeightSource, StageTimings};
+use cc_pipeline::{FrameDiagnostics, StageTimings};
 
 /// How many state updates the channel holds before the producer starts dropping.
 pub const CHANNEL_CAPACITY: usize = 256;
@@ -279,12 +279,12 @@ impl LatestDiagnostics {
     /// Whether the tracks are estimated by the real stages rather than
     /// scripted. Only then is there a scripted position to compare.
     pub fn estimated(&self) -> bool {
-        self.frame.height_source == HeightSource::Scripted
+        self.frame.estimated
     }
 
     fn update(&mut self, frame: FrameDiagnostics, tracks: &[Track]) {
         self.position_error_m = match tracks {
-            [track] if frame.height_source == HeightSource::Scripted => frame
+            [track] if frame.estimated => frame
                 .ground_truth
                 .iter()
                 .map(|truth| {
@@ -548,7 +548,7 @@ mod tests {
     use super::*;
     use bevy::ecs::message::Messages;
     use cc_core::{AlertKind, Position};
-    use cc_pipeline::{FrameDiagnostics, HeightSource, StageTimings};
+    use cc_pipeline::{FrameDiagnostics, StageTimings};
 
     fn test_app() -> (App, PipelineSender) {
         let mut app = App::new();
@@ -664,7 +664,7 @@ mod tests {
                 diagnostics: Box::new(FrameDiagnostics {
                     ground_truth: vec![scripted.clone()],
                     motion_energy: Some(0.5),
-                    height_source: HeightSource::Scripted,
+                    estimated: true,
                     ..FrameDiagnostics::default()
                 }),
                 timings: StageTimings {

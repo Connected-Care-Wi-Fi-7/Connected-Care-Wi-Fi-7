@@ -353,6 +353,8 @@ mod tests {
             HeightSource::Scripted,
             "examples start estimated"
         );
+        let estimated = |app: &App| app.world().resource::<LatestDiagnostics>().frame.estimated;
+        assert!(estimated(&app), "real stages");
 
         app.world_mut()
             .resource_mut::<Scenarios>()
@@ -361,6 +363,7 @@ mod tests {
         wait_for_frame(&mut app);
         assert_eq!(app.world().resource::<FeedName>().0, "Fall");
         assert_eq!(height(&app), HeightSource::Mapped, "scripted replay");
+        assert!(!estimated(&app), "scripted replay");
 
         app.world_mut()
             .resource_mut::<Scenarios>()
