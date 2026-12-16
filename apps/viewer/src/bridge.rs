@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use cc_core::{Alert, OccupancyFrame, Track};
+use cc_pipeline::{FrameDiagnostics, HeightSource};
 
 /// How many state updates the channel holds before the producer starts dropping.
 pub const CHANNEL_CAPACITY: usize = 256;
@@ -49,6 +50,8 @@ pub enum PipelineOutput {
         tracks: Vec<Track>,
         /// Pipeline clock origin for this frame.
         ingested_at: Instant,
+        /// DSP features and scripted positions for this capture.
+        diagnostics: Box<FrameDiagnostics>,
     },
     /// A new occupancy estimate.
     Occupancy(OccupancyFrame),
@@ -259,6 +262,32 @@ pub struct LatestOccupancy(pub Option<OccupancyFrame>);
 #[derive(Resource, Debug, Default)]
 pub struct LatestTracks(pub Vec<Track>);
 
+/// What the latest pipeline frame shows beyond occupancy and tracks.
+#[derive(Resource, Debug, Default)]
+pub struct LatestDiagnostics {
+    /// DSP features, scripted positions and height source.
+    pub frame: FrameDiagnostics,
+    /// Floor distance in metres from the estimated track to the nearest
+    /// scripted occupant. Simulator only.
+    pub position_error_m: Option<f64>,
+}
+
+impl LatestDiagnostics {
+    fn update(&mut self, frame: FrameDiagnostics, tracks: &[Track]) {
+        self.position_error_m = match tracks {
+            [track] if frame.height_source == HeightSource::Scripted => frame
+                .ground_truth
+                .iter()
+                .map(|truth| {
+                    (track.position.x - truth.position.x).hypot(track.position.y - truth.position.y)
+                })
+                .min_by(f64::total_cmp),
+            _ => None,
+        };
+        self.frame = frame;
+    }
+}
+
 /// Sent once for every alert that arrives from the pipeline.
 #[derive(Message, Debug, Clone)]
 pub struct AlertReceived {
@@ -340,6 +369,7 @@ impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LatestOccupancy>()
             .init_resource::<LatestTracks>()
+            .init_resource::<LatestDiagnostics>()
             .init_resource::<BridgeStats>()
             .init_resource::<FeedName>()
             .add_message::<AlertReceived>()
@@ -353,6 +383,7 @@ pub fn drain_pipeline(
     mut stats: ResMut<BridgeStats>,
     mut occupancy: ResMut<LatestOccupancy>,
     mut tracks: ResMut<LatestTracks>,
+    mut diagnostics: ResMut<LatestDiagnostics>,
     mut alerts: MessageWriter<AlertReceived>,
 ) {
     let Some(receiver) = receiver else {
@@ -386,9 +417,11 @@ pub fn drain_pipeline(
                         occupancy: frame,
                         tracks: latest,
                         ingested_at,
+                        diagnostics: frame_diagnostics,
                     } => {
                         stats.frames += 1;
                         stats.state_latency = Some(now.saturating_duration_since(ingested_at));
+                        diagnostics.update(*frame_diagnostics, &latest);
                         occupancy.0 = Some(frame);
                         tracks.0 = latest;
                         if let Some(schedule) = schedule.as_mut() {
@@ -455,6 +488,9 @@ pub fn drain_pipeline(
         if !tracks.0.is_empty() {
             tracks.0.clear();
         }
+        if diagnostics.position_error_m.is_some() || !diagnostics.frame.ground_truth.is_empty() {
+            *diagnostics = LatestDiagnostics::default();
+        }
     }
 }
 
@@ -463,6 +499,7 @@ mod tests {
     use super::*;
     use bevy::ecs::message::Messages;
     use cc_core::{AlertKind, Position};
+    use cc_pipeline::{FrameDiagnostics, HeightSource};
 
     fn test_app() -> (App, PipelineSender) {
         let mut app = App::new();
@@ -513,6 +550,7 @@ mod tests {
             occupancy: frame,
             tracks: vec![track(13)],
             ingested_at: first,
+            diagnostics: Box::default(),
         })
         .unwrap();
         tx.send_alert(alert(5), Some(first)).unwrap();
@@ -546,7 +584,46 @@ mod tests {
             },
             tracks: vec![track(timestamp)],
             ingested_at: Instant::now(),
+            diagnostics: Box::default(),
         }
+    }
+
+    #[test]
+    fn real_stage_frames_update_the_diagnostics_and_stage_latency() {
+        let (mut app, tx) = test_app();
+        let PipelineOutput::Frame {
+            occupancy, tracks, ..
+        } = frame(1)
+        else {
+            unreachable!()
+        };
+        let scripted = Track {
+            position: Position {
+                x: 1.3,
+                y: 2.4,
+                z: Some(0.9),
+            },
+            ..track(1)
+        };
+        for _ in 0..2 {
+            tx.send(PipelineOutput::Frame {
+                occupancy: occupancy.clone(),
+                tracks: tracks.clone(),
+                ingested_at: Instant::now(),
+                diagnostics: Box::new(FrameDiagnostics {
+                    ground_truth: vec![scripted.clone()],
+                    motion_energy: Some(0.5),
+                    height_source: HeightSource::Scripted,
+                    ..FrameDiagnostics::default()
+                }),
+            })
+            .unwrap();
+        }
+        app.update();
+        let latest = app.world().resource::<LatestDiagnostics>();
+        assert_eq!(latest.frame.motion_energy, Some(0.5));
+        // The track is at (1.0, 2.0); the scripted occupant at (1.3, 2.4).
+        assert!((latest.position_error_m.unwrap() - 0.5).abs() < 1e-9);
     }
 
     #[test]

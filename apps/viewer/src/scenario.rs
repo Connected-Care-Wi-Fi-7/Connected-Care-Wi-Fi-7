@@ -10,7 +10,9 @@ use cc_sim::Scene;
 
 use crate::{
     alert_log::AlertLog,
-    bridge::{self, BridgeStats, LatestOccupancy, LatestTracks, PipelineReceiver},
+    bridge::{
+        self, BridgeStats, LatestDiagnostics, LatestOccupancy, LatestTracks, PipelineReceiver,
+    },
     dashboard_sink::AlertConfirmations,
     fake_source,
     pipeline_source::{self, PipelineSourcePlugin},
@@ -176,6 +178,7 @@ fn switch(world: &mut World) {
     reset::<BridgeStats>(world);
     reset::<LatestOccupancy>(world);
     reset::<LatestTracks>(world);
+    reset::<LatestDiagnostics>(world);
     reset::<TrackTrails>(world);
     reset::<AlertLog>(world);
     reset::<InputRate>(world);
