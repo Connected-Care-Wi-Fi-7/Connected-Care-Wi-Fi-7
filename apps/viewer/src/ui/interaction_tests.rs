@@ -134,11 +134,9 @@ impl Harness {
             .init_resource::<InputRate>()
             .init_resource::<StageLatency>()
             .init_resource::<crate::bridge::LatestDiagnostics>()
-            .init_resource::<crate::pipeline_source::StageOverlay>()
             .init_resource::<DiagnosticsStore>()
-            .init_resource::<Time>()
-            .init_resource::<PanelVisibility>()
-            .init_resource::<ViewMode>();
+            .init_resource::<Time>();
+        init_resources(&mut app);
         let state = bevy::ecs::system::SystemState::new(app.world_mut());
         Self {
             app,

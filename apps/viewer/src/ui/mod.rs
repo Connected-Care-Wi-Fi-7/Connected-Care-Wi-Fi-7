@@ -167,18 +167,25 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(EguiPlugin::default())
-            .init_resource::<PanelVisibility>()
-            .init_resource::<ViewMode>()
-            .add_systems(Startup, |mut commands: Commands| {
-                commands.spawn((Camera2d, Msaa::Off));
-            })
-            .add_systems(Update, toggle_tuning)
-            .add_systems(
-                EguiPrimaryContextPass,
-                layout.after(ApplyTheme).run_if(fonts_ready),
-            );
+        app.add_plugins(EguiPlugin::default());
+        init_resources(app);
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.spawn((Camera2d, Msaa::Off));
+        })
+        .add_systems(Update, toggle_tuning)
+        .add_systems(
+            EguiPrimaryContextPass,
+            layout.after(ApplyTheme).run_if(fonts_ready),
+        );
     }
+}
+
+/// Resources the dashboard reads that no other plugin is sure to provide.
+fn init_resources(app: &mut App) {
+    app.init_resource::<PanelVisibility>()
+        .init_resource::<ViewMode>()
+        // Only real-stage launches fill it; the walking demo has none.
+        .init_resource::<StageOverlay>();
 }
 
 fn toggle_tuning(keys: Res<ButtonInput<KeyCode>>, mut panels: ResMut<PanelVisibility>) {
