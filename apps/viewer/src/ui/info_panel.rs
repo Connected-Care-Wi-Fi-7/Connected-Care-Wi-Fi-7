@@ -47,11 +47,13 @@ pub(super) fn show(
                 .room
                 .centroids(&feed.occupancy, feed.stats.positions_available())
                 .count()
-                .max(feed.trails.0.len());
+                .max(feed.trails.active.len());
             let occupancy = if !feed.stats.positions_available() {
                 "Feed offline".to_owned()
             } else if feed.occupancy.0.is_none() && count == 0 {
                 "Waiting for data".into()
+            } else if count == 0 && feed.pipeline.estimated() {
+                "No estimate".into()
             } else if count == 1 {
                 "1 person".into()
             } else {
@@ -137,7 +139,7 @@ pub(super) fn show(
             }
 
             section(ui, theme, "Tracks");
-            if feed.trails.0.is_empty() {
+            if feed.trails.active.is_empty() {
                 let label = if !feed.stats.positions_available() {
                     "Feed disconnected"
                 } else if count > 0 {
@@ -147,7 +149,7 @@ pub(super) fn show(
                 };
                 ui.label(widgets::muted(theme, label));
             }
-            for (&id, trail) in &feed.trails.0 {
+            for (&id, trail) in &feed.trails.active {
                 item(
                     ui,
                     theme,

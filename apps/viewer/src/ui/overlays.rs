@@ -38,7 +38,7 @@ pub(super) fn ray(p: &Painter, t: &Theme, projection: Projection, feed: &Feed) {
     let Some(reflection) = feed.pipeline.frame.reflections.first() else {
         return;
     };
-    let reach = feed.trails.0.get(&ESTIMATED_TRACK_ID).map_or_else(
+    let reach = feed.trails.active.get(&ESTIMATED_TRACK_ID).map_or_else(
         || feed.room.footprint().length(),
         |trail| receiver.distance(trail.latest),
     );

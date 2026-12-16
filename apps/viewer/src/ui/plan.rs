@@ -215,7 +215,16 @@ impl Plan {
         let now = feed.time.elapsed_secs_f64();
         if let Some(selection) = self.selection {
             let point = match selection {
-                Selection::Track(id) => feed.trails.0.get(&id).map(|t| t.position(now, theme)),
+                Selection::Track(id) => feed
+                    .trails
+                    .active
+                    .get(&id)
+                    .map(|t| t.position(now, theme))
+                    .or_else(|| {
+                        feed.trails
+                            .held_position()
+                            .filter(|_| id == cc_pipeline::ESTIMATED_TRACK_ID)
+                    }),
                 Selection::AccessPoint(i) => feed.devices().access_points.get(i).map(|(_, p)| *p),
                 Selection::Receiver(i) => feed.devices().receivers.get(i).map(|(_, p)| *p),
             };
