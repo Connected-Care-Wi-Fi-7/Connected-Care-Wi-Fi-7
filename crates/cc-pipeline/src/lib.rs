@@ -30,4 +30,6 @@ pub use pipeline::{
     PipelineError, PipelineOptions, PipelineOutput, PipelineReport, RunningPipeline, StageError,
     StageTimings, Stages, StopHandle, spawn,
 };
-pub use real_stages::{Geometry, RealStagesError, SpawnRealStagesError, real_stage_source};
+pub use real_stages::{
+    Geometry, RealStagesError, SpawnRealStagesError, real_stage_source, spawn_real_stages,
+};

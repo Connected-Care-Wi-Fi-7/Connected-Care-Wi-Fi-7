@@ -1,15 +1,21 @@
 //! Adapts the real `cc-dsp`, `cc-mapping` and `cc-alerts` stages to the pipeline.
 
+use std::sync::mpsc::Receiver;
+
 use cc_alerts::AlertRulesError;
-use cc_dsp::{Antennas, Side};
-use cc_mapping::{PlanarMapperError, SpaceConfig};
+use cc_core::{AlertSink, CsiSource, PluginConfig};
+use cc_dsp::{Antennas, SessionConfig, Side};
+use cc_mapping::{PlanarMapper, PlanarMapperError, SpaceConfig};
 use cc_sim::{InvalidFrameRate, RadioLayout, Scene, SimulatedSource};
 use thiserror::Error;
 
 use crate::{
-    delivery::DeliveryError,
-    factory::{BuildStagesError, SpawnGroundTruthError},
-    pipeline::PipelineError,
+    config::RealStagesInputs,
+    delivery::{DeliveryError, alert_delivery},
+    estimated::EstimatedMapping,
+    factory::{BuildStagesError, SpawnGroundTruthError, assemble_stages, budgeted_grid},
+    fakes::FakeOptions,
+    pipeline::{IngestClock, PipelineError, PipelineOutput, RunningPipeline, StageError, spawn},
 };
 
 /// A radio layout or space the real stages cannot use.
@@ -147,6 +153,70 @@ impl From<PipelineError> for SpawnRealStagesError {
     fn from(error: PipelineError) -> Self {
         Self::Spawn(error.into())
     }
+}
+
+/// Starts the simulator through the real `cc-dsp`, `PlanarMapper`, configured
+/// fall classifier and `cc-alerts` rules.
+///
+/// Every alert is appended to the alert log, then published to `sink`
+/// through a [`RetryingSink`] that records alerts it gives up on in the
+/// undelivered log. Missing log directories are created. Each frame also
+/// carries the scripted positions. The estimated track borrows its height
+/// from the nearest scripted occupant, because the planar mapper cannot
+/// estimate height (simulator only).
+///
+/// # Errors
+/// Returns an error if the layout, space, settings or log files are unusable,
+/// or the pipeline threads cannot be started.
+pub fn spawn_real_stages(
+    config: &PluginConfig,
+    fakes: &FakeOptions,
+    source: SimulatedSource,
+    space: &SpaceConfig,
+    inputs: &RealStagesInputs,
+    sink: Box<dyn AlertSink>,
+    ingest_clock: Option<IngestClock>,
+) -> Result<(RunningPipeline, Receiver<PipelineOutput>), SpawnRealStagesError> {
+    let geometry = Geometry::from_layout(&inputs.layout, space)?;
+    let (grid, options) = budgeted_grid(space)?;
+    let session = source.session().clone();
+    let reflector_height_m = inputs.reflector_height_m.unwrap_or(geometry.antennas[0][2]);
+    let mapper = PlanarMapper::new(
+        &session.layout,
+        vec![geometry.router],
+        geometry.antennas.clone(),
+        reflector_height_m,
+        grid,
+    )?;
+    let mut dsp =
+        cc_dsp::Pipeline::with_antennas(&session, SessionConfig::default(), geometry.dsp)?;
+    let mut rules = inputs.alerts.rules()?;
+    let sink = alert_delivery(
+        &inputs.alert_log,
+        &inputs.undelivered_log,
+        inputs.alerts.retry,
+        sink,
+    )?;
+    let mapping = EstimatedMapping::new(mapper, source.shared_scene());
+
+    let mut stages = assemble_stages(
+        config,
+        fakes,
+        Box::new(source),
+        Box::new(move |frame| mapping.map(frame)),
+    )?;
+    stages.dsp = Box::new(move |_, frame| {
+        dsp.process(frame)
+            .map_err(|error| StageError(Box::new(error)))
+    });
+    stages.rules = Box::new(move |tracks, events| {
+        let mut alerts = rules.on_tracks(tracks);
+        alerts.extend(events.iter().map(|event| rules.on_fall(event)));
+        Ok(alerts)
+    });
+    stages.sink = sink;
+    stages.ingest_clock = ingest_clock;
+    Ok(spawn(stages, options)?)
 }
 
 #[cfg(test)]
