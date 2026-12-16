@@ -1,9 +1,16 @@
 //! Adapts the real `cc-dsp`, `cc-mapping` and `cc-alerts` stages to the pipeline.
 
+use cc_alerts::AlertRulesError;
 use cc_dsp::{Antennas, Side};
-use cc_mapping::SpaceConfig;
-use cc_sim::RadioLayout;
+use cc_mapping::{PlanarMapperError, SpaceConfig};
+use cc_sim::{InvalidFrameRate, RadioLayout, Scene, SimulatedSource};
 use thiserror::Error;
+
+use crate::{
+    delivery::DeliveryError,
+    factory::{BuildStagesError, SpawnGroundTruthError},
+    pipeline::PipelineError,
+};
 
 /// A radio layout or space the real stages cannot use.
 #[derive(Debug, Error, PartialEq)]
@@ -84,6 +91,64 @@ impl Geometry {
     }
 }
 
+/// Builds the simulator stream for the layout's single receiver.
+///
+/// # Errors
+/// Returns an error if the frame rate is invalid or the layout does not have
+/// exactly one receiver.
+pub fn real_stage_source(
+    scene: Scene,
+    frame_rate_hz: u64,
+    seed: u64,
+    layout: &RadioLayout,
+) -> Result<SimulatedSource, SpawnRealStagesError> {
+    let mut streams = SimulatedSource::from_layout(scene, frame_rate_hz, seed, layout)?;
+    let count = streams.len();
+    match streams.pop_first() {
+        Some((_, source)) if count == 1 => Ok(source),
+        _ => Err(RealStagesError::ReceiverCount(count).into()),
+    }
+}
+
+/// A failure starting the real-stage pipeline.
+#[derive(Debug, Error)]
+pub enum SpawnRealStagesError {
+    /// The frame rate is invalid.
+    #[error(transparent)]
+    FrameRate(#[from] InvalidFrameRate),
+    /// The radio layout cannot be used.
+    #[error(transparent)]
+    Geometry(#[from] RealStagesError),
+    /// The space, its grid or the plug-in stages are invalid, or the threads
+    /// could not start.
+    #[error(transparent)]
+    Spawn(#[from] SpawnGroundTruthError),
+    /// The `cc-dsp` session could not be set up for this layout.
+    #[error("cc-dsp cannot measure reflections with this layout: {0}")]
+    Dsp(#[from] cc_dsp::PipelineError),
+    /// The planar mapper rejected the geometry.
+    #[error(transparent)]
+    Mapper(#[from] PlanarMapperError),
+    /// The alert zones cannot be used together.
+    #[error(transparent)]
+    Rules(#[from] AlertRulesError),
+    /// An alert log could not be opened.
+    #[error(transparent)]
+    Log(#[from] DeliveryError),
+}
+
+impl From<BuildStagesError> for SpawnRealStagesError {
+    fn from(error: BuildStagesError) -> Self {
+        Self::Spawn(error.into())
+    }
+}
+
+impl From<PipelineError> for SpawnRealStagesError {
+    fn from(error: PipelineError) -> Self {
+        Self::Spawn(error.into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +157,26 @@ mod tests {
 
     fn space() -> SpaceConfig {
         SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap()
+    }
+
+    #[test]
+    fn the_source_streams_the_single_receiver_with_both_antennas() {
+        use cc_core::CsiSource;
+        let walk = || Scene::from_toml(include_str!("../../cc-sim/scenes/walk.toml")).unwrap();
+        let demo = RadioLayout::from_toml(DEMO).unwrap();
+        let source = real_stage_source(walk(), 200, 1, &demo).unwrap();
+        assert_eq!(source.session().layout.rx_count, 2);
+        assert!(matches!(
+            real_stage_source(walk(), 0, 1, &demo),
+            Err(SpawnRealStagesError::FrameRate(_))
+        ));
+        let two = format!("{DEMO}\n[[receivers]]\nid = \"rx2\"\nposition = [5.0, 0.0, 1.0]\n");
+        assert!(matches!(
+            real_stage_source(walk(), 200, 1, &RadioLayout::from_toml(&two).unwrap()),
+            Err(SpawnRealStagesError::Geometry(
+                RealStagesError::ReceiverCount(2)
+            ))
+        ));
     }
 
     #[test]
