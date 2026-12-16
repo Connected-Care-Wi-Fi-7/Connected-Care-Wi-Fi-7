@@ -455,6 +455,90 @@ fn real_stage_layers_show_zones_and_the_scripted_position() {
 }
 
 #[test]
+fn a_reflection_gap_holds_only_the_plan_marker_until_recovery_or_timeout() {
+    use crate::bridge::{self, LatestTracks};
+    let mut h = Harness::new(1280., 760.);
+    let layout = cc_sim::RadioLayout::from_toml(include_str!(
+        "../../../../crates/cc-sim/layouts/demo-two-antenna.toml"
+    ))
+    .unwrap();
+    h.app.world_mut().resource_mut::<StageOverlay>().devices =
+        Some(Devices::from_layout(&layout, [0.; 3]));
+    let (tx, rx) = bridge::channel();
+    h.app.add_plugins(bridge::BridgePlugin).insert_resource(rx);
+    let frame = |h: &mut Harness, ms: u64, measured: bool| {
+        let timestamp = ms * 1_000_000;
+        // During the first Long walk crossing the scripted ring moves
+        // away from the estimate and competes with its label for space.
+        let mut track = cc_core::Track {
+            id: cc_pipeline::ESTIMATED_TRACK_ID,
+            timestamp,
+            position: cc_core::Position {
+                x: 0.84,
+                y: 0.77,
+                z: Some(1.75),
+            },
+        };
+        let tracks = measured.then(|| track.clone()).into_iter().collect();
+        if !measured {
+            track.position.x = 2.16;
+        }
+        tx.send(bridge::PipelineOutput::Frame {
+            occupancy: cc_core::OccupancyFrame {
+                timestamp,
+                grid: cc_core::OccupancyGrid {
+                    origin: [0.; 3],
+                    dimensions: [1; 3],
+                    extent: [5., 4., 2.5],
+                    voxel_size: [5., 4., 2.5],
+                    cells: vec![cc_core::OccupancyState::Unknown],
+                },
+                centroids: measured
+                    .then(|| track.position.clone())
+                    .into_iter()
+                    .collect(),
+            },
+            tracks,
+            diagnostics: Box::new(cc_pipeline::FrameDiagnostics {
+                height_source: cc_pipeline::HeightSource::Scripted,
+                ground_truth: vec![track],
+                ..default()
+            }),
+            ingested_at: std::time::Instant::now(),
+            timings: default(),
+        })
+        .unwrap();
+        h.app.update();
+        h.draw(vec![])
+            .into_iter()
+            .any(|(text, _)| text == "no reflection")
+    };
+    assert!(!frame(&mut h, 0, false), "no position during warm-up");
+    assert!(!frame(&mut h, 100, true));
+    assert!(frame(&mut h, 135, false), "show the last measured position");
+    let world = h.app.world();
+    assert!(world.resource::<LatestTracks>().0.is_empty());
+    assert!(
+        world
+            .resource::<LatestOccupancy>()
+            .0
+            .as_ref()
+            .unwrap()
+            .centroids
+            .is_empty()
+    );
+    assert_eq!(world.resource::<LatestDiagnostics>().position_error_m, None);
+    assert!(!frame(&mut h, 500, true), "live estimate replaces the hold");
+    assert!(frame(&mut h, 535, false));
+    (h.width, h.height) = (640., 480.);
+    assert!(frame(&mut h, 2565, false), "cover the Long walk crossing");
+    assert!(
+        !frame(&mut h, 2635, false),
+        "empty frames must not extend the hold"
+    );
+}
+
+#[test]
 fn estimated_feeds_show_the_position_error_and_reflection() {
     let mut h = Harness::new(1280.0, 1000.0);
     h.click("Engineering");
