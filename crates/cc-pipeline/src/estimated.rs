@@ -19,9 +19,10 @@ pub const ESTIMATED_TRACK_ID: u64 = 1;
 /// with the scripted occupants of the scene that produced it.
 ///
 /// The first centroid becomes track [`ESTIMATED_TRACK_ID`]. The mapper
-/// cannot estimate height, so the track takes the body height of the nearest
-/// scripted occupant, which is what the stub fall classifier reads. This only
-/// works on the simulator.
+/// cannot estimate height, so the track takes half the body height of the
+/// nearest scripted occupant, the same z scripted replay gives, so both modes
+/// feed the stub fall classifier the same drop. This only works on the
+/// simulator.
 pub struct EstimatedMapping {
     mapper: PlanarMapper,
     scene: Arc<Scene>,
@@ -53,7 +54,7 @@ impl EstimatedMapping {
                 let height = scripted
                     .iter()
                     .min_by(|(a, _), (b, _)| distance(a).total_cmp(&distance(b)))
-                    .map(|(_, height)| *height);
+                    .map(|(_, height)| *height / 2.0);
                 Track {
                     id: ESTIMATED_TRACK_ID,
                     position: Position {
@@ -143,7 +144,7 @@ mod tests {
         };
         assert_eq!(track.id, ESTIMATED_TRACK_ID);
         assert!((track.position.x - 2.25).abs() < 1e-12);
-        assert_eq!(track.position.z, Some(1.6), "occupant 4 is nearest");
+        assert_eq!(track.position.z, Some(0.8), "half of occupant 4's 1.6 m");
         assert_eq!(track.timestamp, 10);
         let ids: Vec<_> = mapped
             .diagnostics

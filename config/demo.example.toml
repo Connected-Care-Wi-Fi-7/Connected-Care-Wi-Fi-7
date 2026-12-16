@@ -24,3 +24,9 @@ alerts = "alerts.example.toml"
 # undelivered log. Both stay on this machine.
 alert_log = "../logs/alerts.jsonl"
 undelivered_log = "../logs/undelivered.jsonl"
+
+# Tracks sit at half the body height, so fall.toml drops 0.75 m. The real
+# stages only see the last 0.5 m of it, once the reflection appears, and
+# sit.toml drops under 0.2 m in any 500 ms window. 0.35 m lies between.
+[threshold_fall]
+min_drop_m = 0.35
