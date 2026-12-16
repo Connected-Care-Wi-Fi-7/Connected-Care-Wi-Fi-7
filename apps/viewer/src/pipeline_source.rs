@@ -28,6 +28,7 @@ use cc_sim::{RadioLayout, Scene, SimulatedSource, recording::Pacing};
 use crate::{
     bridge::{self, FeedName, SendError},
     dashboard_sink::{DEFAULT_DISPLAY_TIMEOUT, DashboardSink},
+    scene::Devices,
 };
 
 /// A pipeline ready to start once the window has drawn.
@@ -52,27 +53,25 @@ pub(crate) enum Launch {
     },
 }
 
-/// Alert zones and the reference receiver of a real-stage launch, for the
-/// plan. Empty for other launches.
+/// Alert zones and radios for a real-stage launch. Empty for other launches.
 #[derive(Resource, Debug, Default, Clone, PartialEq)]
 pub(crate) struct StageOverlay {
     /// Trigger zones from the alerts config, by name and floor corners in metres.
     pub(crate) zones: Vec<(String, [f64; 2], [f64; 2])>,
-    /// ID and floor position of the receiver whose bearing the DSP reports.
-    pub(crate) receiver: Option<(String, [f64; 2])>,
+    /// The layout used by the running simulator, including the ray's origin.
+    pub(crate) devices: Option<Devices>,
 }
 
 impl StageOverlay {
     fn of(launch: &Launch) -> Self {
-        let Launch::RealStages { inputs, .. } = launch else {
+        let Launch::RealStages { inputs, space, .. } = launch else {
             return Self::default();
         };
         Self {
             zones: (inputs.alerts.zones.iter())
                 .map(|zone| (zone.name().to_owned(), zone.min(), zone.max()))
                 .collect(),
-            receiver: (inputs.layout.receivers().next())
-                .map(|(id, [x, y, _])| (id.to_owned(), [x, y])),
+            devices: Some(Devices::from_layout(&inputs.layout, space.origin)),
         }
     }
 }
@@ -584,7 +583,15 @@ mod tests {
             .collect();
         assert_eq!(names, ["Doorway", "Bed"]);
         assert_eq!(overlay.zones[1].1, [3.0, 1.5]);
-        assert_eq!(overlay.receiver, Some(("rx1".to_owned(), [3.0, 0.0])));
+        let devices = overlay.devices.unwrap();
+        assert_eq!(
+            devices.receivers,
+            [("rx1".into(), bevy::prelude::Vec3::X * 3.0)]
+        );
+        assert_eq!(
+            devices.access_points,
+            [("Router".into(), bevy::prelude::Vec3::ZERO)]
+        );
     }
 
     #[test]

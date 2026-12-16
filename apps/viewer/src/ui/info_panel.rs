@@ -157,27 +157,28 @@ pub(super) fn show(
                     feed.room.project_position(trail.latest),
                 );
             }
+            let devices = feed.devices();
             section(ui, theme, "Access points");
-            if feed.room.access_points().is_empty() {
+            if devices.access_points.is_empty() {
                 ui.label(widgets::muted(theme, "None configured"));
             }
-            for (i, &ap) in feed.room.access_points().iter().enumerate() {
+            for (i, (name, ap)) in devices.access_points.iter().enumerate() {
                 item(
                     ui,
                     theme,
                     plan,
                     Selection::AccessPoint(i),
-                    &format!("AP {}", i + 1),
-                    feed.room.project_position(ap),
+                    name,
+                    feed.room.project_position(*ap),
                 );
             }
 
-            if mode == ViewMode::Engineering || !feed.room.receivers.is_empty() {
+            if mode == ViewMode::Engineering || !devices.receivers.is_empty() {
                 section(ui, theme, "Receivers");
-                if feed.room.receivers.is_empty() {
+                if devices.receivers.is_empty() {
                     ui.label(widgets::muted(theme, "No receiver layout supplied"));
                 }
-                for (i, (id, point)) in feed.room.receivers.iter().enumerate() {
+                for (i, (id, point)) in devices.receivers.iter().enumerate() {
                     item(
                         ui,
                         theme,

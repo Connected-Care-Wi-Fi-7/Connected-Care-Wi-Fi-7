@@ -27,22 +27,24 @@ pub(super) fn zones(p: &Painter, t: &Theme, projection: Projection, feed: &Feed)
 /// The latest reflection's bearing from the reference receiver. It ends at
 /// the estimated position when there is one, otherwise past the room edge.
 pub(super) fn ray(p: &Painter, t: &Theme, projection: Projection, feed: &Feed) {
-    let Some((_, [x, y])) = feed.overlay.receiver else {
+    let Some((_, receiver)) = feed
+        .overlay
+        .devices
+        .as_ref()
+        .and_then(|d| d.receivers.first())
+    else {
         return;
     };
     let Some(reflection) = feed.pipeline.frame.reflections.first() else {
         return;
     };
     let reach = feed.trails.0.get(&ESTIMATED_TRACK_ID).map_or_else(
-        || f64::from(feed.room.footprint().length()),
-        |trail| {
-            let [tx, ty] = feed.room.project_position(trail.latest);
-            (tx - x).hypot(ty - y)
-        },
+        || feed.room.footprint().length(),
+        |trail| receiver.distance(trail.latest),
     );
     let (sin, cos) = reflection.bearing_rad.sin_cos();
-    let [start, end] = [(x, y), (x + cos * reach, y + sin * reach)]
-        .map(|(x, y)| projection.project(feed.room.floor_position(x, y)));
+    let start = projection.project(*receiver);
+    let end = start + vec2(cos as f32, -sin as f32) * reach * projection.scale;
     let stroke = Stroke::new(1.75, t.marker.receiver.egui_alpha(210));
     p.with_clip_rect(projection.floor)
         .extend(Shape::dashed_line(&[start, end], stroke, 6.0, 4.0));

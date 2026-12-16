@@ -25,9 +25,31 @@ pub(crate) struct Room {
     footprint: Vec2,
     /// Grid pitch, in metres.
     pub(crate) voxel_size: f64,
-    access_points: Vec<Vec3>,
-    /// Configured receiver IDs and their positions, independent of tracking.
+    /// Devices to show when the running scenario has no radio layout of its own.
+    pub(crate) devices: Devices,
+}
+
+/// Named radio markers in the same floor coordinates as the tracks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Devices {
+    /// The simulated router or the access points from the space configuration.
+    pub(crate) access_points: Vec<(String, Vec3)>,
+    /// Receiver IDs and reference antenna positions, in layout order.
     pub(crate) receivers: Vec<(String, Vec3)>,
+}
+
+impl Devices {
+    /// Project the radios that actually generate the simulated CSI.
+    pub(crate) fn from_layout(layout: &cc_sim::RadioLayout, origin: [f64; 3]) -> Self {
+        let [x, y, _] = layout.router();
+        Self {
+            access_points: vec![("Router".into(), floor_position(x, y, origin))],
+            receivers: layout
+                .receivers()
+                .map(|(id, [x, y, _])| (id.to_owned(), floor_position(x, y, origin)))
+                .collect(),
+        }
+    }
 }
 
 impl ScenePlugin {
@@ -38,12 +60,17 @@ impl ScenePlugin {
                 origin: space.origin,
                 footprint: Vec2::new(space.width as f32, space.depth as f32),
                 voxel_size: space.voxel_size,
-                receivers: Vec::new(),
-                access_points: space
-                    .access_points
-                    .iter()
-                    .map(|&[x, y, _]| floor_position(x, y, space.origin))
-                    .collect(),
+                devices: Devices {
+                    access_points: space
+                        .access_points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &[x, y, _])| {
+                            (format!("AP {}", i + 1), floor_position(x, y, space.origin))
+                        })
+                        .collect(),
+                    receivers: Vec::new(),
+                },
             },
         }
     }
@@ -51,14 +78,13 @@ impl ScenePlugin {
     /// Overlay receiver locations from the simulator's validated radio layout.
     /// Access points still come from the mapped space.
     pub fn with_layout(mut self, layout: &cc_sim::RadioLayout) -> anyhow::Result<Self> {
-        for (id, [x, y, _]) in layout.receivers() {
-            let p = self.room.floor_position(x, y);
-            let size = self.room.footprint();
+        let size = self.room.footprint();
+        for (id, p) in Devices::from_layout(layout, self.room.origin).receivers {
             anyhow::ensure!(
                 (0.0..=size.x).contains(&p.x) && (-size.y..=0.0).contains(&p.z),
                 "receiver {id:?} falls outside the configured floor plan"
             );
-            self.room.receivers.push((id.to_owned(), p));
+            self.room.devices.receivers.push((id, p));
         }
         Ok(self)
     }
@@ -76,11 +102,6 @@ impl Room {
     /// Room width and depth in metres.
     pub(crate) fn footprint(&self) -> Vec2 {
         self.footprint
-    }
-
-    /// Access points projected onto the floor plane, in configuration order.
-    pub(crate) fn access_points(&self) -> &[Vec3] {
-        &self.access_points
     }
 
     /// Maps a floor-plane point back to project x and y in metres.
@@ -311,7 +332,7 @@ mod tests {
             .with_layout(&layout)
             .unwrap();
         assert_eq!(
-            scene.room.receivers,
+            scene.room.devices.receivers,
             [("rx1".to_owned(), Vec3::new(3., 0., 0.))]
         );
         let mut moved = space;
@@ -336,8 +357,9 @@ access_points = [[11.0, 1.0, 6.5]]
 
         assert_eq!(room.footprint, Vec2::new(5.0, 4.0));
         assert_eq!(room.centre(), Vec3::new(2.5, 0.0, -2.0));
-        assert_eq!(room.access_points, [Vec3::new(1.0, 0.0, -4.0)]);
-        assert_eq!(room.project_position(room.access_points[0]), [11.0, 1.0]);
+        let ap = room.devices.access_points[0].1;
+        assert_eq!(ap, Vec3::new(1.0, 0.0, -4.0));
+        assert_eq!(room.project_position(ap), [11.0, 1.0]);
     }
 
     #[test]

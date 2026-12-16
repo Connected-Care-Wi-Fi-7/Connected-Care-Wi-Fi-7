@@ -99,16 +99,16 @@ pub(super) fn show(
             });
         }
     }
-    for (i, &ap) in feed.room.access_points().iter().enumerate() {
+    for (i, (name, ap)) in feed.devices().access_points.iter().enumerate() {
         points.push(Mark {
-            position: projection.project(ap),
+            position: projection.project(*ap),
             selection: Some(Selection::AccessPoint(i)),
-            label: format!("AP {}", i + 1),
+            label: name.clone(),
             urgent: false,
             ghost: false,
         });
     }
-    for (i, (id, point)) in feed.room.receivers.iter().enumerate() {
+    for (i, (id, point)) in feed.devices().receivers.iter().enumerate() {
         points.push(Mark {
             position: projection.project(*point),
             selection: Some(Selection::Receiver(i)),

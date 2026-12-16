@@ -376,6 +376,42 @@ fn engineering_telemetry_lists_the_latency_of_each_pipeline_stage() {
 }
 
 #[test]
+fn demo_radios_replace_the_room_devices_on_the_plan_and_in_current_information() {
+    let mut h = Harness::new(1280.0, 900.0);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/demo.example.toml");
+    crate::pipeline_source::configure(&mut h.app, &path, None).unwrap();
+    let labels = h.draw(vec![]);
+    for name in ["Router", "rx1"] {
+        let places: Vec<_> = labels.iter().filter(|(text, _)| text == name).collect();
+        assert_eq!(
+            places.len(),
+            2,
+            "{name} on both the plan and panel: {labels:?}"
+        );
+    }
+    for coords in ["0.0, 0.0 m", "3.0, 0.0 m"] {
+        assert!(labels.iter().any(|(text, _)| text == coords), "{labels:?}");
+    }
+    assert!(!labels.iter().any(|(text, _)| text == "AP 1"));
+    h.click("rx1");
+    assert_eq!(
+        h.controls.plan.selection,
+        Some(plan::Selection::Receiver(0))
+    );
+
+    h.app.world_mut().insert_resource(StageOverlay::default());
+    let labels = h.draw(vec![]);
+    assert!(labels.iter().any(|(text, _)| text == "AP 1"));
+    assert!(
+        !labels
+            .iter()
+            .any(|(text, _)| text == "Router" || text == "rx1")
+    );
+    assert_eq!(h.controls.plan.selection, None);
+}
+
+#[test]
 fn real_stage_layers_show_zones_and_the_scripted_position() {
     let mut h = Harness::new(1280.0, 900.0);
     let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
@@ -390,7 +426,7 @@ fn real_stage_layers_show_zones_and_the_scripted_position() {
             ("Doorway".into(), [0.0, 0.0], [1.0, 1.5]),
             ("Bed".into(), [3.0, 1.5], [4.5, 3.0]),
         ],
-        receiver: Some(("rx1".into(), [3.0, 0.0])),
+        ..default()
     });
     let truth = cc_core::Track {
         id: 1,

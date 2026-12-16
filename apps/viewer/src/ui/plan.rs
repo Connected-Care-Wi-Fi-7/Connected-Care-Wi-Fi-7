@@ -216,8 +216,8 @@ impl Plan {
         if let Some(selection) = self.selection {
             let point = match selection {
                 Selection::Track(id) => feed.trails.0.get(&id).map(|t| t.position(now, theme)),
-                Selection::AccessPoint(i) => feed.room.access_points().get(i).copied(),
-                Selection::Receiver(i) => feed.room.receivers.get(i).map(|(_, p)| *p),
+                Selection::AccessPoint(i) => feed.devices().access_points.get(i).map(|(_, p)| *p),
+                Selection::Receiver(i) => feed.devices().receivers.get(i).map(|(_, p)| *p),
             };
             if let Some(point) = point {
                 self.offset = (base.project(feed.room.centre()) - base.project(point)) * self.zoom;

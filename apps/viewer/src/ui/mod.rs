@@ -28,7 +28,7 @@ use crate::{
     dashboard_sink::AlertConfirmations,
     pipeline_source::StageOverlay,
     scenario::Scenarios,
-    scene::{Room, TrackTrails},
+    scene::{Devices, Room, TrackTrails},
     telemetry::InputRate,
     theme::{ApplyTheme, Theme, ThemeFile, fonts_ready},
 };
@@ -211,6 +211,10 @@ struct Feed<'w> {
 }
 
 impl Feed<'_> {
+    fn devices(&self) -> &Devices {
+        self.overlay.devices.as_ref().unwrap_or(&self.room.devices)
+    }
+
     fn render_fps(&self) -> Option<f64> {
         self.diagnostics
             .get(&FrameTimeDiagnosticsPlugin::FPS)
