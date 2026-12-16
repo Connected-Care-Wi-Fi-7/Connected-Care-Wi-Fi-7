@@ -3,6 +3,8 @@
 use bevy_egui::egui::{self, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
 use cc_pipeline::ESTIMATED_TRACK_ID;
 
+use bevy::prelude::Vec3;
+
 use super::{
     Feed,
     icons::Icon,
@@ -10,6 +12,8 @@ use super::{
 };
 use crate::{
     alert_log::AlertLog,
+    room_view::{PERSON_HEIGHT, track_position},
+    scene::Trail,
     theme::{Theme, TypeStep, track_colour},
 };
 
@@ -39,65 +43,56 @@ pub(super) fn show(
 ) {
     let now = feed.time.elapsed_secs_f64();
     let mut points = Vec::new();
+    let mut add = |at: Vec3, selection, label: String, urgent, style| {
+        points.push(Mark {
+            position: projection.project(at),
+            selection,
+            label,
+            urgent,
+            style,
+        });
+    };
     if plan.ghost && feed.pipeline.estimated() {
         for truth in &feed.pipeline.frame.ground_truth {
             let at = feed.room.floor_position(truth.position.x, truth.position.y);
-            points.push(Mark {
-                position: projection.project(at),
-                selection: None,
-                label: "Scripted position".into(),
-                urgent: false,
-                style: MarkStyle::Scripted,
-            });
+            add(
+                at,
+                None,
+                "Scripted position".into(),
+                false,
+                MarkStyle::Scripted,
+            );
         }
     }
     if let Some(point) = feed.trails.held_position() {
-        points.push(Mark {
-            position: projection.project(point),
-            selection: Some(Selection::Track(ESTIMATED_TRACK_ID)),
-            label: "no reflection".into(),
-            urgent: false,
-            style: MarkStyle::Held,
-        });
+        let selection = Some(Selection::Track(ESTIMATED_TRACK_ID));
+        add(
+            point,
+            selection,
+            "no reflection".into(),
+            false,
+            MarkStyle::Held,
+        );
     }
     let trails = &feed.trails.active;
     for (&id, trail) in trails {
-        let position = projection.project(trail.position(now, theme));
+        let floor = trail.position(now, theme);
+        // The 3D view draws its own trails on the floor.
         if plan.trails {
-            let mut prev = None;
-            let len = trail.history.len();
-            let colour = track_colour(id);
-            for (index, point) in trail
-                .history
-                .iter()
-                .map(|&v| projection.project(v))
-                .chain([position])
-                .enumerate()
-            {
-                if let Some(previous) = prev {
-                    let t = index as f32 / len.max(1) as f32;
-                    p.line_segment(
-                        [previous, point],
-                        Stroke::new(
-                            1.5 + t * 2.0,
-                            theme.surface.canvas.mix(colour, 0.15 + t * 0.85).egui(),
-                        ),
-                    );
-                }
-                prev = Some(point);
-            }
+            trail_line(p, theme, projection, id, trail, floor);
         }
         let urgent = log
             .ordered()
             .take(log.unacknowledged_high())
             .any(|a| a.track_id() == Some(id));
-        points.push(Mark {
-            position,
-            selection: Some(Selection::Track(id)),
-            label: format!("Track {id}"),
+        let at = track_position(id, floor, &feed.room, &feed.tracks);
+        add(
+            at,
+            Some(Selection::Track(id)),
+            format!("Track {id}"),
             urgent,
-            style: MarkStyle::Normal,
-        });
+            MarkStyle::Normal,
+        );
     }
     for centre in feed
         .room
@@ -106,32 +101,22 @@ pub(super) fn show(
         // The demo delivers both an occupancy centroid and the corresponding
         // track on each tick. Do not draw a second person at that reading.
         if !trails.values().any(|t| t.latest == centre) {
-            points.push(Mark {
-                position: projection.project(centre),
-                selection: None,
-                label: "Person".into(),
-                urgent: false,
-                style: MarkStyle::Normal,
-            });
+            add(
+                centre.with_y(PERSON_HEIGHT),
+                None,
+                "Person".into(),
+                false,
+                MarkStyle::Normal,
+            );
         }
     }
     for (i, (name, ap)) in feed.devices().access_points.iter().enumerate() {
-        points.push(Mark {
-            position: projection.project(*ap),
-            selection: Some(Selection::AccessPoint(i)),
-            label: name.clone(),
-            urgent: false,
-            style: MarkStyle::Normal,
-        });
+        let selection = Some(Selection::AccessPoint(i));
+        add(*ap, selection, name.clone(), false, MarkStyle::Normal);
     }
     for (i, (id, point)) in feed.devices().receivers.iter().enumerate() {
-        points.push(Mark {
-            position: projection.project(*point),
-            selection: Some(Selection::Receiver(i)),
-            label: id.clone(),
-            urgent: false,
-            style: MarkStyle::Normal,
-        });
+        let selection = Some(Selection::Receiver(i));
+        add(*point, selection, id.clone(), false, MarkStyle::Normal);
     }
     let bounds = p.clip_rect();
     let size = theme.control();
@@ -171,6 +156,34 @@ pub(super) fn show(
         if mark.style != MarkStyle::Held && (plan.labels || selected || hovered) {
             label(p, theme, mark, &mut occupied, selected);
         }
+    }
+}
+
+fn trail_line(
+    p: &Painter,
+    theme: &Theme,
+    projection: Projection,
+    id: u64,
+    trail: &Trail,
+    floor: Vec3,
+) {
+    let len = trail.history.len();
+    let colour = track_colour(id);
+    let points: Vec<_> = trail
+        .history
+        .iter()
+        .chain([&floor])
+        .map(|&v| projection.project(v))
+        .collect();
+    for (index, pair) in points.windows(2).enumerate() {
+        let t = (index + 1) as f32 / len.max(1) as f32;
+        p.line_segment(
+            [pair[0], pair[1]],
+            Stroke::new(
+                1.5 + t * 2.0,
+                theme.surface.canvas.mix(colour, 0.15 + t * 0.85).egui(),
+            ),
+        );
     }
 }
 
