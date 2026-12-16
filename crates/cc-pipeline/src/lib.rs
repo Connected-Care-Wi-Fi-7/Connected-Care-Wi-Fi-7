@@ -7,6 +7,7 @@ pub mod fakes;
 mod ground_truth;
 pub mod metrics;
 pub mod pipeline;
+mod real_stages;
 mod stages;
 
 pub use config::{
@@ -24,3 +25,4 @@ pub use pipeline::{
     AlertRules, DspStage, MappingOutput, MappingStage, PipelineError, PipelineOptions,
     PipelineOutput, PipelineReport, RunningPipeline, StageError, Stages, StopHandle, spawn,
 };
+pub use real_stages::{Geometry, RealStagesError};
