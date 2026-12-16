@@ -276,6 +276,12 @@ pub struct LatestDiagnostics {
 }
 
 impl LatestDiagnostics {
+    /// Whether the tracks are estimated by the real stages rather than
+    /// scripted. Only then is there a scripted position to compare.
+    pub fn estimated(&self) -> bool {
+        self.frame.height_source == HeightSource::Scripted
+    }
+
     fn update(&mut self, frame: FrameDiagnostics, tracks: &[Track]) {
         self.position_error_m = match tracks {
             [track] if frame.height_source == HeightSource::Scripted => frame

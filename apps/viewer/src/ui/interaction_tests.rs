@@ -133,6 +133,8 @@ impl Harness {
             .init_resource::<LatestOccupancy>()
             .init_resource::<InputRate>()
             .init_resource::<StageLatency>()
+            .init_resource::<crate::bridge::LatestDiagnostics>()
+            .init_resource::<crate::pipeline_source::StageOverlay>()
             .init_resource::<DiagnosticsStore>()
             .init_resource::<Time>()
             .init_resource::<PanelVisibility>()
@@ -368,6 +370,49 @@ fn engineering_telemetry_lists_the_latency_of_each_pipeline_stage() {
         "end-to-end",
         "2 ms / 2 ms",
     ] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "missing {expected}: {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn real_stage_layers_show_zones_and_the_scripted_position() {
+    let mut h = Harness::new(1280.0, 900.0);
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l == "Bed" || l == "Scripted position")
+    );
+    let world = h.app.world_mut();
+    world.insert_resource(crate::pipeline_source::StageOverlay {
+        zones: vec![
+            ("Doorway".into(), [0.0, 0.0], [1.0, 1.5]),
+            ("Bed".into(), [3.0, 1.5], [4.5, 3.0]),
+        ],
+        receiver: Some(("rx1".into(), [3.0, 0.0])),
+    });
+    let truth = cc_core::Track {
+        id: 1,
+        position: cc_core::Position {
+            x: 2.0,
+            y: 2.0,
+            z: Some(0.9),
+        },
+        timestamp: 0,
+    };
+    world
+        .resource_mut::<crate::bridge::LatestDiagnostics>()
+        .frame = cc_pipeline::FrameDiagnostics {
+        ground_truth: vec![truth],
+        height_source: cc_pipeline::HeightSource::Scripted,
+        ..default()
+    };
+    h.draw(vec![]);
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    for expected in ["Doorway", "Bed", "Scripted position"] {
         assert!(
             labels.iter().any(|l| l == expected),
             "missing {expected}: {labels:?}"

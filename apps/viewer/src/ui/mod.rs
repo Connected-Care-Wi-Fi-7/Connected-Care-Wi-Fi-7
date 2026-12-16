@@ -8,6 +8,7 @@ mod info_panel;
 #[cfg(test)]
 mod interaction_tests;
 mod map_labels;
+mod overlays;
 mod plan;
 mod telemetry;
 mod top_bar;
@@ -23,8 +24,9 @@ use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 
 use crate::{
     alert_log::AlertLog,
-    bridge::{BridgeStats, FeedName, LatestOccupancy, StageLatency},
+    bridge::{BridgeStats, FeedName, LatestDiagnostics, LatestOccupancy, StageLatency},
     dashboard_sink::AlertConfirmations,
+    pipeline_source::StageOverlay,
     scenario::Scenarios,
     scene::{Room, TrackTrails},
     telemetry::InputRate,
@@ -193,6 +195,8 @@ struct Feed<'w> {
     name: Res<'w, FeedName>,
     input_rate: Res<'w, InputRate>,
     stage_latency: Res<'w, StageLatency>,
+    pipeline: Res<'w, LatestDiagnostics>,
+    overlay: Res<'w, StageOverlay>,
     diagnostics: Res<'w, DiagnosticsStore>,
     room: Res<'w, Room>,
     time: Res<'w, Time>,

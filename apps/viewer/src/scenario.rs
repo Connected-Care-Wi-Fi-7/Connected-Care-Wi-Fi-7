@@ -199,6 +199,7 @@ fn switch(world: &mut World) {
     reset::<LatestTracks>(world);
     reset::<LatestDiagnostics>(world);
     reset::<StageLatency>(world);
+    reset::<pipeline_source::StageOverlay>(world);
     reset::<TrackTrails>(world);
     reset::<AlertLog>(world);
     reset::<InputRate>(world);

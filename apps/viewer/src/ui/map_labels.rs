@@ -17,6 +17,8 @@ struct Mark {
     selection: Option<Selection>,
     label: String,
     urgent: bool,
+    /// A scripted occupant behind an estimate, drawn as a hollow ring.
+    ghost: bool,
 }
 
 pub(super) fn show(
@@ -30,6 +32,18 @@ pub(super) fn show(
 ) {
     let now = feed.time.elapsed_secs_f64();
     let mut points = Vec::new();
+    if plan.ghost && feed.pipeline.estimated() {
+        for truth in &feed.pipeline.frame.ground_truth {
+            let at = feed.room.floor_position(truth.position.x, truth.position.y);
+            points.push(Mark {
+                position: projection.project(at),
+                selection: None,
+                label: "Scripted position".into(),
+                urgent: false,
+                ghost: true,
+            });
+        }
+    }
     let trails = &feed.trails.0;
     for (&id, trail) in trails {
         let position = projection.project(trail.position(now, theme));
@@ -66,6 +80,7 @@ pub(super) fn show(
             selection: Some(Selection::Track(id)),
             label: format!("Track {id}"),
             urgent,
+            ghost: false,
         });
     }
     for centre in feed
@@ -80,6 +95,7 @@ pub(super) fn show(
                 selection: None,
                 label: "Person".into(),
                 urgent: false,
+                ghost: false,
             });
         }
     }
@@ -89,6 +105,7 @@ pub(super) fn show(
             selection: Some(Selection::AccessPoint(i)),
             label: format!("AP {}", i + 1),
             urgent: false,
+            ghost: false,
         });
     }
     for (i, (id, point)) in feed.room.receivers.iter().enumerate() {
@@ -97,6 +114,7 @@ pub(super) fn show(
             selection: Some(Selection::Receiver(i)),
             label: id.clone(),
             urgent: false,
+            ghost: false,
         });
     }
     let bounds = p.clip_rect();
@@ -148,6 +166,12 @@ fn marker(p: &Painter, t: &Theme, mark: &Mark, selected: bool) {
         _ => ink,
     };
     let radius = size * 0.48;
+    if mark.ghost {
+        let ring = Stroke::new(2.0, t.text.muted.egui());
+        p.circle_stroke(c, radius * 1.1, ring);
+        p.circle_stroke(c, radius * 0.45, Stroke::new(1.0, t.text.muted.egui()));
+        return;
+    }
     if selected || mark.urgent {
         p.circle_stroke(c, radius * 1.8, Stroke::new(1.5, ink.egui_alpha(156)));
     }

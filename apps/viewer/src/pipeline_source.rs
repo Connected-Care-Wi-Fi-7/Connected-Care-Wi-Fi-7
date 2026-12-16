@@ -52,6 +52,31 @@ pub(crate) enum Launch {
     },
 }
 
+/// Alert zones and the reference receiver of a real-stage launch, for the
+/// plan. Empty for other launches.
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
+pub(crate) struct StageOverlay {
+    /// Trigger zones from the alerts config, by name and floor corners in metres.
+    pub(crate) zones: Vec<(String, [f64; 2], [f64; 2])>,
+    /// ID and floor position of the receiver whose bearing the DSP reports.
+    pub(crate) receiver: Option<(String, [f64; 2])>,
+}
+
+impl StageOverlay {
+    fn of(launch: &Launch) -> Self {
+        let Launch::RealStages { inputs, .. } = launch else {
+            return Self::default();
+        };
+        Self {
+            zones: (inputs.alerts.zones.iter())
+                .map(|zone| (zone.name().to_owned(), zone.min(), zone.max()))
+                .collect(),
+            receiver: (inputs.layout.receivers().next())
+                .map(|(id, [x, y, _])| (id.to_owned(), [x, y])),
+        }
+    }
+}
+
 /// A started pipeline, and the dashboard sink if the pipeline did not take it.
 type Running = (
     RunningPipeline,
@@ -300,6 +325,7 @@ pub(crate) fn queue(world: &mut World, launch: Launch, name: &'static str) {
         Launch::Stages(..) => {}
     }
     tx.begin_replay();
+    world.insert_resource(StageOverlay::of(&launch));
     world.insert_non_send(Prepared(launch, tx));
     world.insert_resource(rx);
     world.insert_resource(FeedName(name));
@@ -547,10 +573,26 @@ mod tests {
     }
 
     #[test]
+    fn real_stage_examples_draw_the_alert_zones_and_the_receiver() {
+        let fall = include_str!("../../../crates/cc-sim/scenes/fall.toml");
+        let launch = example(fall, example_space(), true, &temp_logs("overlay")).unwrap();
+        let overlay = StageOverlay::of(&launch);
+        let names: Vec<_> = overlay
+            .zones
+            .iter()
+            .map(|(name, ..)| name.as_str())
+            .collect();
+        assert_eq!(names, ["Doorway", "Bed"]);
+        assert_eq!(overlay.zones[1].1, [3.0, 1.5]);
+        assert_eq!(overlay.receiver, Some(("rx1".to_owned(), [3.0, 0.0])));
+    }
+
+    #[test]
     fn scripted_examples_still_replay_without_the_real_stages() {
         let fall = include_str!("../../../crates/cc-sim/scenes/fall.toml");
         let launch = example(fall, example_space(), false, &temp_logs("scripted")).unwrap();
         assert!(matches!(launch, Launch::Scripted { .. }));
+        assert_eq!(StageOverlay::of(&launch), StageOverlay::default());
     }
 
     fn walk_plugins() -> PluginConfig {
