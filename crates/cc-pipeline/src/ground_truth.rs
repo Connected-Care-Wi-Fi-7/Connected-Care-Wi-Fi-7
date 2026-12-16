@@ -5,7 +5,7 @@ use cc_mapping::{VoxelGrid, VoxelGridError};
 use cc_sim::Scene;
 use thiserror::Error;
 
-use crate::pipeline::MappingOutput;
+use crate::pipeline::{FrameDiagnostics, MappingOutput};
 
 /// A scene sample that cannot be represented in the configured grid.
 #[derive(Debug, Error)]
@@ -106,6 +106,10 @@ pub(crate) fn ground_truth_mapping(
             timestamp: timestamp_ns,
             grid: occupancy,
             centroids,
+        },
+        diagnostics: FrameDiagnostics {
+            ground_truth: tracks.clone(),
+            ..FrameDiagnostics::default()
         },
         tracks,
     })

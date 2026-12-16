@@ -14,7 +14,7 @@ use std::{
 
 use cc_core::{
     Alert, AlertSink, AuxSensor, CsiFrame, CsiSession, CsiSource, CsiSourceError, FallClassifier,
-    FallClassifierError, FallEvent, OccupancyFrame, ProcessedFrame, Track,
+    FallClassifierError, FallEvent, OccupancyFrame, ProcessedFrame, ReflectionObservation, Track,
 };
 use thiserror::Error;
 
@@ -35,6 +35,75 @@ pub struct MappingOutput {
     pub occupancy: OccupancyFrame,
     /// Current track estimates.
     pub tracks: Vec<Track>,
+    /// What the frame shows beyond occupancy and tracks, for display.
+    pub diagnostics: FrameDiagnostics,
+}
+
+/// Where a track's height comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeightSource {
+    /// The mapping stage estimated it, or there is none.
+    #[default]
+    Mapped,
+    /// Borrowed from the nearest scripted occupant, because the planar mapper
+    /// cannot estimate height. Simulator only.
+    Scripted,
+}
+
+/// Per-frame figures for display and comparison. They do not affect alerts.
+#[derive(Debug, Clone, Default)]
+pub struct FrameDiagnostics {
+    /// Scripted positions at the frame's capture time, when a scene is known.
+    pub ground_truth: Vec<Track>,
+    /// Motion energy from the DSP stage. The pipeline copies it from the
+    /// processed frame.
+    pub motion_energy: Option<f64>,
+    /// Reflected paths from the DSP stage. The pipeline copies them from the
+    /// processed frame.
+    pub reflections: Vec<ReflectionObservation>,
+    /// Where the tracks' heights come from.
+    pub height_source: HeightSource,
+}
+
+/// How long one frame spent in each stage, and from ingest to publish.
+///
+/// These are the same durations the [`crate::LatencyRecorder`]s record.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StageTimings {
+    /// Time in the DSP stage.
+    pub dsp: Duration,
+    /// Time in the mapping stage.
+    pub mapping: Duration,
+    /// Time in the fall classifier.
+    pub classifier: Duration,
+    /// Time in the alerts stage, rules, publishing and aux poll included.
+    pub alerts: Duration,
+    /// Time from ingest until the frame's alerts were published.
+    pub end_to_end: Duration,
+}
+
+impl StageTimings {
+    /// The time recorded for `stage`, or `None` for the source, which is
+    /// not timed per frame.
+    pub fn get(&self, stage: Stage) -> Option<Duration> {
+        match stage {
+            Stage::Source => None,
+            Stage::Dsp => Some(self.dsp),
+            Stage::Mapping => Some(self.mapping),
+            Stage::Classifier => Some(self.classifier),
+            Stage::Alerts => Some(self.alerts),
+        }
+    }
+
+    pub(crate) fn set(&mut self, stage: Stage, elapsed: Duration) {
+        match stage {
+            Stage::Source => {}
+            Stage::Dsp => self.dsp = elapsed,
+            Stage::Mapping => self.mapping = elapsed,
+            Stage::Classifier => self.classifier = elapsed,
+            Stage::Alerts => self.alerts = elapsed,
+        }
+    }
 }
 
 /// Turns one raw CSI frame into a processed frame.
@@ -85,6 +154,12 @@ impl Default for PipelineOptions {
 }
 
 /// One output of the alerts stage: a frame, followed by that frame's alerts.
+// Frames are nearly every output and alerts are rare, so boxing the frame
+// would allocate per frame to save space in the rare variant.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the frame variant is the common case"
+)]
 #[derive(Debug, Clone)]
 pub enum PipelineOutput {
     /// A frame that finished every stage.
@@ -98,6 +173,10 @@ pub enum PipelineOutput {
         /// When the source received the frame. `ingested_at.elapsed()` gives
         /// the frame's latency so far.
         ingested_at: Instant,
+        /// DSP features, scripted positions and height source for display.
+        diagnostics: FrameDiagnostics,
+        /// Time the frame spent in each stage.
+        timings: StageTimings,
     },
     /// An alert raised by the frame before it.
     Alert(Alert),
@@ -281,7 +360,7 @@ pub fn spawn(
         (
             Stage::Dsp,
             Box::new(move || {
-                run_stage(raw_rx, dsp_tx, |frame| {
+                run_stage(Stage::Dsp, raw_rx, dsp_tx, |frame| {
                     dsp(&session, frame).map_err(|source| stage_error(Stage::Dsp, source))
                 })
             }),
@@ -289,8 +368,13 @@ pub fn spawn(
         (
             Stage::Mapping,
             Box::new(move || {
-                run_stage(dsp_rx, map_tx, |frame: ProcessedFrame| {
-                    let mapped = mapping(&frame).map_err(|e| stage_error(Stage::Mapping, e))?;
+                run_stage(Stage::Mapping, dsp_rx, map_tx, |frame: ProcessedFrame| {
+                    let mut mapped = mapping(&frame).map_err(|e| stage_error(Stage::Mapping, e))?;
+                    mapped.diagnostics.motion_energy = frame.motion_energy;
+                    mapped
+                        .diagnostics
+                        .reflections
+                        .clone_from(&frame.reflections);
                     Ok((frame, mapped))
                 })
             }),
@@ -299,6 +383,7 @@ pub fn spawn(
             Stage::Classifier,
             Box::new(move || {
                 run_stage(
+                    Stage::Classifier,
                     map_rx,
                     cls_tx,
                     |(frame, mapped): (ProcessedFrame, MappingOutput)| {

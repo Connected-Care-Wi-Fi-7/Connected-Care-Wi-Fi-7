@@ -10,7 +10,9 @@ use cc_core::{
     ReflectionObservation,
 };
 use cc_mapping::{PlanarMapper, SpaceConfig, VoxelGrid};
-use cc_pipeline::{MappingOutput, PipelineOptions, PipelineOutput, Stage, fake_dsp, spawn};
+use cc_pipeline::{
+    FrameDiagnostics, MappingOutput, PipelineOptions, PipelineOutput, Stage, fake_dsp, spawn,
+};
 
 #[test]
 fn frames_arrive_in_order_without_loss() {
@@ -128,6 +130,7 @@ fn maps_a_synthetic_dsp_reflection_through_the_pipeline() {
         Ok(MappingOutput {
             occupancy: mapper.map(frame),
             tracks: Vec::new(),
+            diagnostics: FrameDiagnostics::default(),
         })
     });
 
@@ -152,12 +155,19 @@ fn maps_a_synthetic_dsp_reflection_through_the_pipeline() {
         seq,
         occupancy,
         tracks,
+        diagnostics,
+        timings,
         ..
     } = outputs.recv_timeout(timeout).unwrap()
     else {
         panic!("expected a mapped reflection");
     };
     assert_eq!(seq, 1);
+    // The pipeline copies the DSP features into the frame's diagnostics.
+    assert_eq!(diagnostics.reflections.len(), 1);
+    assert_eq!(diagnostics.motion_energy, None);
+    assert!(timings.end_to_end > Duration::ZERO);
+    assert!(timings.end_to_end >= timings.dsp + timings.mapping + timings.classifier);
     assert_eq!(occupancy.timestamp, CAPTURE_NS);
     assert!(tracks.is_empty());
     let [centroid] = occupancy.centroids.as_slice() else {
