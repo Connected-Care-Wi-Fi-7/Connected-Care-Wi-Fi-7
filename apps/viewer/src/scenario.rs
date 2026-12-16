@@ -12,6 +12,7 @@ use crate::{
     alert_log::AlertLog,
     bridge::{
         self, BridgeStats, LatestDiagnostics, LatestOccupancy, LatestTracks, PipelineReceiver,
+        StageLatency,
     },
     dashboard_sink::AlertConfirmations,
     fake_source,
@@ -179,6 +180,7 @@ fn switch(world: &mut World) {
     reset::<LatestOccupancy>(world);
     reset::<LatestTracks>(world);
     reset::<LatestDiagnostics>(world);
+    reset::<StageLatency>(world);
     reset::<TrackTrails>(world);
     reset::<AlertLog>(world);
     reset::<InputRate>(world);

@@ -51,7 +51,48 @@ fn rate(value: Option<f64>) -> String {
 }
 
 pub(super) fn height(theme: &Theme) -> f32 {
-    theme.control() + theme.size.body * 14.5 + theme.inset() * 2.0
+    // The pipeline sections are shown only for pipeline feeds and scroll if
+    // they do not fit.
+    theme.control() + theme.size.body * 24.0 + theme.inset() * 2.0
+}
+
+/// One measured row: muted name on the left, mono value on the right.
+fn row(ui: &mut Ui, theme: &Theme, name: &str, text: String) {
+    let body = theme.size.body;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), body * 1.4), Sense::hover());
+    let value = ui.painter().text(
+        r.right_center(),
+        Align2::RIGHT_CENTER,
+        text,
+        theme.mono(),
+        theme.text.primary.egui(),
+    );
+    widgets::line(
+        ui.painter(),
+        Rect::from_min_max(r.min, r.max - vec2(value.width() + theme.space(1.0), 0.0)),
+        name,
+        theme.font(TypeStep::Meta),
+        theme.text.muted.egui(),
+    );
+}
+
+/// Per-stage latency of the running pipeline: latest frame and recent mean.
+fn stage_latency(ui: &mut Ui, theme: &Theme, feed: &Feed) {
+    let rows = feed.stage_latency.rows();
+    if rows.iter().all(|(_, latest, _)| latest.is_none()) {
+        return;
+    }
+    ui.separator();
+    ui.label(widgets::muted(theme, "Stage latency · latest / mean"));
+    for (name, latest, mean) in rows {
+        row(
+            ui,
+            theme,
+            name,
+            format!("{} / {}", millis(latest), millis(mean)),
+        );
+    }
+    ui.label(widgets::muted(theme, "Simulator-verified"));
 }
 
 pub(super) fn show(ui: &mut Ui, theme: &Theme, feed: &Feed, log: &AlertLog) {
@@ -124,6 +165,7 @@ pub(super) fn show(ui: &mut Ui, theme: &Theme, feed: &Feed, log: &AlertLog) {
                 );
                 response.on_hover_text(description(duration));
             }
+            stage_latency(ui, theme, feed);
             let worst = stats.state_latency.max(log.worst_latency());
             let target = format!("{} ms target", LATENCY_TARGET.as_millis());
             ui.horizontal_wrapped(|ui| {

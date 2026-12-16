@@ -259,6 +259,7 @@ fn start(world: &mut World) {
                         tracks,
                         ingested_at,
                         diagnostics,
+                        timings,
                         ..
                     } => {
                         origin = Some(ingested_at);
@@ -267,6 +268,7 @@ fn start(world: &mut World) {
                             tracks,
                             ingested_at,
                             diagnostics: Box::new(diagnostics),
+                            timings,
                         };
                         let sent = if in_order {
                             tx.send_in_order(frame, &cancelled)

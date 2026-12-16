@@ -23,7 +23,7 @@ use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 
 use crate::{
     alert_log::AlertLog,
-    bridge::{BridgeStats, FeedName, LatestOccupancy},
+    bridge::{BridgeStats, FeedName, LatestOccupancy, StageLatency},
     dashboard_sink::AlertConfirmations,
     scenario::Scenarios,
     scene::{Room, TrackTrails},
@@ -192,6 +192,7 @@ struct Feed<'w> {
     trails: Res<'w, TrackTrails>,
     name: Res<'w, FeedName>,
     input_rate: Res<'w, InputRate>,
+    stage_latency: Res<'w, StageLatency>,
     diagnostics: Res<'w, DiagnosticsStore>,
     room: Res<'w, Room>,
     time: Res<'w, Time>,

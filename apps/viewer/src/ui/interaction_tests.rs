@@ -132,6 +132,7 @@ impl Harness {
             .insert_resource(log_with_events(3))
             .init_resource::<LatestOccupancy>()
             .init_resource::<InputRate>()
+            .init_resource::<StageLatency>()
             .init_resource::<DiagnosticsStore>()
             .init_resource::<Time>()
             .init_resource::<PanelVisibility>()
@@ -340,5 +341,36 @@ fn dismiss_and_show_leave_a_fall_open_and_the_rail_can_acknowledge_it() {
             assert_eq!(h.log().unacknowledged_high(), 0);
             assert_eq!(h.log().unacknowledged(), 3);
         }
+    }
+}
+
+#[test]
+fn engineering_telemetry_lists_the_latency_of_each_pipeline_stage() {
+    let mut h = Harness::new(1280.0, 900.0);
+    h.click("Engineering");
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        !labels.iter().any(|l| l.starts_with("Stage latency")),
+        "{labels:?}"
+    );
+    h.app
+        .world_mut()
+        .resource_mut::<StageLatency>()
+        .record(cc_pipeline::StageTimings {
+            dsp: std::time::Duration::from_millis(2),
+            ..default()
+        });
+    h.draw(vec![]);
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    for expected in [
+        "Stage latency · latest / mean",
+        "dsp",
+        "end-to-end",
+        "2 ms / 2 ms",
+    ] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "missing {expected}: {labels:?}"
+        );
     }
 }
