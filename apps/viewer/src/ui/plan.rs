@@ -1,7 +1,7 @@
 //! Top-down floor plan, in egui points. One projection drives the grid, the
 //! moving markers, hit testing and labels, even mid-resize on a scaled display.
 
-use bevy::prelude::{Vec2, Vec3};
+use bevy::prelude::{UVec2, Vec2, Vec3};
 use bevy_egui::egui::{
     self, Align2, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -33,6 +33,12 @@ pub(super) struct Plan {
     pub(super) ghost: bool,
     ray: bool,
     zones: bool,
+    /// Show the 3D room view instead of the 2D plan. 2D is the default.
+    pub(super) three_d: bool,
+    /// The rendered 3D room, when the app has the 3D view.
+    pub(super) room_texture: Option<egui::TextureId>,
+    /// The size the 3D image should be, in physical pixels.
+    pub(super) room_size: UVec2,
 }
 
 impl Default for Plan {
@@ -49,6 +55,9 @@ impl Default for Plan {
             ghost: true,
             ray: true,
             zones: true,
+            three_d: false,
+            room_texture: None,
+            room_size: UVec2::ONE,
         }
     }
 }
@@ -157,6 +166,16 @@ impl Plan {
         let viewport = inner.shrink2(vec2(0.0, h + theme.space(1.0)));
         let dimensions =
             viewport.width() > theme.size.body * 23.0 && viewport.height() > theme.size.body * 15.0;
+        if let Some(texture) = self.room_texture.filter(|_| self.three_d) {
+            // The 3D camera renders at the panel's physical pixel size.
+            let pixels = (viewport.size() * ui.ctx().pixels_per_point()).round();
+            self.room_size = UVec2::new(pixels.x as u32, pixels.y as u32);
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+            let area = p.with_clip_rect(viewport);
+            area.image(texture, viewport, uv, egui::Color32::WHITE);
+            self.tools(ui, theme, inner, panels);
+            return;
+        }
         let margin = theme.size.body * if dimensions { 3.3 } else { 1.35 };
         let available = viewport.shrink(margin);
         if !available.is_positive() {
@@ -270,8 +289,15 @@ impl Plan {
         }
     }
 
-    fn tools(&mut self, ui: &Ui, theme: &Theme, rect: Rect, panels: &mut PanelVisibility) {
+    fn tools(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, panels: &mut PanelVisibility) {
         let h = theme.control();
+        if self.room_texture.is_some() {
+            let w = h * 3.4;
+            let gap = h * 2.0 + theme.space(1.0);
+            let switch = Rect::from_min_size(rect.right_top() - vec2(gap + w, 0.0), vec2(w, h));
+            let labels = ["2D", "3D"];
+            widgets::segmented(ui, theme, switch, "plan-view", labels, &mut self.three_d);
+        }
         let p = ui.painter();
         let title = if rect.width() > theme.size.body * 21.0 {
             "Floor plan"

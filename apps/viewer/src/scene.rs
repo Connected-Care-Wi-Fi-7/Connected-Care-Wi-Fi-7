@@ -27,6 +27,8 @@ pub(crate) struct Room {
     footprint: Vec2,
     /// Grid pitch, in metres.
     pub(crate) voxel_size: f64,
+    /// Ceiling height above the floor, in metres.
+    height: f32,
     /// Devices to show when the running scenario has no radio layout of its own.
     pub(crate) devices: Devices,
 }
@@ -73,6 +75,7 @@ impl ScenePlugin {
                         .collect(),
                     receivers: Vec::new(),
                 },
+                height: space.height as f32,
             },
         }
     }
@@ -104,6 +107,11 @@ impl Room {
     /// Room width and depth in metres.
     pub(crate) fn footprint(&self) -> Vec2 {
         self.footprint
+    }
+
+    /// Ceiling height above the floor, in metres.
+    pub(crate) fn height(&self) -> f32 {
+        self.height
     }
 
     /// Maps a floor-plane point back to project x and y in metres.
@@ -424,6 +432,7 @@ access_points = [[11.0, 1.0, 6.5]]
         let ap = room.devices.access_points[0].1;
         assert_eq!(ap, Vec3::new(1.0, 0.0, -4.0));
         assert_eq!(room.project_position(ap), [11.0, 1.0]);
+        assert_eq!(room.height(), 2.5);
     }
 
     #[test]

@@ -29,6 +29,7 @@ use crate::{
     bridge::{BridgeStats, FeedName, LatestDiagnostics, LatestOccupancy, StageLatency},
     dashboard_sink::AlertConfirmations,
     pipeline_source::StageOverlay,
+    room_view::RoomView,
     scenario::Scenarios,
     scene::{Devices, Room, TrackTrails},
     telemetry::InputRate,
@@ -241,6 +242,7 @@ struct ViewState<'w> {
     mode: ResMut<'w, ViewMode>,
     log: ResMut<'w, AlertLog>,
     scenarios: Option<ResMut<'w, Scenarios>>,
+    room_view: Option<ResMut<'w, RoomView>>,
 }
 
 #[derive(Default)]
@@ -276,6 +278,7 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
         mode,
         log,
         scenarios,
+        room_view,
     } = view;
     let width = root.available_width();
     let now = feed.time.elapsed_secs_f64();
@@ -433,7 +436,13 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            controls.plan.show(ui, theme, feed, log, panels, **mode);
+            let plan = &mut controls.plan;
+            plan.room_texture = room_view.as_deref().map(|view| view.texture);
+            plan.show(ui, theme, feed, log, panels, **mode);
+            if let Some(view) = room_view.as_deref_mut() {
+                view.enabled = plan.three_d;
+                view.size = plan.room_size;
+            }
         });
 
     if panels.tuning {
