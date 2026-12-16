@@ -83,6 +83,12 @@ impl ScenePlugin {
         }
     }
 
+    /// The room this plugin will insert, for tests elsewhere in the viewer.
+    #[cfg(test)]
+    pub(crate) fn room_for_tests(self) -> Room {
+        self.room
+    }
+
     /// Overlay receiver locations from the simulator's validated radio layout.
     /// Access points still come from the mapped space.
     pub fn with_layout(mut self, layout: &cc_sim::RadioLayout) -> anyhow::Result<Self> {

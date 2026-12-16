@@ -8,6 +8,7 @@ mod alert_log;
 mod bridge;
 mod dashboard_sink;
 mod fake_source;
+mod orbit;
 mod pipeline_source;
 mod room_view;
 mod scenario;

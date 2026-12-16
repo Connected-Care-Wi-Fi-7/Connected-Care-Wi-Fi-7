@@ -12,6 +12,7 @@ use bevy_egui::{EguiTextureHandle, EguiUserTextures, egui};
 
 use crate::{
     bridge::{BridgeStats, LatestOccupancy, LatestTracks},
+    orbit::Orbit,
     scene::{Room, TrackTrails},
     theme::{Theme, track_colour},
 };
@@ -25,7 +26,7 @@ const PERSON_RADIUS: f32 = 0.18;
 /// Radius of the stick from the floor up to a person's ball, in metres.
 const STICK_RADIUS: f32 = 0.035;
 /// Marker height for a person whose centroid height is unknown, in metres.
-const PERSON_HEIGHT: f32 = 1.0;
+pub(crate) const PERSON_HEIGHT: f32 = 1.0;
 /// Opacity of occupied voxels, out of 255, so people inside stay visible.
 const VOXEL_ALPHA: u8 = 90;
 
@@ -58,6 +59,8 @@ pub(crate) struct RoomView {
     pub(crate) cells: bool,
     /// Show movement trails (the plan's "Movement trails" layer).
     pub(crate) trails: bool,
+    /// The camera position the panel has steered to, once it has one.
+    pub(crate) orbit: Option<Orbit>,
     /// The rendered room, for egui.
     pub(crate) texture: egui::TextureId,
     image: Handle<Image>,
@@ -124,6 +127,7 @@ fn setup(
         size: UVec2::ONE,
         cells: true,
         trails: true,
+        orbit: None,
         texture: textures.add_image(EguiTextureHandle::Strong(image.clone())),
         floor: materials.add(matte(theme.surface.panel.bevy())),
         access_point: materials.add(matte(theme.marker.access_point.bevy())),
@@ -137,10 +141,7 @@ fn setup(
         image: image.clone(),
     };
 
-    let centre = room.centre().with_y(room.height() * 0.5);
     let size = room.footprint();
-    let distance = size.x.max(size.y).max(room.height()) * 1.6;
-    let eye = centre + Quat::from_euler(EulerRot::YXZ, -0.6, -0.6, 0.0) * Vec3::Z * distance;
     commands.spawn((
         RoomCamera,
         Camera3d::default(),
@@ -155,7 +156,7 @@ fn setup(
         // Bevy's tone-mapping lookup tables.
         Tonemapping::None,
         DebandDither::Disabled,
-        Transform::from_translation(eye).looking_at(centre, Vec3::Y),
+        Orbit::fit(&room).transform(),
         layer.clone(),
     ));
     commands.spawn((
@@ -181,14 +182,19 @@ fn setup(
     commands.insert_resource(view);
 }
 
-/// Follows the panel size and only renders while the 3D view is shown.
+/// Follows the panel's size and orbit, and only renders while the 3D view
+/// is shown.
 fn resize(
     view: Res<RoomView>,
     mut images: ResMut<Assets<Image>>,
-    mut camera: Single<&mut Camera, With<RoomCamera>>,
+    camera: Single<(&mut Camera, &mut Transform), With<RoomCamera>>,
 ) {
+    let (mut camera, mut transform) = camera.into_inner();
     let active = view.enabled && view.size.min_element() > 1;
     camera.is_active = active;
+    if let Some(orbit) = view.orbit.filter(|_| active) {
+        *transform = orbit.transform();
+    }
     let wanted = target(view.size);
     if active
         && images

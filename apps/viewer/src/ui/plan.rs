@@ -9,6 +9,7 @@ use bevy_egui::egui::{
 use super::{Feed, PanelVisibility, ViewMode, icons::Icon, map_labels, overlays, widgets};
 use crate::{
     alert_log::AlertLog,
+    orbit::Orbit,
     scene::{Room, grid_lines},
     theme::{Theme, TypeStep},
 };
@@ -39,6 +40,8 @@ pub(super) struct Plan {
     pub(super) room_texture: Option<egui::TextureId>,
     /// The size the 3D image should be, in physical pixels.
     pub(super) room_size: UVec2,
+    /// The 3D camera, once the 3D view has been shown. `None` refits it.
+    pub(super) orbit: Option<Orbit>,
 }
 
 impl Default for Plan {
@@ -58,6 +61,7 @@ impl Default for Plan {
             three_d: false,
             room_texture: None,
             room_size: UVec2::ONE,
+            orbit: None,
         }
     }
 }
@@ -117,6 +121,7 @@ impl Projection {
 impl Plan {
     fn reset(&mut self) {
         self.selection = None;
+        self.orbit = None;
         self.offset = egui::Vec2::ZERO;
         self.zoom = 1.0;
     }
@@ -127,6 +132,37 @@ impl Plan {
         } else {
             self.selection = Some(selection);
             self.zoom = 1.65;
+        }
+    }
+
+    /// Steers the 3D camera with the pointer: drag turns, right-drag or
+    /// Shift-drag pans, scrolling zooms, double-click refits.
+    fn orbit_view(&mut self, ui: &Ui, viewport: Rect, feed: &Feed) {
+        let drag = ui.interact(viewport, ui.id().with("orbit"), Sense::click_and_drag());
+        if drag.double_clicked() {
+            self.reset();
+        }
+        let orbit = self.orbit.get_or_insert_with(|| Orbit::fit(&feed.room));
+        let delta = drag.drag_delta();
+        let shift = ui.input(|input| input.modifiers.shift);
+        let pan = drag.dragged_by(egui::PointerButton::Secondary)
+            || drag.dragged_by(egui::PointerButton::Middle)
+            || (shift && drag.dragged_by(egui::PointerButton::Primary));
+        if pan {
+            self.selection = None;
+            orbit.pan(Vec2::new(delta.x, delta.y), viewport.height());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+        } else if drag.dragged_by(egui::PointerButton::Primary) {
+            orbit.rotate(Vec2::new(delta.x, delta.y));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if drag.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if drag.hover_pos().is_some() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta().y);
+            if wheel.abs() > 0.01 {
+                orbit.zoom((-wheel * 0.004).exp());
+            }
         }
     }
 
@@ -173,6 +209,7 @@ impl Plan {
             let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
             let area = p.with_clip_rect(viewport);
             area.image(texture, viewport, uv, egui::Color32::WHITE);
+            self.orbit_view(ui, viewport, feed);
             self.tools(ui, theme, inner, panels);
             return;
         }
