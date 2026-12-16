@@ -15,7 +15,7 @@ All results here are **simulator-verified**. None are hardware-verified.
 cargo run -p cc-viewer -- --pipeline config/demo.example.toml
 ```
 
-The config runs the 18-second walk in `config/space.example.toml` with the two-antenna layout in `crates/cc-sim/layouts/demo-two-antenna.toml` and the zones in `config/alerts.example.toml`. Alerts are written to `logs/alerts.jsonl`; alerts the dashboard did not confirm after the retries go to `logs/undelivered.jsonl`. The `logs/` directory is git-ignored.
+The config runs the 18-second walk in `config/space.example.toml` with the two-antenna layout in `crates/cc-sim/layouts/demo-two-antenna.toml` and the zones in `config/alerts.example.toml`. Alerts are written to `logs/alerts.jsonl`; alerts the dashboard did not confirm after the retries go to `logs/undelivered.jsonl`. The `logs/` directory is git-ignored. Example scenes chosen from **View → Scenario** write to `logs/` under the directory the viewer was started from.
 
 Without the viewer, `cargo run -p cc-pipeline -- config/demo.example.toml` runs the same stages unpaced and prints the alerts, the latency table and the mean and 95th-percentile position error. On the development machine, that run gave a mean position error of 0.025 m (p95 0.043 m) over the 2,038 of 3,600 frames with an estimate, and a mean end-to-end time of 7.9 ms per frame (p95 10.3 ms). Both are simulator-verified.
 
@@ -50,4 +50,5 @@ In **Engineering** mode, telemetry adds the latest and mean time of each stage, 
 - **No estimate while still.** Reflections come from Doppler, so a standing or sitting occupant gives no estimate until they move again. The demo does not hold the last position.
 - **Scripted height.** The planar mapper estimates floor position only. The estimate's height is the nearest scripted occupant's body height, so the threshold fall classifier sees the scripted drop. Current information says "height: scripted".
 - **Warm-up.** The first frames have no estimate while the DSP fills its window.
+- **Retries hold the alerts stage.** With the alert panel collapsed, each alert is retried (3 attempts, 50 ms apart in `config/alerts.example.toml`) before it goes to the undelivered log, so that frame's end-to-end time grows by about 100 ms. A slow window can add the 100 ms confirmation timeout to each attempt.
 - **200 Hz capture.** At 30 Hz the phase wraps between captures and almost no reflections are found, so the demo captures at 200 Hz. The viewer shows one frame per 1/30 s of capture time; the others are processed but not drawn.
