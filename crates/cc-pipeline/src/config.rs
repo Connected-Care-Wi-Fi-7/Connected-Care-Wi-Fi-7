@@ -41,10 +41,14 @@ pub struct RealStagesConfig {
     /// the receiver height.
     #[serde(default)]
     pub reflector_height_m: Option<f64>,
-    /// File that every raised alert is appended to.
+    /// File that every raised alert is appended to, relative to the pipeline
+    /// config file. Defaults to `logs/alerts.jsonl`, so a config in `config/`
+    /// writes to `config/logs/` when the field is left out.
     #[serde(default = "default_alert_log")]
     pub alert_log: PathBuf,
-    /// File that alerts the sink never accepted are appended to.
+    /// File that alerts the sink never accepted are appended to, relative to
+    /// the pipeline config file. Defaults to `logs/undelivered.jsonl`, next to
+    /// the alert log's default.
     #[serde(default = "default_undelivered_log")]
     pub undelivered_log: PathBuf,
 }

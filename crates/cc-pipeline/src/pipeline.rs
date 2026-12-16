@@ -114,6 +114,11 @@ impl StageTimings {
 ///
 /// The alerts stage sets it before publishing, so a sink can measure an
 /// alert's latency from ingest, as the pipeline does.
+///
+/// This is a temporary workaround. It is correct only because the sink runs
+/// on the alerts thread, so the clock still holds this frame's ingest time
+/// during `publish`. Carrying the ingest time in `AlertSink::publish` would
+/// change `cc-core` and needs an ADR.
 #[derive(Debug, Clone, Default)]
 pub struct IngestClock(Arc<Mutex<Option<Instant>>>);
 

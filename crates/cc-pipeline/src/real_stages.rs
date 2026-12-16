@@ -89,6 +89,8 @@ impl Geometry {
                 spacing_m: distance(first, second),
                 orientation_rad: dy.atan2(dx),
                 side,
+                // Measured to the first antenna on purpose: with 2 cm spacing
+                // the midpoint differs by under 1 cm.
                 direct_m: distance(&router, first),
                 max_path_m: 2.0 * diagonal,
             },
