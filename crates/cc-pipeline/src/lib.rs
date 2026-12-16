@@ -22,7 +22,7 @@ pub use fakes::{
 pub use ground_truth::{GroundTruthError, ground_truth_occupancy};
 pub use metrics::{LatencyRecorder, LatencyReport, LatencySummary, SAMPLE_WINDOW, Stage};
 pub use pipeline::{
-    AlertRules, DspStage, FrameDiagnostics, HeightSource, MappingOutput, MappingStage,
+    AlertRules, DspStage, FrameDiagnostics, HeightSource, IngestClock, MappingOutput, MappingStage,
     PipelineError, PipelineOptions, PipelineOutput, PipelineReport, RunningPipeline, StageError,
     StageTimings, Stages, StopHandle, spawn,
 };

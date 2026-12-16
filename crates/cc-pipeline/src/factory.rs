@@ -149,5 +149,6 @@ fn assemble_stages(
         rules: Box::new(move |_, events| rules.apply(events)),
         aux,
         sink,
+        ingest_clock: None,
     })
 }

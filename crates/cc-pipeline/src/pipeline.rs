@@ -5,7 +5,7 @@ use std::{
     fmt, io,
     sync::mpsc::{Receiver, sync_channel},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{Builder, JoinHandle},
@@ -106,6 +106,26 @@ impl StageTimings {
     }
 }
 
+/// When the source received the frame whose alerts are being published.
+///
+/// The alerts stage sets it before publishing, so a sink can measure an
+/// alert's latency from ingest, as the pipeline does.
+#[derive(Debug, Clone, Default)]
+pub struct IngestClock(Arc<Mutex<Option<Instant>>>);
+
+impl IngestClock {
+    /// The ingest time of the frame being published, if any.
+    pub fn get(&self) -> Option<Instant> {
+        self.0.lock().ok().and_then(|at| *at)
+    }
+
+    pub(crate) fn set(&self, at: Instant) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(at);
+        }
+    }
+}
+
 /// Turns one raw CSI frame into a processed frame.
 pub type DspStage =
     Box<dyn FnMut(&CsiSession, CsiFrame) -> Result<ProcessedFrame, StageError> + Send>;
@@ -133,6 +153,8 @@ pub struct Stages {
     pub aux: Box<dyn AuxSensor>,
     /// Receives every alert.
     pub sink: Box<dyn AlertSink>,
+    /// Set to each frame's ingest time before its alerts are published.
+    pub ingest_clock: Option<IngestClock>,
 }
 
 /// Tuning for the channels and the source loop.
@@ -341,6 +363,7 @@ pub fn spawn(
         rules,
         aux,
         sink,
+        ingest_clock,
     } = stages;
     let session = source.session().clone();
     let capacity = options.channel_capacity;
@@ -397,7 +420,7 @@ pub fn spawn(
         ),
         (
             Stage::Alerts,
-            Box::new(move || run_alerts(cls_rx, out_tx, rules, aux, sink)),
+            Box::new(move || run_alerts(cls_rx, out_tx, rules, aux, sink, ingest_clock)),
         ),
     ];
 

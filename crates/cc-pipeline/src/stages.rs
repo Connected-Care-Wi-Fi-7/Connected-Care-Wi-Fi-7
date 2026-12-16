@@ -13,7 +13,9 @@ use cc_core::{AlertSink, AuxSensor, CsiFrame, CsiPoll, CsiSource, FallEvent};
 
 use crate::{
     metrics::{LatencyRecorder, Stage},
-    pipeline::{AlertRules, MappingOutput, PipelineError, PipelineOutput, StageTimings},
+    pipeline::{
+        AlertRules, IngestClock, MappingOutput, PipelineError, PipelineOutput, StageTimings,
+    },
 };
 
 /// A frame or stage result travelling between stages.
@@ -124,6 +126,7 @@ pub(crate) fn run_alerts(
     mut rules: AlertRules,
     mut aux: Box<dyn AuxSensor>,
     mut sink: Box<dyn AlertSink>,
+    ingest_clock: Option<IngestClock>,
 ) -> StageResult {
     let mut outcome = StageOutcome::default();
     for Timed {
@@ -134,6 +137,9 @@ pub(crate) fn run_alerts(
     } in rx
     {
         let started = Instant::now();
+        if let Some(clock) = &ingest_clock {
+            clock.set(ingested_at);
+        }
         let alerts = rules(&mapped.tracks, &events).map_err(|source| PipelineError::Stage {
             stage: Stage::Alerts,
             source,
@@ -229,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn alerts_stage_sends_the_frame_diagnostics_and_timings() {
+    fn alerts_stage_sets_the_ingest_clock_and_frame_timings() {
         let mut source = FakeCsiSource::new(&FakeOptions::default()).unwrap();
         let Ok(cc_core::CsiPoll::Frame(raw)) = source.poll_frame() else {
             panic!("expected a frame");
@@ -239,8 +245,10 @@ mod tests {
         mapped.diagnostics.motion_energy = Some(0.25);
         let (tx, rx) = sync_channel(1);
         let item = timed(0, (mapped, Vec::new()));
+        let ingested_at = item.ingested_at;
         tx.send(item).unwrap();
         drop(tx);
+        let clock = IngestClock::default();
         let (out_tx, out_rx) = sync_channel(4);
         let mut rules = FakeAlertRules::new();
         run_alerts(
@@ -249,8 +257,10 @@ mod tests {
             Box::new(move |_, events| rules.apply(events)),
             Box::new(FakeAuxSensor),
             Box::new(FakeAlertSink::new()),
+            Some(clock.clone()),
         )
         .unwrap();
+        assert_eq!(clock.get(), Some(ingested_at));
         let Ok(PipelineOutput::Frame {
             diagnostics,
             timings,
@@ -333,6 +343,7 @@ mod tests {
             }),
             Box::new(FakeAuxSensor),
             Box::new(FakeAlertSink::new()),
+            None,
         )
         .unwrap();
         assert_eq!(*seen.lock().unwrap(), expected);
@@ -363,6 +374,7 @@ mod tests {
             Box::new(move |_, events| rules.apply(events)),
             Box::new(FakeAuxSensor),
             Box::new(FakeAlertSink::new()),
+            None,
         )
         .unwrap();
         assert_eq!(reader.join().unwrap(), 1);
@@ -399,6 +411,7 @@ mod tests {
             Box::new(move |_, events| rules.apply(events)),
             Box::new(SlowAuxSensor),
             Box::new(FakeAlertSink::new()),
+            None,
         )
         .unwrap();
         assert_eq!(out_rx.iter().count(), 1);
@@ -435,6 +448,7 @@ mod tests {
             Box::new(move |_, events| rules.apply(events)),
             Box::new(FakeAuxSensor),
             Box::new(sink),
+            None,
         )
         .unwrap();
         assert_eq!(
