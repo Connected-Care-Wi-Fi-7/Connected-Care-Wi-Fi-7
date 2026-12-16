@@ -95,6 +95,32 @@ fn stage_latency(ui: &mut Ui, theme: &Theme, feed: &Feed) {
     ui.label(widgets::muted(theme, "Simulator-verified"));
 }
 
+/// What the DSP reported for the latest real-stage frame.
+fn reflection(ui: &mut Ui, theme: &Theme, feed: &Feed) {
+    if !feed.pipeline.estimated() {
+        return;
+    }
+    let frame = &feed.pipeline.frame;
+    let first = frame.reflections.first();
+    ui.separator();
+    for (name, text) in [
+        (
+            "Motion energy",
+            frame.motion_energy.map(|e| format!("{e:.3}")),
+        ),
+        (
+            "Path length",
+            first.map(|r| format!("{:.2} m", r.path_length_m)),
+        ),
+        (
+            "Bearing",
+            first.map(|r| format!("{:.0}°", r.bearing_rad.to_degrees())),
+        ),
+    ] {
+        row(ui, theme, name, text.unwrap_or_else(|| "—".to_owned()));
+    }
+}
+
 pub(super) fn show(ui: &mut Ui, theme: &Theme, feed: &Feed, log: &AlertLog) {
     ui.spacing_mut().item_spacing.y = theme.space(0.5).min(5.0);
     egui::ScrollArea::vertical()
@@ -166,6 +192,7 @@ pub(super) fn show(ui: &mut Ui, theme: &Theme, feed: &Feed, log: &AlertLog) {
                 response.on_hover_text(description(duration));
             }
             stage_latency(ui, theme, feed);
+            reflection(ui, theme, feed);
             let worst = stats.state_latency.max(log.worst_latency());
             let target = format!("{} ms target", LATENCY_TARGET.as_millis());
             ui.horizontal_wrapped(|ui| {

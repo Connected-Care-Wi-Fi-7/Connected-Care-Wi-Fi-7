@@ -132,6 +132,10 @@ pub(super) fn show(
                 );
             }
 
+            if feed.pipeline.estimated() {
+                estimate(ui, theme, feed);
+            }
+
             section(ui, theme, "Tracks");
             if feed.trails.0.is_empty() {
                 let label = if !feed.stats.positions_available() {
@@ -185,7 +189,8 @@ pub(super) fn show(
                 }
             }
 
-            let legend_height = theme.size.body * 10.0 + gap * 4.0;
+            let estimated = feed.pipeline.estimated();
+            let legend_height = theme.size.body * if estimated { 14.65 } else { 10.0 } + gap * 4.0;
             if mode == ViewMode::Care {
                 ui.add_space((ui.available_height() - legend_height).clamp(0.0, body * 7.0));
             }
@@ -194,7 +199,18 @@ pub(super) fn show(
                 (Icon::Person, "Person"),
                 (Icon::Signal, "Access point"),
                 (Icon::Trail, "Movement trail"),
-            ] {
+            ]
+            .into_iter()
+            .chain(
+                estimated
+                    .then_some([
+                        (Icon::Person, "Scripted position"),
+                        (Icon::Zone, "Alert zone"),
+                        (Icon::Receiver, "Reflection ray"),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            ) {
                 let (r, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), body * 1.55), Sense::hover());
                 icon.paint(
@@ -212,6 +228,33 @@ pub(super) fn show(
                 );
             }
         });
+}
+
+/// How far the real-stage estimate is from the scripted occupant.
+fn estimate(ui: &mut Ui, theme: &Theme, feed: &Feed) {
+    section(ui, theme, "Estimate");
+    let body = theme.size.body;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), body * 1.55), Sense::hover());
+    let error = (feed.pipeline.position_error_m)
+        .map_or_else(|| "—".to_owned(), |metres| format!("{metres:.2} m"));
+    let value = ui.painter().text(
+        r.right_center(),
+        Align2::RIGHT_CENTER,
+        error,
+        theme.mono(),
+        theme.text.primary.egui(),
+    );
+    widgets::line(
+        ui.painter(),
+        r.with_max_x(value.left() - theme.space(1.0)),
+        "Position error",
+        theme.font(TypeStep::Body),
+        theme.text.muted.egui(),
+    );
+    ui.label(widgets::muted(
+        theme,
+        "Simulator-verified · height: scripted",
+    ));
 }
 
 fn section(ui: &mut Ui, theme: &Theme, label: &str) {

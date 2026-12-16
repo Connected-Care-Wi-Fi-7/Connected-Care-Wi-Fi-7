@@ -419,3 +419,47 @@ fn real_stage_layers_show_zones_and_the_scripted_position() {
         );
     }
 }
+
+#[test]
+fn estimated_feeds_show_the_position_error_and_reflection() {
+    let mut h = Harness::new(1280.0, 1000.0);
+    h.click("Engineering");
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l == "Position error" || l == "Motion energy")
+    );
+    let mut diagnostics = h
+        .app
+        .world_mut()
+        .resource_mut::<crate::bridge::LatestDiagnostics>();
+    diagnostics.position_error_m = Some(0.034);
+    diagnostics.frame = cc_pipeline::FrameDiagnostics {
+        motion_energy: Some(0.25),
+        reflections: vec![cc_core::ReflectionObservation {
+            tx: 0,
+            rxs: [0, 1],
+            path_length_m: 4.5,
+            bearing_rad: std::f64::consts::FRAC_PI_2,
+        }],
+        height_source: cc_pipeline::HeightSource::Scripted,
+        ..default()
+    };
+    h.draw(vec![]);
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    for expected in [
+        "Position error",
+        "0.03 m",
+        "Simulator-verified · height: scripted",
+        "Alert zone",
+        "0.250",
+        "4.50 m",
+        "90°",
+    ] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "missing {expected}: {labels:?}"
+        );
+    }
+}
