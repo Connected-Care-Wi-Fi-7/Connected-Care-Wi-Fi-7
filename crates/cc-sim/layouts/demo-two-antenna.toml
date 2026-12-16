@@ -1,0 +1,21 @@
+# The demo radio layout: one receiver with two phase-coherent antennas 2 cm
+# apart (under half a wavelength at 6 GHz) along the wall at y = 0, so the
+# pair faces +y into the room. 160 MHz channel 15 (6025 MHz), every 8th tone.
+router = [0.0, 0.0, 1.0]
+noise_enabled = true
+distance_attenuation_enabled = true
+
+[channel]
+bandwidth_mhz = 160
+center_frequency_mhz = 6025
+sampling = "uniform"
+tone_step = 8
+
+[[receivers]]
+id = "rx1"
+position = [3.0, 0.0, 1.0]
+
+[receivers.antennas]
+count = 2
+spacing_m = 0.02
+orientation_deg = 0
