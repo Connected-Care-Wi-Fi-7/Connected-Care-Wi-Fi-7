@@ -10,12 +10,18 @@ use bevy::{
 };
 use bevy_egui::{EguiTextureHandle, EguiUserTextures, egui};
 
-use crate::{scene::Room, theme::Theme};
+use crate::{
+    bridge::{BridgeStats, LatestOccupancy},
+    scene::Room,
+    theme::Theme,
+};
 
 /// Keeps the room's meshes, lights and lines out of the egui camera.
 const LAYER: usize = 1;
 /// Access point marker radius, in metres.
 const AP_RADIUS: f32 = 0.12;
+/// Opacity of occupied voxels, out of 255, so people inside stay visible.
+const VOXEL_ALPHA: u8 = 90;
 
 /// Spawns the 3D room and renders it while the plan shows the 3D view.
 pub struct RoomViewPlugin;
@@ -28,7 +34,7 @@ impl Plugin for RoomViewPlugin {
                 ..default()
             })
             .add_systems(Startup, (setup, keep_lines_in_3d))
-            .add_systems(Update, (resize, recolour, outline));
+            .add_systems(Update, (resize, recolour, outline, voxels));
     }
 }
 
@@ -39,12 +45,19 @@ pub(crate) struct RoomView {
     pub(crate) enabled: bool,
     /// Image size the panel wants, in physical pixels.
     pub(crate) size: UVec2,
+    /// Show occupied voxels (the plan's "Occupied cells" layer).
+    pub(crate) cells: bool,
     /// The rendered room, for egui.
     pub(crate) texture: egui::TextureId,
     image: Handle<Image>,
     floor: Handle<StandardMaterial>,
     access_point: Handle<StandardMaterial>,
+    voxel: Handle<StandardMaterial>,
+    cube: Handle<Mesh>,
 }
+
+#[derive(Component)]
+struct Voxel;
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct RoomGizmos;
@@ -89,9 +102,15 @@ fn setup(
     let view = RoomView {
         enabled: false,
         size: UVec2::ONE,
+        cells: true,
         texture: textures.add_image(EguiTextureHandle::Strong(image.clone())),
         floor: materials.add(matte(theme.surface.panel.bevy())),
         access_point: materials.add(matte(theme.marker.access_point.bevy())),
+        voxel: materials.add(StandardMaterial {
+            alpha_mode: AlphaMode::Blend,
+            ..matte(theme.marker.person.bevy_alpha(VOXEL_ALPHA))
+        }),
+        cube: meshes.add(Cuboid::from_length(1.0)),
         image: image.clone(),
     };
 
@@ -172,6 +191,7 @@ fn recolour(
     for (material, colour) in [
         (&view.floor, theme.surface.panel.bevy()),
         (&view.access_point, theme.marker.access_point.bevy()),
+        (&view.voxel, theme.marker.person.bevy_alpha(VOXEL_ALPHA)),
     ] {
         if let Some(mut material) = materials.get_mut(material) {
             material.base_color = colour;
@@ -196,4 +216,34 @@ fn outline(
             .with_scale(Vec3::new(size.x, height, size.y)),
         theme.line.strong.bevy(),
     );
+}
+
+/// Rebuilds the occupied voxels when a new occupancy frame arrives.
+fn voxels(
+    mut commands: Commands,
+    view: Res<RoomView>,
+    (room, occupancy, stats): (Res<Room>, Res<LatestOccupancy>, Res<BridgeStats>),
+    old: Query<Entity, With<Voxel>>,
+    mut shown: Local<bool>,
+) {
+    let show = view.enabled && view.cells && stats.positions_available();
+    if !occupancy.is_changed() && show == *shown {
+        return;
+    }
+    *shown = show;
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    let Some(frame) = occupancy.0.as_ref().filter(|_| show) else {
+        return;
+    };
+    for (centre, size) in room.occupied_voxels(&frame.grid) {
+        commands.spawn((
+            Voxel,
+            Mesh3d(view.cube.clone()),
+            MeshMaterial3d(view.voxel.clone()),
+            Transform::from_translation(centre).with_scale(size),
+            RenderLayers::layer(LAYER),
+        ));
+    }
 }

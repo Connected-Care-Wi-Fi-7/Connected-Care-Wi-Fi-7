@@ -26,7 +26,7 @@ pub(super) struct Plan {
     zoom: f32,
     offset: egui::Vec2,
     grid: bool,
-    cells: bool,
+    pub(super) cells: bool,
     pub(super) labels: bool,
     pub(super) trails: bool,
     /// Draw the scripted occupant behind each estimated position.

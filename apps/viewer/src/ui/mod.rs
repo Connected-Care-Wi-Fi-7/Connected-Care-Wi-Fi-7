@@ -442,6 +442,7 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
             if let Some(view) = room_view.as_deref_mut() {
                 view.enabled = plan.three_d;
                 view.size = plan.room_size;
+                view.cells = plan.cells;
             }
         });
 

@@ -143,6 +143,40 @@ impl Room {
             .map(|cell| [cell.min, cell.max].map(|corner| Vec3::new(corner.x, 0.0, -corner.y)))
     }
 
+    /// Occupied voxels in every layer, as centre and size in Bevy
+    /// coordinates. Partial cells at the grid edge are clipped.
+    pub(crate) fn occupied_voxels<'a>(
+        &self,
+        grid: &'a OccupancyGrid,
+    ) -> impl Iterator<Item = (Vec3, Vec3)> + 'a {
+        let room_origin = self.origin;
+        let [nx, ny, _] = grid.dimensions.map(|value| (value as usize).max(1));
+        grid.cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| matches!(cell, OccupancyState::Occupied))
+            .filter_map(move |(i, _)| {
+                // Grid storage is x-fastest, then y, then z.
+                let index = [i % nx, i / nx % ny, i / (nx * ny)];
+                let mut bounds = [[0.0f32; 2]; 3];
+                for (axis, bound) in bounds.iter_mut().enumerate() {
+                    let step = grid.voxel_size[axis];
+                    let lower = index[axis] as f64 * step;
+                    let upper = (lower + step).min(grid.extent[axis]);
+                    let offset = grid.origin[axis] - room_origin[axis];
+                    *bound = [(offset + lower) as f32, (offset + upper) as f32];
+                    if !(bound[0].is_finite() && bound[1].is_finite() && bound[0] < bound[1]) {
+                        return None;
+                    }
+                }
+                let [x, y, z] = bounds;
+                // Project +y runs into the screen (Bevy -z); project +z is up.
+                let min = Vec3::new(x[0], z[0], -y[1]);
+                let max = Vec3::new(x[1], z[1], -y[0]);
+                Some(((min + max) * 0.5, max - min))
+            })
+    }
+
     /// All current centroids, including those from a source without track IDs.
     pub(crate) fn centroids<'a>(
         &'a self,
@@ -399,6 +433,46 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn voxels_keep_their_layer_height_and_clip_partial_edge_cells() {
+        let mut grid = OccupancyGrid {
+            origin: [11.0, -2.0, 3.0],
+            dimensions: [3, 2, 2],
+            extent: [1.25, 0.75, 0.8],
+            voxel_size: [0.5; 3],
+            cells: vec![OccupancyState::Unknown; 12],
+        };
+        grid.cells[0] = OccupancyState::Occupied;
+        grid.cells[1] = OccupancyState::Empty;
+        grid.cells[11] = OccupancyState::Occupied;
+        let space = SpaceConfig::from_toml(
+            r#"
+origin = [10.0, -3.0, 2.0]
+width = 5.0
+depth = 4.0
+height = 2.5
+voxel_size = 0.5
+access_points = [[11.0, 1.0, 4.0]]
+"#,
+        )
+        .unwrap();
+        let room = ScenePlugin::new(space).room;
+
+        let voxels: Vec<_> = room.occupied_voxels(&grid).collect();
+        let expected = [
+            (Vec3::new(1.25, 1.25, -1.25), Vec3::splat(0.5)),
+            (Vec3::new(2.125, 1.65, -1.625), Vec3::new(0.25, 0.3, 0.25)),
+        ];
+        assert_eq!(voxels.len(), expected.len());
+        for ((centre, size), (want_centre, want_size)) in voxels.into_iter().zip(expected) {
+            assert!(
+                centre.abs_diff_eq(want_centre, 1e-5),
+                "{centre} != {want_centre}"
+            );
+            assert!(size.abs_diff_eq(want_size, 1e-5), "{size} != {want_size}");
+        }
+    }
+
     #[test]
     fn receivers_use_the_actual_layout_and_the_same_bounds_as_the_plan() {
         let space =
