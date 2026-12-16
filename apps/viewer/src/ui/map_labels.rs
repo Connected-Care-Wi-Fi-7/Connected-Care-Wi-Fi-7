@@ -8,7 +8,7 @@ use bevy::prelude::Vec3;
 use super::{
     Feed,
     icons::Icon,
-    plan::{Plan, Projection, Selection},
+    plan::{Lens, Plan, Projection, Selection},
 };
 use crate::{
     alert_log::AlertLog,
@@ -36,7 +36,7 @@ pub(super) fn show(
     ui: &Ui,
     p: &Painter,
     theme: &Theme,
-    projection: Projection,
+    lens: Lens,
     feed: &Feed,
     log: &AlertLog,
     plan: &mut Plan,
@@ -44,13 +44,15 @@ pub(super) fn show(
     let now = feed.time.elapsed_secs_f64();
     let mut points = Vec::new();
     let mut add = |at: Vec3, selection, label: String, urgent, style| {
-        points.push(Mark {
-            position: projection.project(at),
-            selection,
-            label,
-            urgent,
-            style,
-        });
+        if let Some(position) = lens.project(at) {
+            points.push(Mark {
+                position,
+                selection,
+                label,
+                urgent,
+                style,
+            });
+        }
     };
     if plan.ghost && feed.pipeline.estimated() {
         for truth in &feed.pipeline.frame.ground_truth {
@@ -78,7 +80,7 @@ pub(super) fn show(
     for (&id, trail) in trails {
         let floor = trail.position(now, theme);
         // The 3D view draws its own trails on the floor.
-        if plan.trails {
+        if let (Lens::Plan(projection), true) = (lens, plan.trails) {
             trail_line(p, theme, projection, id, trail, floor);
         }
         let urgent = log
@@ -152,7 +154,20 @@ pub(super) fn show(
                 plan.select(selection);
             }
         }
-        marker(p, theme, mark, selected || hovered);
+        // The 3D scene draws people and APs itself, but not scripted or held
+        // positions.
+        if matches!(lens, Lens::Plan(_)) || mark.style != MarkStyle::Normal {
+            marker(p, theme, mark, selected || hovered);
+        } else if selected || hovered || mark.urgent {
+            // The 3D scene draws the marker itself; ring it like the plan does.
+            let ink = if mark.urgent {
+                theme.alarm.high
+            } else {
+                theme.accent.selection
+            };
+            let ring = Stroke::new(2.0, ink.egui_alpha(200));
+            p.circle_stroke(mark.position, size * 0.6, ring);
+        }
         if mark.style != MarkStyle::Held && (plan.labels || selected || hovered) {
             label(p, theme, mark, &mut occupied, selected);
         }

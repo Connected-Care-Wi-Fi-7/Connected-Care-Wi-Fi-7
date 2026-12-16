@@ -1,7 +1,7 @@
 //! Top-down floor plan, in egui points. One projection drives the grid, the
 //! moving markers, hit testing and labels, even mid-resize on a scaled display.
 
-use bevy::prelude::{UVec2, Vec2, Vec3};
+use bevy::prelude::{Mat4, UVec2, Vec2, Vec3, Vec4Swizzles};
 use bevy_egui::egui::{
     self, Align2, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -119,6 +119,40 @@ impl Projection {
     }
 }
 
+/// Where a room point is drawn: on the 2D plan, or seen by the 3D camera.
+#[derive(Clone, Copy)]
+pub(super) enum Lens {
+    /// The top-down plan. Height is ignored.
+    Plan(Projection),
+    /// The 3D view in `viewport`, through the orbit camera.
+    Room {
+        clip_from_world: Mat4,
+        viewport: Rect,
+    },
+}
+
+impl Lens {
+    /// Screen position of a room point, or `None` behind the 3D camera.
+    pub(super) fn project(self, position: Vec3) -> Option<Pos2> {
+        match self {
+            Self::Plan(projection) => Some(projection.project(position)),
+            Self::Room {
+                clip_from_world,
+                viewport,
+            } => {
+                let clip = clip_from_world * position.extend(1.0);
+                if clip.w <= f32::EPSILON {
+                    return None;
+                }
+                let ndc = clip.xy() / clip.w;
+                let x = viewport.left() + (ndc.x + 1.0) * 0.5 * viewport.width();
+                let y = viewport.top() + (1.0 - ndc.y) * 0.5 * viewport.height();
+                Some(pos2(x, y))
+            }
+        }
+    }
+}
+
 impl Plan {
     fn reset(&mut self) {
         self.selection = None;
@@ -138,8 +172,8 @@ impl Plan {
 
     /// Steers the 3D camera with the pointer: drag turns, right-drag or
     /// Shift-drag pans, scrolling zooms, double-click refits. A selected item
-    /// stays in the centre.
-    fn orbit_view(&mut self, ui: &Ui, theme: &Theme, viewport: Rect, feed: &Feed) {
+    /// stays in the centre. Returns where room points land in the viewport.
+    fn orbit_view(&mut self, ui: &Ui, theme: &Theme, viewport: Rect, feed: &Feed) -> Lens {
         let drag = ui.interact(viewport, ui.id().with("orbit"), Sense::click_and_drag());
         if drag.double_clicked() {
             self.reset();
@@ -186,6 +220,10 @@ impl Plan {
             if wheel.abs() > 0.01 {
                 orbit.zoom((-wheel * 0.004).exp());
             }
+        }
+        Lens::Room {
+            clip_from_world: orbit.clip_from_world(viewport.aspect_ratio()),
+            viewport,
         }
     }
 
@@ -250,7 +288,8 @@ impl Plan {
             let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
             let area = p.with_clip_rect(viewport);
             area.image(texture, viewport, uv, egui::Color32::WHITE);
-            self.orbit_view(ui, theme, viewport, feed);
+            let lens = self.orbit_view(ui, theme, viewport, feed);
+            map_labels::show(ui, &area, theme, lens, feed, log, self);
             self.tools(ui, theme, inner, panels);
             return;
         }
@@ -275,7 +314,7 @@ impl Plan {
         if self.ray {
             overlays::ray(&area, theme, projection, feed);
         }
-        map_labels::show(ui, &area, theme, projection, feed, log, self);
+        map_labels::show(ui, &area, theme, Lens::Plan(projection), feed, log, self);
         self.tools(ui, theme, inner, panels);
         scale_bar(&p, theme, inner, projection.scale);
 

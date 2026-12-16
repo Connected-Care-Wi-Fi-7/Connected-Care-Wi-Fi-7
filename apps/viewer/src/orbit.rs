@@ -1,7 +1,10 @@
 //! The 3D room view's orbit camera (#27), kept free of Bevy systems and egui
 //! so the plan panel can steer it and project labels with the same maths.
 
-use bevy::{camera::PerspectiveProjection, prelude::*};
+use bevy::{
+    camera::{CameraProjection, PerspectiveProjection},
+    prelude::*,
+};
 
 use crate::scene::Room;
 
@@ -75,6 +78,16 @@ impl Orbit {
         Transform::from_translation(self.focus + turn * Vec3::Z * self.distance)
             .looking_at(self.focus, Vec3::Y)
     }
+
+    /// World to clip space for a viewport with this width-to-height ratio,
+    /// matching what Bevy renders, so labels sit on the 3D markers.
+    pub(crate) fn clip_from_world(&self, aspect: f32) -> Mat4 {
+        let projection = PerspectiveProjection {
+            aspect_ratio: aspect,
+            ..default()
+        };
+        projection.get_clip_from_view() * self.transform().to_matrix().inverse()
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +100,14 @@ mod tests {
             cc_mapping::SpaceConfig::from_toml(include_str!("../../../config/space.example.toml"))
                 .unwrap();
         Orbit::fit(&ScenePlugin::new(space).room_for_tests())
+    }
+
+    #[test]
+    fn the_focus_projects_to_the_centre_of_the_view() {
+        let orbit = orbit();
+        let clip = orbit.clip_from_world(1.5) * orbit.focus.extend(1.0);
+        assert!(clip.w > 0.0);
+        assert!((clip.truncate().truncate() / clip.w).abs().max_element() < 1e-4);
     }
 
     #[test]
