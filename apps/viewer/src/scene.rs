@@ -33,7 +33,8 @@ pub(crate) struct Room {
     pub(crate) devices: Devices,
 }
 
-/// Named radio markers in the same floor coordinates as the tracks.
+/// Named radio markers in the same floor coordinates as the tracks, with
+/// the mounting height above the floor in `y`. The plan ignores `y`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Devices {
     /// The simulated router or the access points from the space configuration.
@@ -69,8 +70,10 @@ impl ScenePlugin {
                         .access_points
                         .iter()
                         .enumerate()
-                        .map(|(i, &[x, y, _])| {
-                            (format!("AP {}", i + 1), floor_position(x, y, space.origin))
+                        .map(|(i, &[x, y, z])| {
+                            let mounted = floor_position(x, y, space.origin)
+                                .with_y(elevation(z, space.origin));
+                            (format!("AP {}", i + 1), mounted)
                         })
                         .collect(),
                     receivers: Vec::new(),
@@ -153,6 +156,10 @@ impl Room {
             .map(|p| self.floor_position(p.x, p.y))
             .filter(|p| p.is_finite())
     }
+}
+
+fn elevation(z: f64, [_, _, oz]: [f64; 3]) -> f32 {
+    (z - oz) as f32
 }
 
 // Project +x is screen right and project +y is screen up.
@@ -430,7 +437,7 @@ access_points = [[11.0, 1.0, 6.5]]
         assert_eq!(room.footprint, Vec2::new(5.0, 4.0));
         assert_eq!(room.centre(), Vec3::new(2.5, 0.0, -2.0));
         let ap = room.devices.access_points[0].1;
-        assert_eq!(ap, Vec3::new(1.0, 0.0, -4.0));
+        assert_eq!(ap, Vec3::new(1.0, 2.5, -4.0));
         assert_eq!(room.project_position(ap), [11.0, 1.0]);
         assert_eq!(room.height(), 2.5);
     }

@@ -14,13 +14,21 @@ use crate::{scene::Room, theme::Theme};
 
 /// Keeps the room's meshes, lights and lines out of the egui camera.
 const LAYER: usize = 1;
+/// Access point marker radius, in metres.
+const AP_RADIUS: f32 = 0.12;
 
 /// Spawns the 3D room and renders it while the plan shows the 3D view.
 pub struct RoomViewPlugin;
 
 impl Plugin for RoomViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, resize);
+        app.init_gizmo_group::<RoomGizmos>()
+            .insert_resource(GlobalAmbientLight {
+                brightness: 400.0,
+                ..default()
+            })
+            .add_systems(Startup, (setup, keep_lines_in_3d))
+            .add_systems(Update, (resize, recolour, outline));
     }
 }
 
@@ -34,7 +42,12 @@ pub(crate) struct RoomView {
     /// The rendered room, for egui.
     pub(crate) texture: egui::TextureId,
     image: Handle<Image>,
+    floor: Handle<StandardMaterial>,
+    access_point: Handle<StandardMaterial>,
 }
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct RoomGizmos;
 
 #[derive(Component)]
 struct RoomCamera;
@@ -47,23 +60,38 @@ fn target(size: UVec2) -> Extent3d {
     }
 }
 
+fn keep_lines_in_3d(mut gizmos: ResMut<GizmoConfigStore>) {
+    gizmos.config_mut::<RoomGizmos>().0.render_layers = RenderLayers::layer(LAYER);
+}
+
 fn setup(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut textures: ResMut<EguiUserTextures>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     room: Res<Room>,
     theme: Res<Theme>,
 ) {
+    let layer = RenderLayers::layer(LAYER);
     let mut image = Image::new_target_texture(1, 1, TextureFormat::Bgra8UnormSrgb, None);
     // The camera redraws every pixel each frame, so keep no CPU copy and do
     // not copy old pixels across a resize (render targets cannot be copied).
     image.data = None;
     image.copy_on_resize = false;
     let image = images.add(image);
+    let matte = |colour: Color| StandardMaterial {
+        base_color: colour,
+        perceptual_roughness: 1.0,
+        reflectance: 0.1,
+        ..default()
+    };
     let view = RoomView {
         enabled: false,
         size: UVec2::ONE,
         texture: textures.add_image(EguiTextureHandle::Strong(image.clone())),
+        floor: materials.add(matte(theme.surface.panel.bevy())),
+        access_point: materials.add(matte(theme.marker.access_point.bevy())),
         image: image.clone(),
     };
 
@@ -86,8 +114,28 @@ fn setup(
         Tonemapping::None,
         DebandDither::Disabled,
         Transform::from_translation(eye).looking_at(centre, Vec3::Y),
-        RenderLayers::layer(LAYER),
+        layer.clone(),
     ));
+    commands.spawn((
+        DirectionalLight::default(),
+        Transform::from_xyz(-1.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        layer.clone(),
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(size.x, size.y))),
+        MeshMaterial3d(view.floor.clone()),
+        Transform::from_translation(room.centre()),
+        layer.clone(),
+    ));
+    let marker = meshes.add(Sphere::new(AP_RADIUS));
+    for &(_, ap) in &room.devices.access_points {
+        commands.spawn((
+            Mesh3d(marker.clone()),
+            MeshMaterial3d(view.access_point.clone()),
+            Transform::from_translation(ap),
+            layer.clone(),
+        ));
+    }
     commands.insert_resource(view);
 }
 
@@ -108,4 +156,44 @@ fn resize(
     {
         image.texture_descriptor.size = wanted;
     }
+}
+
+/// Applies theme edits (F12) to the 3D view as they happen.
+fn recolour(
+    theme: Res<Theme>,
+    view: Res<RoomView>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut camera: Single<&mut Camera, With<RoomCamera>>,
+) {
+    if !theme.is_changed() {
+        return;
+    }
+    camera.clear_color = ClearColorConfig::Custom(theme.surface.raised.bevy());
+    for (material, colour) in [
+        (&view.floor, theme.surface.panel.bevy()),
+        (&view.access_point, theme.marker.access_point.bevy()),
+    ] {
+        if let Some(mut material) = materials.get_mut(material) {
+            material.base_color = colour;
+        }
+    }
+}
+
+/// The room's walls and ceiling as an outline, so people inside stay visible.
+fn outline(
+    view: Res<RoomView>,
+    room: Res<Room>,
+    theme: Res<Theme>,
+    mut gizmos: Gizmos<RoomGizmos>,
+) {
+    if !view.enabled {
+        return;
+    }
+    let size = room.footprint();
+    let height = room.height();
+    gizmos.cube(
+        Transform::from_translation(room.centre().with_y(height * 0.5))
+            .with_scale(Vec3::new(size.x, height, size.y)),
+        theme.line.strong.bevy(),
+    );
 }
