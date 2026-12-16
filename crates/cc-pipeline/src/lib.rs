@@ -3,6 +3,7 @@
 
 mod config;
 mod delivery;
+mod estimated;
 pub mod factory;
 pub mod fakes;
 mod ground_truth;
@@ -16,6 +17,7 @@ pub use config::{
     RealStagesConfig, RealStagesInputs, load_pipeline_config, parse_pipeline_config,
 };
 pub use delivery::{DeliveryError, FanOut, alert_delivery};
+pub use estimated::{ESTIMATED_TRACK_ID, EstimatedMapping};
 pub use factory::{BuildStagesError, SpawnGroundTruthError, build_stages, spawn_ground_truth};
 pub use fakes::{
     FakeAlertRules, FakeAlertSink, FakeAuxSensor, FakeCsiSource, FakeFallClassifier, FakeOptions,
