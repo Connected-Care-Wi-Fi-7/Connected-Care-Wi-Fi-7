@@ -117,6 +117,11 @@ impl Room {
         self.height
     }
 
+    /// Height above the floor of a project z coordinate, in metres.
+    pub(crate) fn elevation(&self, z: f64) -> f32 {
+        elevation(z, self.origin)
+    }
+
     /// Maps a floor-plane point back to project x and y in metres.
     pub(crate) fn project_position(&self, point: Vec3) -> [f64; 2] {
         let [ox, oy, _] = self.origin;

@@ -443,6 +443,7 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
                 view.enabled = plan.three_d;
                 view.size = plan.room_size;
                 view.cells = plan.cells;
+                view.trails = plan.trails;
             }
         });
 

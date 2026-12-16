@@ -11,15 +11,21 @@ use bevy::{
 use bevy_egui::{EguiTextureHandle, EguiUserTextures, egui};
 
 use crate::{
-    bridge::{BridgeStats, LatestOccupancy},
-    scene::Room,
-    theme::Theme,
+    bridge::{BridgeStats, LatestOccupancy, LatestTracks},
+    scene::{Room, TrackTrails},
+    theme::{Theme, track_colour},
 };
 
 /// Keeps the room's meshes, lights and lines out of the egui camera.
 const LAYER: usize = 1;
 /// Access point marker radius, in metres.
 const AP_RADIUS: f32 = 0.12;
+/// Person marker radius, in metres.
+const PERSON_RADIUS: f32 = 0.18;
+/// Radius of the stick from the floor up to a person's ball, in metres.
+const STICK_RADIUS: f32 = 0.035;
+/// Marker height for a person whose centroid height is unknown, in metres.
+const PERSON_HEIGHT: f32 = 1.0;
 /// Opacity of occupied voxels, out of 255, so people inside stay visible.
 const VOXEL_ALPHA: u8 = 90;
 
@@ -34,7 +40,10 @@ impl Plugin for RoomViewPlugin {
                 ..default()
             })
             .add_systems(Startup, (setup, keep_lines_in_3d))
-            .add_systems(Update, (resize, recolour, outline, voxels));
+            .add_systems(
+                Update,
+                (resize, recolour, outline, voxels, people, markings),
+            );
     }
 }
 
@@ -47,6 +56,8 @@ pub(crate) struct RoomView {
     pub(crate) size: UVec2,
     /// Show occupied voxels (the plan's "Occupied cells" layer).
     pub(crate) cells: bool,
+    /// Show movement trails (the plan's "Movement trails" layer).
+    pub(crate) trails: bool,
     /// The rendered room, for egui.
     pub(crate) texture: egui::TextureId,
     image: Handle<Image>,
@@ -54,10 +65,19 @@ pub(crate) struct RoomView {
     access_point: Handle<StandardMaterial>,
     voxel: Handle<StandardMaterial>,
     cube: Handle<Mesh>,
+    person: Handle<Mesh>,
+    stick: Handle<Mesh>,
 }
 
 #[derive(Component)]
 struct Voxel;
+
+/// The ball or the stick of one track's marker.
+#[derive(Component)]
+struct PersonPart {
+    id: u64,
+    head: bool,
+}
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct RoomGizmos;
@@ -103,6 +123,7 @@ fn setup(
         enabled: false,
         size: UVec2::ONE,
         cells: true,
+        trails: true,
         texture: textures.add_image(EguiTextureHandle::Strong(image.clone())),
         floor: materials.add(matte(theme.surface.panel.bevy())),
         access_point: materials.add(matte(theme.marker.access_point.bevy())),
@@ -111,6 +132,8 @@ fn setup(
             ..matte(theme.marker.person.bevy_alpha(VOXEL_ALPHA))
         }),
         cube: meshes.add(Cuboid::from_length(1.0)),
+        person: meshes.add(Sphere::new(PERSON_RADIUS)),
+        stick: meshes.add(Cylinder::new(STICK_RADIUS, 1.0)),
         image: image.clone(),
     };
 
@@ -245,5 +268,106 @@ fn voxels(
             Transform::from_translation(centre).with_scale(size),
             RenderLayers::layer(LAYER),
         ));
+    }
+}
+
+/// Where a track's marker is drawn: the same smoothed floor position as the
+/// 2D plan, raised to the centroid height when the source gives one.
+fn track_position(id: u64, floor: Vec3, room: &Room, tracks: &LatestTracks) -> Vec3 {
+    let height = tracks
+        .0
+        .iter()
+        .find(|track| track.id == id)
+        .and_then(|track| track.position.z)
+        .map(|z| room.elevation(z))
+        .filter(|height| height.is_finite())
+        .unwrap_or(PERSON_HEIGHT);
+    floor.with_y(height)
+}
+
+/// Where a part of a person's marker goes: the ball at the centroid, or the
+/// stick from the floor up to it (the stick mesh is 1 m tall, centred).
+fn part_transform(part: &PersonPart, top: Vec3) -> Transform {
+    if part.head {
+        Transform::from_translation(top)
+    } else {
+        let height = top.y.max(0.01);
+        Transform::from_translation(top.with_y(height * 0.5))
+            .with_scale(Vec3::new(1.0, height, 1.0))
+    }
+}
+
+/// One ball on a stick per current track, in the track's colour.
+fn people(
+    mut commands: Commands,
+    view: Res<RoomView>,
+    (trails, tracks, room): (Res<TrackTrails>, Res<LatestTracks>, Res<Room>),
+    (theme, time): (Res<Theme>, Res<Time>),
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut parts: Query<(Entity, &PersonPart, &mut Transform)>,
+) {
+    let now = time.elapsed_secs_f64();
+    let mut placed = Vec::new();
+    for (entity, part, mut transform) in &mut parts {
+        match trails.active.get(&part.id) {
+            Some(trail) => {
+                let floor = trail.position(now, &theme);
+                let top = track_position(part.id, floor, &room, &tracks);
+                *transform = part_transform(part, top);
+                placed.push(part.id);
+            }
+            None => commands.entity(entity).despawn(),
+        }
+    }
+    for (&id, trail) in trails.active.iter().filter(|(id, _)| !placed.contains(id)) {
+        let top = track_position(id, trail.position(now, &theme), &room, &tracks);
+        let material = materials.add(StandardMaterial {
+            base_color: track_colour(id).bevy(),
+            perceptual_roughness: 1.0,
+            ..default()
+        });
+        for (head, mesh) in [(true, &view.person), (false, &view.stick)] {
+            let part = PersonPart { id, head };
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                part_transform(&part, top),
+                part,
+                RenderLayers::layer(LAYER),
+            ));
+        }
+    }
+}
+
+/// Trails on the floor, and centroids that have no track ID yet.
+fn markings(
+    view: Res<RoomView>,
+    (trails, room): (Res<TrackTrails>, Res<Room>),
+    (occupancy, stats): (Res<LatestOccupancy>, Res<BridgeStats>),
+    (theme, time): (Res<Theme>, Res<Time>),
+    mut gizmos: Gizmos<RoomGizmos>,
+) {
+    if !view.enabled {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    // Lift floor lines slightly so they do not flicker against the floor.
+    let lift = Vec3::Y * 0.01;
+    for (&id, trail) in &trails.active {
+        let colour = track_colour(id).bevy();
+        let floor = trail.position(now, &theme);
+        if view.trails {
+            let path = trail.history.iter().copied().chain([floor]);
+            gizmos.linestrip(path.map(|point| point + lift), colour);
+        }
+    }
+    let person = theme.marker.person.bevy();
+    for centre in room.centroids(&occupancy, stats.positions_available()) {
+        // As in the 2D plan, skip a centroid that is also a track's reading.
+        if !trails.active.values().any(|trail| trail.latest == centre) {
+            let top = centre.with_y(PERSON_HEIGHT);
+            gizmos.sphere(Isometry3d::from_translation(top), PERSON_RADIUS, person);
+            gizmos.line(centre + lift, top, person);
+        }
     }
 }
