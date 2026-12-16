@@ -25,7 +25,7 @@ Use **View → Scenario** in the viewer. The example scenes run through the real
 
 | Scene | What to look for |
 | --- | --- |
-| Walk, Long walk | The estimated track, the scripted position ring behind it, the reflection ray from the receiver, and the position error in Current information. A zone-entry card when the estimate enters a zone; the long walk (the demo config's scene) raised two in the headless run. |
+| Walk, Long walk | Find **Router** at (0, 0) m and **rx1** at (3, 0) m on the lower wall. The reflection ray starts at **rx1**. Compare the estimate with the scripted ring and the position error in Current information. Long walk raised two zone-entry cards in the headless run. |
 | Fall | A possible-fall card in the alert rail, once. |
 | Sit down | The estimate stops while the occupant is still (see limits). |
 | Two occupants | One estimate only (see limits). |
@@ -47,7 +47,8 @@ In **Engineering** mode, telemetry adds the latest and mean time of each stage, 
 ## Known limits
 
 - **One reflection per frame.** `cc-dsp` reports at most one reflection, so the mapper gives at most one estimate, even with two occupants.
-- **No estimate while still.** Reflections come from Doppler, so a standing or sitting occupant gives no estimate until they move again. The demo does not hold the last position.
+- **Doppler blind spot.** Even a moving person can disappear from the estimate when the total distance from the router to the person and back to the receiver barely changes. Watch the first horizontal crossing in Long walk. The two legs of the path change in opposite directions and `cc-dsp` can lose the reflection. A person standing or sitting still also gives no usable Doppler shift.
+- **Last known position.** During a gap the plan holds the last estimate in place for up to 2.1 seconds, faded and labelled “no reflection”. The ray and position error disappear immediately. A new estimate replaces the marker as soon as it arrives. Only the display holds the point. The fall classifier and alert rules still receive the current frame's tracks, which can be empty.
 - **Scripted height.** The planar mapper estimates floor position only. The estimate's height is the nearest scripted occupant's body height, so the threshold fall classifier sees the scripted drop. Current information says "height: scripted".
 - **Warm-up.** The first frames have no estimate while the DSP fills its window.
 - **Retries hold the alerts stage.** With the alert panel collapsed, each alert is retried (3 attempts, 50 ms apart in `config/alerts.example.toml`) before it goes to the undelivered log, so that frame's end-to-end time grows by about 100 ms. A slow window can add the 100 ms confirmation timeout to each attempt.

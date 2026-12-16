@@ -10,7 +10,7 @@ Run the native Bevy application from the repository root. Everything runs locall
 | `cargo run -p cc-viewer -- --ground-truth config/viewer-walk.example.toml` | The 18-second walk from #96. It pauses for one second, walks at a steady pace and stops at the centre of a cell. `--ground-truth` is another name for `--pipeline`. |
 | `cargo run -p cc-viewer -- --pipeline config/demo.example.toml` | The end-to-end demo: simulated CSI through `cc-dsp`, the planar mapper, the threshold classifier and `cc-alerts`. See [DEMO.md](DEMO.md). |
 | `cargo run -p cc-viewer -- --pipeline config/plugins.example.toml` | The headless runner's short fake session. An optional positional space chooses the viewport when the pipeline does not specify one. |
-| `cargo run -p cc-viewer -- --layout crates/cc-sim/layouts/one-receiver.toml` | Overlay configured receivers on the plan. Can be combined with either input. This displays geometry only. The space still owns the access points. |
+| `cargo run -p cc-viewer -- --layout crates/cc-sim/layouts/one-receiver.toml` | Overlay configured receivers alongside the space's access points. When the real stages run, the plan and Current information use the router and receiver from the active simulation layout instead. |
 
 Scripted replay shows each capture once, at most one per render update, at the scene's capture rate. After a render stall it resumes in order instead of skipping captures, so the run can take longer than the scene. Ground-truth scenes use a floor at z = 0 m. A space that excludes that floor fails when the replay starts.
 
@@ -53,6 +53,8 @@ The rail lays out only visible rows of the 1,000-entry session history. Acknowle
 Project coordinates are in metres with z up ([ADR 0002](adr/0002-shared-data-contracts.md)). The plan subtracts the configured origin, maps project x to screen right and project y to screen up, and clips the plan and its labels to the same central panel. The current plan is top-down. The orbit view belongs to #27. Occupancy over time (#31) is not built, so the viewer shows no heatmap or heatmap scale.
 
 A reactive window wakes for input and requests updates at approximately 60 Hz while focused and 30 Hz in the background. Track markers interpolate between measured positions without extrapolation. Long gaps, corrections and restarts reset the trail. Numeric positions, alarm timing and the session clock always use the source readings. Reduced motion disables interpolation and UI transitions and keeps urgent outlines steady.
+
+When the real stages lose a reflection, the plan shows the last measured position as a faded marker labelled “no reflection” for up to 2.1 seconds. This covers the [Doppler blind spot](DEMO.md#known-limits) in Long walk. The marker does not count as a live track or contribute to occupied cells, position error, fall detection or alerts.
 
 ## Design system
 
