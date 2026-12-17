@@ -4,7 +4,7 @@ Run the native Bevy application from the repository root. Everything runs locall
 
 | Command | Input |
 | --- | --- |
-| `cargo run -p cc-viewer` | Continuous walking demo in `config/space.example.toml`. One track updates at 10 Hz, zone entries arrive every 5 s and possible falls every 17 s. |
+| `cargo run -p cc-viewer` | Continuous walking demo in `config/space.example.toml`. One track updates at 10 Hz, zone entries arrive every 5 s and possible falls every 17 s. The demo body is an upright cylinder 0.25 m in radius and 1.7 m tall, and every voxel it overlaps is occupied. |
 | `cargo run -p cc-viewer -- path/to/space.toml` | Same demo in a different configured space. |
 | `cargo run -p cc-viewer -- --pipeline config/ground-truth.example.toml` | The scripted walk through the local pipeline. Scene and space paths resolve relative to the pipeline file. This example uses a timer-based fake classifier, so the fall during walking is intentional. |
 | `cargo run -p cc-viewer -- --ground-truth config/viewer-walk.example.toml` | The 18-second walk from #96. It pauses for one second, walks at a steady pace and stops at the centre of a cell. `--ground-truth` is another name for `--pipeline`. |
@@ -22,8 +22,24 @@ A completed pipeline leaves the final frame labelled **Replay complete** for ins
 - Use **View → Scenario** to switch between the walking demo, the `--pipeline` file and the `cc-sim` example scenes (walk, long walk, sit down, fall, two occupants) without rebuilding or restarting. **Restart scenario** replays the current one. Each switch starts a new session: positions, trails, alerts and counters are cleared. The example scenes are built into the viewer and run in the room on screen through the real stages, with the demo layout and zones ([DEMO.md](DEMO.md)). Untick **Estimate positions** to replay their scripted positions instead, with the threshold fall classifier from `config/viewer-walk.example.toml`; the running example restarts. They were written for `config/space.example.toml`; an example that would leave a custom room is greyed out, and hovering it says why. Scripted replay also limits each grid to 4 MiB of cells, so a space the headless runner accepts may need a larger voxel size in the viewer.
 - Use **View** to toggle panels. In a narrow window the last requested side remains visible. Widening the window restores both sides. Short windows let you expand Telemetry and return through Alerts. The bell jumps to open alerts even from an expanded map.
 - Click a track or device on the plan or in the left panel to focus it. Click again or double-click the plan to fit the room. Scroll to zoom at the pointer and drag to pan. The layers menu toggles the grid, occupied cells, labels, trails, and for real-stage feeds the scripted position ring, the reflection ray and the alert zones. Occupied cells shade each floor cell with an occupied voxel at any height, clipped at the room edge. The expand button temporarily hides the side panels.
+- The **2D | 3D** switch above the plan changes between the top-down plan (the default) and the 3D room view. Both show the same session, layers and selection. See [3D room view](#3d-room-view) for its controls.
 - **Open** lists alerts requiring acknowledgement. **All alerts** also shows acknowledged cards. Open falls come first, then zone entries and technical conditions, newest first in each group. The actions menu can acknowledge medium and low alerts together.
 - **Dismiss for now**, Escape and **Show alerts** leave a possible fall open. **Acknowledge** marks that individual event as seen. It makes no claim about the person's condition.
+
+### 3D room view
+
+The 3D view (#27) draws the configured room as a floor with a wireframe outline of its walls and ceiling. Access points (balls) and receivers (cubes) sit at their mounting height. Real-stage scenarios show their own router and receiver, as the left panel lists them. Occupied voxels are translucent cubes in their own height layer. Each track is a ball in its track colour on a stick down to the floor, at the centroid height the source reports, or at 1 m when it reports none. Its trail runs along the floor. A centroid without a track ID is a wire ball in the person colour. The layers menu applies to both views: **Occupied cells** shows or hides the voxels, **Movement trails** the trails and **Labels** the labels. For real-stage feeds, **Scripted position** rings appear on the floor, **Zones** outlines each alert zone on the floor with its name, and **Reflection ray** draws the latest reflection's bearing level with the receiver, out to the estimate or the room edge.
+
+| Control | Action |
+| --- | --- |
+| Left-drag | Rotate around the point in the centre of the view. The camera stays above the floor. |
+| Right-drag, middle-drag or Shift + left-drag | Pan. This also clears the selection. |
+| Scroll, or **−** and **+** | Zoom. The readout between the buttons shows the zoom against the fitted view. |
+| Double-click, or the fit button | Clear the selection and fit the whole room. |
+| Hover a ball, AP or receiver | Show its label and a ring, even with labels turned off. |
+| Click a ball, AP or receiver, or its row in the left panel | Select it. The view glides to keep it in the centre while it moves. Rotate and zoom keep the selection. Click again to deselect and fit the room. |
+
+To try it, run `cargo run -p cc-viewer`, select **3D** above the plan and watch Track 1 walk its circle. Use **View → Scenario → Two occupants** with **Estimate positions** unticked to see two tracks and their labels; the real stages estimate one person. Leave it ticked on **Fall** to see the zones, the receiver and the reflection ray.
 
 ## Data flow and plugins
 
@@ -36,7 +52,9 @@ A completed pipeline leaves the final frame labelled **Replay complete** for ins
 | `dashboard_sink.rs` | `DashboardSink` waits on the producer thread for a matching display confirmation. For real stages the pipeline publishes to it directly, through `cc-alerts` retries. |
 | `alert_log.rs`, `alarms.rs` | `AlertLogPlugin` keeps one bounded history, deduplicates retries, groups technical conditions and tracks acknowledgement separately from display. |
 | `telemetry.rs` | `TelemetryPlugin` measures input frames independently of Bevy's render rate. |
-| `scene.rs` | `ScenePlugin` owns room geometry, device positions, tracks and display-only interpolation. |
+| `scene.rs` | `ScenePlugin` owns room geometry, device positions and heights, tracks and display-only interpolation. |
+| `room_view.rs` | `RoomViewPlugin` builds the 3D room and renders it into an image only while the 3D view is shown. The plan panel draws that image inside its own bounds, so menus and pop-ups stay on top. |
+| `orbit.rs` | `Orbit` holds the 3D camera's focus, angles and distance. The plan steers it and uses its projection to place labels and click targets on the 3D markers. |
 | `theme.rs` | `ThemePlugin` loads tokens and installs the fonts and egui style. |
 | `ui/` | `UiPlugin` owns the camera and the egui pass. One module per panel, following [ADR 0004](adr/0004-viewer-ui-toolkit.md) and [ADR 0007](adr/0007-viewer-design-system.md). |
 
@@ -50,7 +68,7 @@ The rail lays out only visible rows of the 1,000-entry session history. Acknowle
 
 ### Coordinates and animation
 
-Project coordinates are in metres with z up ([ADR 0002](adr/0002-shared-data-contracts.md)). The plan subtracts the configured origin, maps project x to screen right and project y to screen up, and clips the plan and its labels to the same central panel. The current plan is top-down. The orbit view belongs to #27. Occupancy over time (#31) is not built, so the viewer shows no heatmap or heatmap scale.
+Project coordinates are in metres with z up ([ADR 0002](adr/0002-shared-data-contracts.md)). The plan subtracts the configured origin, maps project x to screen right and project y to screen up, and clips the plan and its labels to the same central panel. The 3D view keeps those metres and uses Bevy's axes: project x is Bevy x, project y is Bevy −z and project z is Bevy y (up). Occupancy over time (#31) is not built, so the viewer shows no heatmap or heatmap scale.
 
 A reactive window wakes for input and requests updates at approximately 60 Hz while focused and 30 Hz in the background. Track markers interpolate between measured positions without extrapolation. Long gaps, corrections and restarts reset the trail. Numeric positions, alarm timing and the session clock always use the source readings. Reduced motion disables interpolation and UI transitions and keeps urgent outlines steady.
 

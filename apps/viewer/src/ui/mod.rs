@@ -20,13 +20,18 @@ use bevy::{
     ecs::system::SystemParam,
     prelude::*,
 };
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
+use bevy_egui::{
+    EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui,
+};
 
 use crate::{
     alert_log::AlertLog,
-    bridge::{BridgeStats, FeedName, LatestDiagnostics, LatestOccupancy, StageLatency},
+    bridge::{
+        BridgeStats, FeedName, LatestDiagnostics, LatestOccupancy, LatestTracks, StageLatency,
+    },
     dashboard_sink::AlertConfirmations,
     pipeline_source::StageOverlay,
+    room_view::RoomView,
     scenario::Scenarios,
     scene::{Devices, Room, TrackTrails},
     telemetry::InputRate,
@@ -167,10 +172,16 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(EguiPlugin::default());
+        // The egui camera is named below. Left on, bevy_egui would also give
+        // the 3D room camera a primary context when both spawn together.
+        app.insert_resource(EguiGlobalSettings {
+            auto_create_primary_context: false,
+            ..default()
+        })
+        .add_plugins(EguiPlugin::default());
         init_resources(app);
         app.add_systems(Startup, |mut commands: Commands| {
-            commands.spawn((Camera2d, Msaa::Off));
+            commands.spawn((Camera2d, Msaa::Off, PrimaryEguiContext));
         })
         .add_systems(Update, toggle_tuning)
         .add_systems(
@@ -198,6 +209,7 @@ fn toggle_tuning(keys: Res<ButtonInput<KeyCode>>, mut panels: ResMut<PanelVisibi
 struct Feed<'w> {
     stats: Res<'w, BridgeStats>,
     occupancy: Res<'w, LatestOccupancy>,
+    tracks: Res<'w, LatestTracks>,
     trails: Res<'w, TrackTrails>,
     name: Res<'w, FeedName>,
     input_rate: Res<'w, InputRate>,
@@ -212,7 +224,7 @@ struct Feed<'w> {
 
 impl Feed<'_> {
     fn devices(&self) -> &Devices {
-        self.overlay.devices.as_ref().unwrap_or(&self.room.devices)
+        self.overlay.devices(&self.room)
     }
 
     fn render_fps(&self) -> Option<f64> {
@@ -233,6 +245,7 @@ struct ViewState<'w> {
     mode: ResMut<'w, ViewMode>,
     log: ResMut<'w, AlertLog>,
     scenarios: Option<ResMut<'w, Scenarios>>,
+    room_view: Option<ResMut<'w, RoomView>>,
 }
 
 #[derive(Default)]
@@ -268,6 +281,7 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
         mode,
         log,
         scenarios,
+        room_view,
     } = view;
     let width = root.available_width();
     let now = feed.time.elapsed_secs_f64();
@@ -425,7 +439,16 @@ fn dashboard(root: &mut egui::Ui, feed: &Feed, view: &mut ViewState, controls: &
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            controls.plan.show(ui, theme, feed, log, panels, **mode);
+            let plan = &mut controls.plan;
+            plan.room_texture = room_view.as_deref().map(|view| view.texture);
+            plan.show(ui, theme, feed, log, panels, **mode);
+            if let Some(view) = room_view.as_deref_mut() {
+                view.enabled = plan.three_d;
+                view.size = plan.room_size;
+                view.cells = plan.cells;
+                view.trails = plan.trails;
+                view.orbit = plan.orbit;
+            }
         });
 
     if panels.tuning {

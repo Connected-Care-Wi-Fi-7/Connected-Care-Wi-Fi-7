@@ -28,7 +28,7 @@ use cc_sim::{RadioLayout, Scene, SimulatedSource, recording::Pacing};
 use crate::{
     bridge::{self, FeedName, SendError},
     dashboard_sink::{DEFAULT_DISPLAY_TIMEOUT, DashboardSink},
-    scene::Devices,
+    scene::{Devices, Room},
 };
 
 /// A pipeline ready to start once the window has drawn.
@@ -63,6 +63,11 @@ pub(crate) struct StageOverlay {
 }
 
 impl StageOverlay {
+    /// The radios on show: the running layout's, otherwise the room's.
+    pub(crate) fn devices<'a>(&'a self, room: &'a Room) -> &'a Devices {
+        self.devices.as_ref().unwrap_or(&room.devices)
+    }
+
     fn of(launch: &Launch) -> Self {
         let Launch::RealStages { inputs, space, .. } = launch else {
             return Self::default();
@@ -598,11 +603,11 @@ mod tests {
         let devices = overlay.devices.unwrap();
         assert_eq!(
             devices.receivers,
-            [("rx1".into(), bevy::prelude::Vec3::X * 3.0)]
+            [("rx1".into(), bevy::prelude::Vec3::new(3.0, 1.0, 0.0))]
         );
         assert_eq!(
             devices.access_points,
-            [("Router".into(), bevy::prelude::Vec3::ZERO)]
+            [("Router".into(), bevy::prelude::Vec3::Y)]
         );
     }
 

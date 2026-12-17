@@ -1,7 +1,7 @@
 //! Top-down floor plan, in egui points. One projection drives the grid, the
 //! moving markers, hit testing and labels, even mid-resize on a scaled display.
 
-use bevy::prelude::{Vec2, Vec3};
+use bevy::prelude::{Mat4, UVec2, Vec2, Vec3, Vec4Swizzles};
 use bevy_egui::egui::{
     self, Align2, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -9,6 +9,8 @@ use bevy_egui::egui::{
 use super::{Feed, PanelVisibility, ViewMode, icons::Icon, map_labels, overlays, widgets};
 use crate::{
     alert_log::AlertLog,
+    orbit::Orbit,
+    room_view::track_position,
     scene::{Room, grid_lines},
     theme::{Theme, TypeStep},
 };
@@ -26,13 +28,21 @@ pub(super) struct Plan {
     zoom: f32,
     offset: egui::Vec2,
     grid: bool,
-    cells: bool,
+    pub(super) cells: bool,
     pub(super) labels: bool,
     pub(super) trails: bool,
     /// Draw the scripted occupant behind each estimated position.
     pub(super) ghost: bool,
     ray: bool,
     zones: bool,
+    /// Show the 3D room view instead of the 2D plan. 2D is the default.
+    pub(super) three_d: bool,
+    /// The rendered 3D room, when the app has the 3D view.
+    pub(super) room_texture: Option<egui::TextureId>,
+    /// The size the 3D image should be, in physical pixels.
+    pub(super) room_size: UVec2,
+    /// The 3D camera, once the 3D view has been shown. `None` refits it.
+    pub(super) orbit: Option<Orbit>,
 }
 
 impl Default for Plan {
@@ -49,6 +59,10 @@ impl Default for Plan {
             ghost: true,
             ray: true,
             zones: true,
+            three_d: false,
+            room_texture: None,
+            room_size: UVec2::ONE,
+            orbit: None,
         }
     }
 }
@@ -105,9 +119,54 @@ impl Projection {
     }
 }
 
+/// Where a room point is drawn: on the 2D plan, or seen by the 3D camera.
+#[derive(Clone, Copy)]
+pub(super) enum Lens {
+    /// The top-down plan. Height is ignored.
+    Plan(Projection),
+    /// The 3D view in `viewport`, through the orbit camera.
+    Room {
+        clip_from_world: Mat4,
+        viewport: Rect,
+    },
+}
+
+impl Lens {
+    /// Screen position of a room point, or `None` behind the 3D camera.
+    pub(super) fn project(self, position: Vec3) -> Option<Pos2> {
+        match self {
+            Self::Plan(projection) => Some(projection.project(position)),
+            Self::Room {
+                clip_from_world,
+                viewport,
+            } => {
+                let clip = clip_from_world * position.extend(1.0);
+                if clip.w <= f32::EPSILON {
+                    return None;
+                }
+                let ndc = clip.xy() / clip.w;
+                let x = viewport.left() + (ndc.x + 1.0) * 0.5 * viewport.width();
+                let y = viewport.top() + (1.0 - ndc.y) * 0.5 * viewport.height();
+                Some(pos2(x, y))
+            }
+        }
+    }
+}
+
 impl Plan {
+    /// The real-stage layers the layers menu has switched on.
+    fn overlays(&self, p: &Painter, theme: &Theme, lens: Lens, feed: &Feed) {
+        if self.zones {
+            overlays::zones(p, theme, lens, feed);
+        }
+        if self.ray {
+            overlays::ray(p, theme, lens, feed);
+        }
+    }
+
     fn reset(&mut self) {
         self.selection = None;
+        self.orbit = None;
         self.offset = egui::Vec2::ZERO;
         self.zoom = 1.0;
     }
@@ -118,6 +177,81 @@ impl Plan {
         } else {
             self.selection = Some(selection);
             self.zoom = 1.65;
+        }
+    }
+
+    /// Steers the 3D camera with the pointer: drag turns, right-drag or
+    /// Shift-drag pans, scrolling zooms, double-click refits. A selected item
+    /// stays in the centre. Returns where room points land in the viewport.
+    fn orbit_view(&mut self, ui: &Ui, theme: &Theme, viewport: Rect, feed: &Feed) -> Lens {
+        let drag = ui.interact(viewport, ui.id().with("orbit"), Sense::click_and_drag());
+        if drag.double_clicked() {
+            self.reset();
+        }
+        let now = feed.time.elapsed_secs_f64();
+        let followed = self.selection.and_then(|selection| match selection {
+            Selection::Track(id) => (feed.trails.active.get(&id))
+                .map(|trail| {
+                    track_position(id, trail.position(now, theme), &feed.room, &feed.tracks)
+                })
+                // Keep following the estimate through a brief reflection gap.
+                .or_else(|| {
+                    (feed.trails.held_position()).filter(|_| id == cc_pipeline::ESTIMATED_TRACK_ID)
+                }),
+            Selection::AccessPoint(i) => feed.devices().access_points.get(i).map(|(_, p)| *p),
+            Selection::Receiver(i) => feed.devices().receivers.get(i).map(|(_, p)| *p),
+        });
+        if followed.is_none() {
+            self.selection = None;
+        }
+        let orbit = self.orbit.get_or_insert_with(|| Orbit::fit(&feed.room));
+        if let Some(point) = followed {
+            // Glide to the selection rather than jump.
+            let t = 1.0 - (-feed.time.delta_secs() * 8.0).exp();
+            orbit.focus = orbit.focus.lerp(point, t);
+        }
+        let delta = drag.drag_delta();
+        let shift = ui.input(|input| input.modifiers.shift);
+        let pan = drag.dragged_by(egui::PointerButton::Secondary)
+            || drag.dragged_by(egui::PointerButton::Middle)
+            || (shift && drag.dragged_by(egui::PointerButton::Primary));
+        if pan {
+            self.selection = None;
+            orbit.pan(Vec2::new(delta.x, delta.y), viewport.height());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+        } else if drag.dragged_by(egui::PointerButton::Primary) {
+            orbit.rotate(Vec2::new(delta.x, delta.y));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if drag.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if drag.hover_pos().is_some() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta().y);
+            if wheel.abs() > 0.01 {
+                orbit.zoom((-wheel * 0.004).exp());
+            }
+        }
+        Lens::Room {
+            clip_from_world: orbit.clip_from_world(viewport.aspect_ratio()),
+            viewport,
+        }
+    }
+
+    /// One press of the zoom buttons, in whichever view is shown.
+    fn zoom_step(&mut self, factor: f32) {
+        if self.three_d
+            && let Some(orbit) = self.orbit.as_mut()
+        {
+            orbit.zoom(1.0 / factor);
+        } else {
+            self.zoom_by(factor, egui::Vec2::ZERO);
+        }
+    }
+
+    fn zoom_percent(&self) -> f32 {
+        match self.orbit {
+            Some(orbit) if self.three_d => orbit.zoom_percent(),
+            _ => self.zoom * 100.0,
         }
     }
 
@@ -157,6 +291,19 @@ impl Plan {
         let viewport = inner.shrink2(vec2(0.0, h + theme.space(1.0)));
         let dimensions =
             viewport.width() > theme.size.body * 23.0 && viewport.height() > theme.size.body * 15.0;
+        if let Some(texture) = self.room_texture.filter(|_| self.three_d) {
+            // The 3D camera renders at the panel's physical pixel size.
+            let pixels = (viewport.size() * ui.ctx().pixels_per_point()).round();
+            self.room_size = UVec2::new(pixels.x as u32, pixels.y as u32);
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+            let area = p.with_clip_rect(viewport);
+            area.image(texture, viewport, uv, egui::Color32::WHITE);
+            let lens = self.orbit_view(ui, theme, viewport, feed);
+            self.overlays(&area, theme, lens, feed);
+            map_labels::show(ui, &area, theme, lens, feed, log, self);
+            self.tools(ui, theme, inner, panels);
+            return;
+        }
         let margin = theme.size.body * if dimensions { 3.3 } else { 1.35 };
         let available = viewport.shrink(margin);
         if !available.is_positive() {
@@ -172,13 +319,8 @@ impl Plan {
         if self.cells {
             occupied_cells(&area, theme, projection, feed);
         }
-        if self.zones {
-            overlays::zones(&area, theme, projection, feed);
-        }
-        if self.ray {
-            overlays::ray(&area, theme, projection, feed);
-        }
-        map_labels::show(ui, &area, theme, projection, feed, log, self);
+        self.overlays(&area, theme, Lens::Plan(projection), feed);
+        map_labels::show(ui, &area, theme, Lens::Plan(projection), feed, log, self);
         self.tools(ui, theme, inner, panels);
         scale_bar(&p, theme, inner, projection.scale);
 
@@ -270,8 +412,15 @@ impl Plan {
         }
     }
 
-    fn tools(&mut self, ui: &Ui, theme: &Theme, rect: Rect, panels: &mut PanelVisibility) {
+    fn tools(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, panels: &mut PanelVisibility) {
         let h = theme.control();
+        if self.room_texture.is_some() {
+            let w = h * 3.4;
+            let gap = h * 2.0 + theme.space(1.0);
+            let switch = Rect::from_min_size(rect.right_top() - vec2(gap + w, 0.0), vec2(w, h));
+            let labels = ["2D", "3D"];
+            widgets::segmented(ui, theme, switch, "plan-view", labels, &mut self.three_d);
+        }
         let p = ui.painter();
         let title = if rect.width() > theme.size.body * 21.0 {
             "Floor plan"
@@ -319,13 +468,13 @@ impl Plan {
         p.rect_filled(region, theme.radius(), theme.surface.panel.egui());
         let at = |x: f32| Rect::from_min_size(pos2(x, region.top()), vec2(h, h));
         if widgets::tool(ui, theme, at(region.left()), Icon::Minus, "Zoom out").clicked() {
-            self.zoom_by(0.8, egui::Vec2::ZERO);
+            self.zoom_step(0.8);
         }
         if wide {
             p.text(
                 pos2(region.center().x - h * 0.5, region.center().y),
                 Align2::CENTER_CENTER,
-                format!("{:.0}%", self.zoom * 100.0),
+                format!("{:.0}%", self.zoom_percent()),
                 theme.mono(),
                 theme.text.primary.egui(),
             );
@@ -339,7 +488,7 @@ impl Plan {
         )
         .clicked()
         {
-            self.zoom_by(1.25, egui::Vec2::ZERO);
+            self.zoom_step(1.25);
         }
         if widgets::tool(
             ui,

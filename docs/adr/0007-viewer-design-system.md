@@ -34,7 +34,7 @@ The viewer uses the existing workspace crates `serde`, `toml`, `cc-sim` and `cc-
 - Accessibility rules (contrast, colour not the only cue, target size, flash rate) are tested or built into shared components.
 - Everyone who changes the viewer must add a token rather than a colour literal; clippy enforces this.
 - The fonts add about 830 KB to the repository and the binary.
-- The current build can omit Bevy's 3D material, audio and Bevy UI features. The planned orbit view (#27) will need to enable its renderer and use the central panel bounds as its viewport.
+- The build omits Bevy's audio and Bevy UI features. The 3D room view (#27) enables Bevy's 3D renderer (`bevy_pbr`, `bevy_mesh` and `bevy_gizmos_render`). It renders into an image that the plan panel draws inside the central panel bounds, and its colours come from the same tokens through `Rgb::bevy`.
 - The alert log from PR #77 owns display confirmations, acknowledgements and technical conditions. Priority sorting and filtering affect presentation only. See the [viewer guide](../VIEWER.md) for the delivery contract.
 
 ## Alternatives considered

@@ -82,6 +82,20 @@ impl Rgb {
         egui::Color32::from_rgba_premultiplied(r, g, b, alpha)
     }
 
+    /// The colour for Bevy (the 3D room view, #27). Bevy converts it to
+    /// linear light itself, so the token keeps its sRGB value here.
+    pub fn bevy(self) -> Color {
+        let [r, g, b] = self.0;
+        Color::srgb_u8(r, g, b)
+    }
+
+    /// The colour for Bevy with straight (not premultiplied) alpha, for
+    /// translucent materials such as occupied voxels.
+    pub fn bevy_alpha(self, alpha: u8) -> Color {
+        let [r, g, b] = self.0;
+        Color::srgba_u8(r, g, b, alpha)
+    }
+
     fn parse(text: &str) -> Option<Self> {
         let digits = text.strip_prefix('#')?;
         if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1161,6 +1175,19 @@ mod tests {
         assert_eq!(white.mix(blue, 1.0), blue);
         assert_eq!(white.mix(blue, 0.5), Rgb([128, 179, 230]));
         assert_eq!(white.mix(blue, f32::NAN), white);
+    }
+
+    #[test]
+    fn bevy_colours_keep_the_token_value() {
+        let blue = Rgb::hex(0x0066cc);
+        assert_eq!(
+            blue.bevy().to_srgba().to_u8_array(),
+            [0x00, 0x66, 0xcc, 255]
+        );
+        assert_eq!(
+            blue.bevy_alpha(36).to_srgba().to_u8_array(),
+            [0x00, 0x66, 0xcc, 36]
+        );
     }
 
     #[test]

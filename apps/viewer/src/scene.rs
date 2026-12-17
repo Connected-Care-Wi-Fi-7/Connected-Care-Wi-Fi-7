@@ -27,11 +27,14 @@ pub(crate) struct Room {
     footprint: Vec2,
     /// Grid pitch, in metres.
     pub(crate) voxel_size: f64,
+    /// Ceiling height above the floor, in metres.
+    height: f32,
     /// Devices to show when the running scenario has no radio layout of its own.
     pub(crate) devices: Devices,
 }
 
-/// Named radio markers in the same floor coordinates as the tracks.
+/// Named radio markers in the same floor coordinates as the tracks, with
+/// the mounting height above the floor in `y`. The plan ignores `y`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Devices {
     /// The simulated router or the access points from the space configuration.
@@ -43,12 +46,13 @@ pub(crate) struct Devices {
 impl Devices {
     /// Project the radios that actually generate the simulated CSI.
     pub(crate) fn from_layout(layout: &cc_sim::RadioLayout, origin: [f64; 3]) -> Self {
-        let [x, y, _] = layout.router();
+        let mounted =
+            |[x, y, z]: [f64; 3]| floor_position(x, y, origin).with_y(elevation(z, origin));
         Self {
-            access_points: vec![("Router".into(), floor_position(x, y, origin))],
+            access_points: vec![("Router".into(), mounted(layout.router()))],
             receivers: layout
                 .receivers()
-                .map(|(id, [x, y, _])| (id.to_owned(), floor_position(x, y, origin)))
+                .map(|(id, point)| (id.to_owned(), mounted(point)))
                 .collect(),
         }
     }
@@ -67,14 +71,23 @@ impl ScenePlugin {
                         .access_points
                         .iter()
                         .enumerate()
-                        .map(|(i, &[x, y, _])| {
-                            (format!("AP {}", i + 1), floor_position(x, y, space.origin))
+                        .map(|(i, &[x, y, z])| {
+                            let mounted = floor_position(x, y, space.origin)
+                                .with_y(elevation(z, space.origin));
+                            (format!("AP {}", i + 1), mounted)
                         })
                         .collect(),
                     receivers: Vec::new(),
                 },
+                height: space.height as f32,
             },
         }
+    }
+
+    /// The room this plugin will insert, for tests elsewhere in the viewer.
+    #[cfg(test)]
+    pub(crate) fn room_for_tests(self) -> Room {
+        self.room
     }
 
     /// Overlay receiver locations from the simulator's validated radio layout.
@@ -106,6 +119,16 @@ impl Room {
         self.footprint
     }
 
+    /// Ceiling height above the floor, in metres.
+    pub(crate) fn height(&self) -> f32 {
+        self.height
+    }
+
+    /// Height above the floor of a project z coordinate, in metres.
+    pub(crate) fn elevation(&self, z: f64) -> f32 {
+        elevation(z, self.origin)
+    }
+
     /// Maps a floor-plane point back to project x and y in metres.
     pub(crate) fn project_position(&self, point: Vec3) -> [f64; 2] {
         let [ox, oy, _] = self.origin;
@@ -132,6 +155,40 @@ impl Room {
             .map(|cell| [cell.min, cell.max].map(|corner| Vec3::new(corner.x, 0.0, -corner.y)))
     }
 
+    /// Occupied voxels in every layer, as centre and size in Bevy
+    /// coordinates. Partial cells at the grid edge are clipped.
+    pub(crate) fn occupied_voxels<'a>(
+        &self,
+        grid: &'a OccupancyGrid,
+    ) -> impl Iterator<Item = (Vec3, Vec3)> + 'a {
+        let room_origin = self.origin;
+        let [nx, ny, _] = grid.dimensions.map(|value| (value as usize).max(1));
+        grid.cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| matches!(cell, OccupancyState::Occupied))
+            .filter_map(move |(i, _)| {
+                // Grid storage is x-fastest, then y, then z.
+                let index = [i % nx, i / nx % ny, i / (nx * ny)];
+                let mut bounds = [[0.0f32; 2]; 3];
+                for (axis, bound) in bounds.iter_mut().enumerate() {
+                    let step = grid.voxel_size[axis];
+                    let lower = index[axis] as f64 * step;
+                    let upper = (lower + step).min(grid.extent[axis]);
+                    let offset = grid.origin[axis] - room_origin[axis];
+                    *bound = [(offset + lower) as f32, (offset + upper) as f32];
+                    if !(bound[0].is_finite() && bound[1].is_finite() && bound[0] < bound[1]) {
+                        return None;
+                    }
+                }
+                let [x, y, z] = bounds;
+                // Project +y runs into the screen (Bevy -z); project +z is up.
+                let min = Vec3::new(x[0], z[0], -y[1]);
+                let max = Vec3::new(x[1], z[1], -y[0]);
+                Some(((min + max) * 0.5, max - min))
+            })
+    }
+
     /// All current centroids, including those from a source without track IDs.
     pub(crate) fn centroids<'a>(
         &'a self,
@@ -145,6 +202,10 @@ impl Room {
             .map(|p| self.floor_position(p.x, p.y))
             .filter(|p| p.is_finite())
     }
+}
+
+fn elevation(z: f64, [_, _, oz]: [f64; 3]) -> f32 {
+    (z - oz) as f32
 }
 
 // Project +x is screen right and project +y is screen up.
@@ -385,6 +446,46 @@ mod tests {
         );
     }
     #[test]
+    fn voxels_keep_their_layer_height_and_clip_partial_edge_cells() {
+        let mut grid = OccupancyGrid {
+            origin: [11.0, -2.0, 3.0],
+            dimensions: [3, 2, 2],
+            extent: [1.25, 0.75, 0.8],
+            voxel_size: [0.5; 3],
+            cells: vec![OccupancyState::Unknown; 12],
+        };
+        grid.cells[0] = OccupancyState::Occupied;
+        grid.cells[1] = OccupancyState::Empty;
+        grid.cells[11] = OccupancyState::Occupied;
+        let space = SpaceConfig::from_toml(
+            r#"
+origin = [10.0, -3.0, 2.0]
+width = 5.0
+depth = 4.0
+height = 2.5
+voxel_size = 0.5
+access_points = [[11.0, 1.0, 4.0]]
+"#,
+        )
+        .unwrap();
+        let room = ScenePlugin::new(space).room;
+
+        let voxels: Vec<_> = room.occupied_voxels(&grid).collect();
+        let expected = [
+            (Vec3::new(1.25, 1.25, -1.25), Vec3::splat(0.5)),
+            (Vec3::new(2.125, 1.65, -1.625), Vec3::new(0.25, 0.3, 0.25)),
+        ];
+        assert_eq!(voxels.len(), expected.len());
+        for ((centre, size), (want_centre, want_size)) in voxels.into_iter().zip(expected) {
+            assert!(
+                centre.abs_diff_eq(want_centre, 1e-5),
+                "{centre} != {want_centre}"
+            );
+            assert!(size.abs_diff_eq(want_size, 1e-5), "{size} != {want_size}");
+        }
+    }
+
+    #[test]
     fn receivers_use_the_actual_layout_and_the_same_bounds_as_the_plan() {
         let space =
             SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap();
@@ -397,7 +498,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             scene.room.devices.receivers,
-            [("rx1".to_owned(), Vec3::new(3., 0., 0.))]
+            [("rx1".to_owned(), Vec3::new(3., 1., 0.))]
         );
         let mut moved = space;
         moved.origin[0] = 10.;
@@ -422,8 +523,9 @@ access_points = [[11.0, 1.0, 6.5]]
         assert_eq!(room.footprint, Vec2::new(5.0, 4.0));
         assert_eq!(room.centre(), Vec3::new(2.5, 0.0, -2.0));
         let ap = room.devices.access_points[0].1;
-        assert_eq!(ap, Vec3::new(1.0, 0.0, -4.0));
+        assert_eq!(ap, Vec3::new(1.0, 2.5, -4.0));
         assert_eq!(room.project_position(ap), [11.0, 1.0]);
+        assert_eq!(room.height(), 2.5);
     }
 
     #[test]

@@ -8,7 +8,9 @@ mod alert_log;
 mod bridge;
 mod dashboard_sink;
 mod fake_source;
+mod orbit;
 mod pipeline_source;
+mod room_view;
 mod scenario;
 mod scene;
 mod telemetry;
@@ -111,6 +113,7 @@ fn main() -> Result<()> {
             bridge::BridgePlugin,
             alert_log::AlertLogPlugin,
             scene,
+            room_view::RoomViewPlugin,
             telemetry::TelemetryPlugin,
             ui::UiPlugin,
         ))
