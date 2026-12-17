@@ -1,7 +1,7 @@
 name: Release
 
 # Continuous delivery (#98). Builds ready-to-run archives for Windows, macOS
-# and Linux and, for releases, attaches them to a GitHub Release.
+# and Linux (x64 and ARM64) and, for releases, attaches them to a GitHub Release.
 #
 # - A PR merged into main with the "release" label becomes the next
 #   v<Cargo version>-alpha.N pre-release. Merges without the label build
@@ -87,23 +87,37 @@ jobs:
             platform: windows-x64
           - os: macos-latest
             platform: macos-arm64
+          # Linux builds run inside Debian 12, so they need glibc 2.36 at most
+          # and run on Debian 12, Ubuntu 23.04 and anything newer. Built on the
+          # runner itself they would need whatever the newest Ubuntu has.
           - os: ubuntu-latest
             platform: linux-x64
+            container: debian:bookworm
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            container: debian:bookworm
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    env:
+      GLIBC_MAX: "2.36"
     defaults:
       run:
         shell: bash
     steps:
+      - name: Install build tools and Bevy Linux dependencies
+        if: matrix.container != ''
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential binutils ca-certificates curl git \
+            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
-
-      - name: Install Bevy Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
 
       - name: Install pinned Rust toolchain
         run: |
@@ -124,6 +138,19 @@ jobs:
           out=$(scripts/package-release "$NAME" "$PLATFORM")
           echo "stage=$(echo "$out" | sed -n 1p)" >>"$GITHUB_OUTPUT"
           echo "archive=$(echo "$out" | sed -n 2p)" >>"$GITHUB_OUTPUT"
+
+      # Fails if a Linux binary needs a newer glibc than Debian 12's, which
+      # would stop it starting on older but still supported systems.
+      - name: Check glibc requirement
+        if: runner.os == 'Linux'
+        working-directory: ${{ steps.package.outputs.stage }}
+        run: |
+          need=$(objdump -T cc-viewer cc-pipeline | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -n 1)
+          echo "Highest glibc needed: $need (limit $GLIBC_MAX)"
+          if [ "$(printf '%s\n%s\n' "$need" "$GLIBC_MAX" | sort -V | tail -n 1)" != "$GLIBC_MAX" ]; then
+            echo "::error title=glibc::The Linux binaries need glibc $need, newer than $GLIBC_MAX (Debian 12)."
+            exit 1
+          fi
 
       # Runs the packaged binary from its folder, as a user would. The viewer
       # needs a window, so it is only built here; a lead opens it by hand.
