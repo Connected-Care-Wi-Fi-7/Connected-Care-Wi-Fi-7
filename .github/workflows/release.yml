@@ -1,0 +1,139 @@
+name: Release
+
+# Continuous delivery (#98). Builds ready-to-run archives for Windows, macOS
+# and Linux and, for releases, attaches them to a GitHub Release.
+#
+# - A PR merged into main with the "release" label becomes the next
+#   v<Cargo version>-alpha.N pre-release. Merges without the label build
+#   nothing, so docs and chore merges cost no runner time.
+# - Pushing a vX.Y.Z-alpha.N, -beta.N or -rc.N tag releases that tag.
+# - Running the workflow by hand builds any branch into workflow artifacts
+#   without making a release.
+# See "Releases" in CONTRIBUTING.md.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled, closed]
+    branches: [main]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Every release is a pre-release until there is a working product. While
+  # this is true, final vX.Y.Z tags are rejected. Change it in its own PR.
+  FORCE_PRERELEASE: "true"
+
+jobs:
+  # Decides what this run builds and releases, and under which name.
+  plan:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'closed' &&
+       github.event.pull_request.merged &&
+       contains(github.event.pull_request.labels.*.name, 'release'))
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      name: ${{ steps.plan.outputs.name }}
+      kind: ${{ steps.plan.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          version=$(scripts/release-tag version)
+          case "$EVENT" in
+          pull_request)
+            name=$(git tag -l | scripts/release-tag next "$version")
+            kind=prerelease
+            ;;
+          push)
+            name=$REF_NAME
+            on_main=no
+            if git merge-base --is-ancestor "$sha" origin/main; then on_main=yes; fi
+            kind=$(scripts/release-tag check "$name" "$version" "$on_main" "$FORCE_PRERELEASE")
+            ;;
+          *)
+            name="$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9._-' '-')-$(git rev-parse --short HEAD)"
+            kind=none
+            ;;
+          esac
+          echo "Building $name ($kind) from $sha"
+          {
+            echo "sha=$sha"
+            echo "name=$name"
+            echo "kind=$kind"
+          } >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+          - os: macos-latest
+            platform: macos-arm64
+          - os: ubuntu-latest
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Install Bevy Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.platform }}
+
+      - run: cargo build --release --locked -p cc-viewer -p cc-pipeline
+
+      - id: package
+        env:
+          NAME: ${{ needs.plan.outputs.name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          out=$(scripts/package-release "$NAME" "$PLATFORM")
+          echo "stage=$(echo "$out" | sed -n 1p)" >>"$GITHUB_OUTPUT"
+          echo "archive=$(echo "$out" | sed -n 2p)" >>"$GITHUB_OUTPUT"
+
+      # Runs the packaged binary from its folder, as a user would. The viewer
+      # needs a window, so it is only built here; a lead opens it by hand.
+      - name: Smoke test cc-pipeline
+        working-directory: ${{ steps.package.outputs.stage }}
+        run: ./cc-pipeline config/plugins.example.toml --frames 100
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: connected-care-${{ needs.plan.outputs.name }}-${{ matrix.platform }}
+          path: ${{ steps.package.outputs.archive }}
+          retention-days: 14
+          if-no-files-found: error
