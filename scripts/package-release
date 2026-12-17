@@ -21,6 +21,9 @@ version=$("$(dirname "$0")/release-tag" version)
 rm -rf "$stage"
 mkdir -p "$stage/config"
 cp config/*.example.toml "$stage/config/"
+# The example configs name scenes and radio layouts by relative path.
+mkdir -p "$stage/crates/cc-sim"
+cp -R crates/cc-sim/scenes crates/cc-sim/layouts "$stage/crates/cc-sim/"
 cp README.md LICENSE.md CHANGELOG.md "$stage/"
 
 case "$platform" in
