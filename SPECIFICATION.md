@@ -4,7 +4,7 @@
 
 | Field | Value |
 | ------- | ------- |
-| Version number and date of this document | v1.0.5 18/11/2026 |
+| Version number and date of this document | v1.0.9 16/12/2026 |
 | Team No. | 12 |
 | Working Project Title | Connected-Care-WiFi-7 |
 | Project GitHub Repo URL | <https://github.com/Connected-Care-Wi-Fi-7/Connected-Care-Wi-Fi-7> |
@@ -73,7 +73,8 @@ Unobserved patient falls in residential care facilities and geriatric wards repr
 
 - **Milestone 0: Foundations:** Workspace merged with contracts and traits agreed, CI green with tests
 - **Milestone 1: Walking Skeleton:** Simulated scene flows end to end into the Bevy app using fakes and a scripted fall raises an alert, ready to demo for Dell on 8/12/26
-- **Milestone 2: Real Algorithms on Simulated Data:** Fakes replaced by real DSP, mapping, tracking with acceptance numbers measured on simulator
+- **Milestone 1.5: System Integration:** Simulated CSI flows through real DSP and occupancy mapping to the Bevy dashboard, which displays live occupancy, zone triggers and fall alerts
+- **Milestone 2: Real Algorithms on Simulated Data:** The tracker maintains stable IDs for multiple occupants and simulator tests measure localisation accuracy and alert latency against acceptance targets
 - **Milestone 3: Hardware Integration and Client Evaluation:** BE200 source plugged in once hardware arrives and evaluation report drafted from discussion with clients
 - **Hard Deadline 1: Software Delivery, Friday, 12 March 2027:** Full Software Code Delivery: Feature-frozen CSI pipeline, 3D visualizer, fall detection model integration, alert manager, test suites, and documentation.
 - **Hard Deadline 2: Website & Video Delivery, Tuesday, 16 March 2027:** Public IXN Website & Video: Complete project website, technical architecture walkthrough, demonstrator showcase video, and research report.
@@ -249,3 +250,4 @@ Note: All project requirements are subject to discussions and changes can be mad
 | 1.0.6   | 24/11/2026 | Daniel Harrington | Updated partner organisations, contacts, meeting arrangements and target users. Aligned milestones with GitHub, removed the 2D mapping requirement, made 3D mapping Must and multi-occupant tracking Should, and documented hardware, data and lab access risks and the technical skills needed. |
 | 1.0.7   | 25/11/2026 | Matej Pechoucek   | Renumbered requirements FR-01 to FR-14 in document order |
 | 1.0.8   | 10/12/2026 | Daniel Harrington | Added Professor Dean Mohamedally as a partner contact, and filled in existing systems and integration, IP and licensing, and code hosting and hand-over |
+| 1.0.9   | 16/12/2026 | Ben Dalton        | Added Milestone 1.5 for system integration and moved DSP and occupancy mapping into it from Milestone 2. |
