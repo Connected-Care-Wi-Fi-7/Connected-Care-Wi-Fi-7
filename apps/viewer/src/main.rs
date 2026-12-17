@@ -15,7 +15,12 @@ mod telemetry;
 mod theme;
 mod ui;
 
-use std::{env, ffi::OsString, path::PathBuf, time::Duration};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -25,6 +30,29 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 use cc_mapping::SpaceConfig;
+
+/// Space config the viewer loads when none is given on the command line.
+const DEFAULT_SPACE: &str = "config/space.example.toml";
+
+/// Built-in copy of the default space config. An app started by
+/// double-clicking runs in a folder without `config/` (`/` on macOS), so the
+/// viewer falls back to this copy.
+const BUILT_IN_SPACE: &str = include_str!("../../../config/space.example.toml");
+
+/// Loads the space config from `explicit` when given. Otherwise loads
+/// `default` if it exists, or the built-in copy if it does not.
+fn load_space(explicit: Option<&Path>, default: &Path) -> Result<SpaceConfig> {
+    let path = match explicit {
+        Some(path) => path,
+        None if default.is_file() => default,
+        None => {
+            return SpaceConfig::from_toml(BUILT_IN_SPACE)
+                .context("could not load the built-in space config");
+        }
+    };
+    SpaceConfig::load(path)
+        .with_context(|| format!("could not load space config {}", path.display()))
+}
 
 #[derive(Default)]
 struct ViewerArgs {
@@ -68,11 +96,7 @@ fn main() -> Result<()> {
         let space = pipeline_source::configure(&mut app, &path, args.space.as_deref())?;
         (space, Some((path, args.space)))
     } else {
-        let path = args
-            .space
-            .unwrap_or_else(|| PathBuf::from("config/space.example.toml"));
-        let space = SpaceConfig::load(&path)
-            .with_context(|| format!("could not load space config {}", path.display()))?;
+        let space = load_space(args.space.as_deref(), Path::new(DEFAULT_SPACE))?;
         app.add_plugins(
             fake_source::FakeSourcePlugin::new(&space).context("could not build demo grid")?,
         );
@@ -149,5 +173,23 @@ mod tests {
         ] {
             assert!(parse(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn space_falls_back_to_the_built_in_copy_only_without_a_path() {
+        let missing = Path::new("no-such-dir/space.toml");
+        let repo_copy =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/space.example.toml");
+        // SpaceConfig has no PartialEq, so compare the debug output.
+        let show = |space: SpaceConfig| format!("{space:?}");
+        let built_in = show(SpaceConfig::from_toml(BUILT_IN_SPACE).unwrap());
+        assert_eq!(show(load_space(None, missing).unwrap()), built_in);
+        assert_eq!(show(load_space(None, &repo_copy).unwrap()), built_in);
+        assert_eq!(
+            show(load_space(Some(&repo_copy), missing).unwrap()),
+            built_in
+        );
+        let error = load_space(Some(missing), &repo_copy).unwrap_err();
+        assert!(format!("{error:#}").contains("no-such-dir/space.toml"));
     }
 }
