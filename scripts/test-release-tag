@@ -1,0 +1,58 @@
+#!/bin/sh
+# Tests release-tag. Run from anywhere: scripts/test-release-tag
+
+scripts=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+failures=0
+
+expect() { # expect <description> <wanted output, or "fail"> <stdin> <args...>
+    desc=$1 want=$2 input=$3
+    shift 3
+    if got=$(printf '%s' "$input" | "$scripts/release-tag" "$@" 2>/dev/null); then :; else got=fail; fi
+    if [ "$got" = "$want" ]; then
+        echo "ok   $desc"
+    else
+        echo "FAIL $desc (wanted $want, got $got)"
+        failures=$((failures + 1))
+    fi
+}
+
+cat >"$tmp/Cargo.toml" <<'EOF'
+[workspace]
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.3.1"
+edition = "2024"
+
+[workspace.dependencies]
+version = "9.9.9"
+EOF
+expect "version from [workspace.package]" 0.3.1 "" version "$tmp/Cargo.toml"
+printf '[package]\nname = "x"\n' >"$tmp/Empty.toml"
+expect "no workspace version" fail "" version "$tmp/Empty.toml"
+
+expect "first alpha" v0.1.0-alpha.1 "" next 0.1.0
+expect "next alpha" v0.1.0-alpha.3 "$(printf 'v0.1.0-alpha.1\nv0.1.0-alpha.2\n')" next 0.1.0
+expect "alpha numbers sort as numbers" v0.1.0-alpha.11 "$(printf 'v0.1.0-alpha.9\nv0.1.0-alpha.10\n')" next 0.1.0
+expect "other versions and stages ignored" v0.2.0-alpha.1 "$(printf 'v0.1.0-alpha.4\nv0.2.0-beta.1\nv0.2.0\nv0.2.0-alpha.x\n')" next 0.2.0
+expect "dots are not wildcards" v0.1.0-alpha.1 "v0x1x0-alpha.5" next 0.1.0
+
+expect "alpha at Cargo version" prerelease "" check v0.1.0-alpha.1 0.1.0 no true
+expect "beta ahead of Cargo version" prerelease "" check v0.2.0-beta.2 0.1.9 no true
+expect "rc numeric compare" prerelease "" check v0.10.0-rc.1 0.9.0 yes true
+expect "pre-release older than Cargo" fail "" check v0.1.0-alpha.1 0.2.0 yes true
+expect "malformed short version" fail "" check v0.3-beta 0.1.0 yes false
+expect "unknown stage" fail "" check v0.3.0-dev.1 0.1.0 yes false
+expect "stage counts from 1" fail "" check v0.3.0-rc.0 0.1.0 yes false
+expect "no v prefix" fail "" check 0.3.0 0.3.0 yes false
+expect "final blocked while forced pre-release" fail "" check v0.1.0 0.1.0 yes true
+expect "final on main" final "" check v0.1.0 0.1.0 yes false
+expect "final off main" fail "" check v0.1.0 0.1.0 no false
+expect "final not matching Cargo" fail "" check v0.1.1 0.1.0 yes false
+
+[ "$failures" -eq 0 ] || {
+    echo "$failures failure(s)"
+    exit 1
+}
