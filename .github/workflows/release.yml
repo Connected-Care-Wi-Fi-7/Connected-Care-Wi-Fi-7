@@ -1,0 +1,256 @@
+name: Release
+
+# Continuous delivery (#98). Builds ready-to-run archives for Windows, macOS
+# and Linux (x64 and ARM64) and, for releases, attaches them to a GitHub Release.
+#
+# - A PR merged into main with the "release" label becomes the next
+#   v<Cargo version>-alpha.N pre-release. Merges without the label build
+#   nothing, so docs and chore merges cost no runner time.
+# - Pushing a vX.Y.Z-alpha.N, -beta.N or -rc.N tag releases that tag.
+# - Running the workflow by hand builds any branch into workflow artifacts
+#   without making a release.
+# See "Releases" in CONTRIBUTING.md.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled, closed]
+    branches: [main]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Every release is a pre-release until there is a working product. While
+  # this is true, final vX.Y.Z tags are rejected. Change it in its own PR.
+  FORCE_PRERELEASE: "true"
+
+jobs:
+  # Decides what this run builds and releases, and under which name.
+  plan:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'closed' &&
+       github.event.pull_request.merged &&
+       contains(github.event.pull_request.labels.*.name, 'release'))
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      name: ${{ steps.plan.outputs.name }}
+      kind: ${{ steps.plan.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          version=$(scripts/release-tag version)
+          case "$EVENT" in
+          pull_request)
+            name=$(git tag -l | scripts/release-tag next "$version")
+            kind=prerelease
+            ;;
+          push)
+            name=$REF_NAME
+            on_main=no
+            if git merge-base --is-ancestor "$sha" origin/main; then on_main=yes; fi
+            kind=$(scripts/release-tag check "$name" "$version" "$on_main" "$FORCE_PRERELEASE")
+            ;;
+          *)
+            name="$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9._-' '-')-$(git rev-parse --short HEAD)"
+            kind=none
+            ;;
+          esac
+          echo "Building $name ($kind) from $sha"
+          {
+            echo "sha=$sha"
+            echo "name=$name"
+            echo "kind=$kind"
+          } >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+          - os: macos-latest
+            platform: macos-arm64
+          # Linux builds run inside Debian 12, so they need glibc 2.36 at most
+          # and run on Debian 12, Ubuntu 23.04 and anything newer. Built on the
+          # runner itself they would need whatever the newest Ubuntu has.
+          - os: ubuntu-latest
+            platform: linux-x64
+            container: debian:bookworm
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            container: debian:bookworm
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    env:
+      GLIBC_MAX: "2.36"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools and Bevy Linux dependencies
+        if: matrix.container != ''
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential binutils ca-certificates curl git \
+            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.platform }}
+
+      - run: cargo build --release --locked -p cc-viewer -p cc-pipeline
+
+      - id: package
+        env:
+          NAME: ${{ needs.plan.outputs.name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          out=$(scripts/package-release "$NAME" "$PLATFORM")
+          echo "stage=$(echo "$out" | sed -n 1p)" >>"$GITHUB_OUTPUT"
+          echo "archive=$(echo "$out" | sed -n 2p)" >>"$GITHUB_OUTPUT"
+
+      # Fails if a Linux binary needs a newer glibc than Debian 12's, which
+      # would stop it starting on older but still supported systems.
+      - name: Check glibc requirement
+        if: runner.os == 'Linux'
+        working-directory: ${{ steps.package.outputs.stage }}
+        run: |
+          need=$(objdump -T cc-viewer cc-pipeline | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -n 1)
+          echo "Highest glibc needed: $need (limit $GLIBC_MAX)"
+          if [ "$(printf '%s\n%s\n' "$need" "$GLIBC_MAX" | sort -V | tail -n 1)" != "$GLIBC_MAX" ]; then
+            echo "::error title=glibc::The Linux binaries need glibc $need, newer than $GLIBC_MAX (Debian 12)."
+            exit 1
+          fi
+
+      # Runs the packaged binary from its folder, as a user would. The viewer
+      # needs a window, so it is only built here; a lead opens it by hand.
+      - name: Smoke test cc-pipeline
+        working-directory: ${{ steps.package.outputs.stage }}
+        run: |
+          ./cc-pipeline config/plugins.example.toml --frames 100
+          ./cc-pipeline config/demo.example.toml --frames 200
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: connected-care-${{ needs.plan.outputs.name }}-${{ matrix.platform }}
+          path: ${{ steps.package.outputs.archive }}
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    needs: [plan, build]
+    if: needs.plan.outputs.kind != 'none'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: connected-care-*
+          path: dist
+          merge-multiple: true
+
+      - run: cd dist && sha256sum connected-care-* | tee SHA256SUMS
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+
+      - name: Write release notes
+        env:
+          TAG: ${{ needs.plan.outputs.name }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$SHA^" 2>/dev/null || true)
+          git cliff --tag "$TAG" --strip header ${prev:+"$prev..$SHA"} >notes.md
+          cat >>notes.md <<EOF
+
+          This is a pre-release of a research demonstrator, not a finished product. The apps are unsigned: see [Download and run](https://github.com/$REPO/blob/main/README.md#download-and-run) for how to open them, and check your download against \`SHA256SUMS\`.
+          EOF
+          cat notes.md
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          KIND: ${{ needs.plan.outputs.kind }}
+          TAG: ${{ needs.plan.outputs.name }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          # A labelled merge has no tag yet. Creating it through the API fails
+          # if the tag exists, so two merges cannot take the same number; rerun
+          # the losing run to give it the next one.
+          if [ "$EVENT" = pull_request ]; then
+            gh api "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" >/dev/null
+          fi
+          # Pre-releases are published at once and never shown as "Latest".
+          # A final release is a draft until a lead checks and publishes it.
+          if [ "$KIND" = final ]; then flags=--draft; else flags=--prerelease; fi
+          gh release create "$TAG" dist/connected-care-* dist/SHA256SUMS \
+            --repo "$REPO" --verify-tag --title "$TAG" --notes-file notes.md $flags
+
+  # Reminds the author to add the "release" label when a PR changes the app,
+  # and notes when a labelled PR changes no app code. Never fails.
+  label-hint:
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
+        run: |
+          code=$(git diff --name-only "$BASE...$HEAD" -- apps crates config Cargo.toml Cargo.lock rust-toolchain.toml | head -n 1)
+          change=$(git log --format=%s "$BASE..$HEAD" | grep -E '^(feat|fix|perf)\(' | head -n 1 || true)
+          if [ "$LABELLED" = true ]; then
+            if [ -z "$code" ]; then
+              echo "::notice title=Release label::This PR has the release label but changes no app code. Merging it makes a pre-release with nothing new in it."
+            else
+              echo "Merging this PR makes the next alpha pre-release."
+            fi
+          elif [ -n "$code" ] && [ -n "$change" ]; then
+            echo "::notice title=Release label::This PR changes the app (\"$change\"). Add the \"release\" label if merging it should make an alpha pre-release."
+          else
+            echo "No app change found; no release label needed."
+          fi

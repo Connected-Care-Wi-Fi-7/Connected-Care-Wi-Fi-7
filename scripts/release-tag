@@ -1,0 +1,55 @@
+#!/bin/sh
+# Works out and checks release tags for .github/workflows/release.yml.
+# See "Releases" in CONTRIBUTING.md.
+#
+#   release-tag version [Cargo.toml]
+#       Print the version under [workspace.package].
+#   release-tag next <version>
+#       Read existing tags on stdin and print the next v<version>-alpha.N.
+#   release-tag check <tag> <version> <on-main: yes|no> <force-prerelease: true|false>
+#       Fail on a tag that must not be released; otherwise print
+#       "prerelease" or "final".
+set -eu
+
+fail() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+case "${1:-}" in
+version)
+    v=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "${2:-Cargo.toml}")
+    [ -n "$v" ] || fail "no version under [workspace.package]"
+    echo "$v"
+    ;;
+next)
+    [ $# -eq 2 ] || fail "usage: release-tag next <version>"
+    escaped=$(printf '%s' "$2" | sed 's/\./\\./g')
+    last=$(grep -E "^v$escaped-alpha\.[1-9][0-9]*$" | sed 's/.*-alpha\.//' | sort -n | tail -n 1)
+    echo "v$2-alpha.$((${last:-0} + 1))"
+    ;;
+check)
+    [ $# -eq 5 ] || fail "usage: release-tag check <tag> <version> <on-main> <force-prerelease>"
+    tag=$2 version=$3 on_main=$4 force=$5
+    echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[1-9][0-9]*)?$' ||
+        fail "malformed tag $tag: expected vX.Y.Z or vX.Y.Z-alpha.N, -beta.N or -rc.N"
+    xyz=${tag#v}
+    xyz=${xyz%%-*}
+    case "$tag" in
+    *-*)
+        lowest=$(printf '%s\n%s\n' "$version" "$xyz" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)
+        [ "$lowest" = "$version" ] || fail "$tag is older than the Cargo.toml version $version"
+        echo prerelease
+        ;;
+    *)
+        [ "$force" = false ] || fail "final releases are off while FORCE_PRERELEASE is true; use a pre-release tag"
+        [ "$on_main" = yes ] || fail "final tag $tag must point at a commit on main"
+        [ "$xyz" = "$version" ] || fail "tag $tag does not match the Cargo.toml version $version"
+        echo final
+        ;;
+    esac
+    ;;
+*)
+    fail "usage: release-tag version|next|check ..."
+    ;;
+esac

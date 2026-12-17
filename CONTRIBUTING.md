@@ -14,7 +14,7 @@ This guide explains how the team works on Connected Care Wi-Fi 7. Read it before
 4. **Open a pull request** against `main`. Fill in the template. The title follows "Commits" below but without a number, for example `feat(cc-dsp): add Hampel outlier filter`. No hook can check the title, so the reviewer does. A PR covers one parent issue and may also close that issue's sub-issues. Put one `Closes #<number>` line per issue under "Linked issue", because closing a parent issue does not close its sub-issues. Unrelated changes go in separate PRs. There is no line limit on a PR.
 5. **Review.** The PR's lead reviewer must approve it: the lead of the linked issue's area, or the Team Lead if you are that lead, or the backup reviewer if you are also the Team Lead. They are requested automatically (see "How review routing works" in `docs/ROLES.md`). Anyone else may review too. If the PR changes anything under `.github/`, a code owner (the Platform & Integration lead or the Team Lead, but not the author) must also approve it, because a workflow there could fake a required check. Every new push needs a fresh approval, every "Request changes" review must be resolved and every conversation resolved before merging. These rules apply to everyone, admins included. Reviewers check the Definition of Done below.
 6. **CI must be green** before merging. The required checks are `rust`, `deny`, `localhost-bind` and `Lead approval`.
-7. **Merge commit.** Merge with "Create a merge commit", not squash or rebase, so the reviewed branch commits land on `main` as they are, each reading `type(scope): description (#<issue>)`. Before merging, fold any `fixup!` or `squash!` commits into the commits they fix with `git rebase -i --autosquash main`.
+7. **Merge commit.** Merge with "Create a merge commit", not squash or rebase, so the reviewed branch commits land on `main` as they are, each reading `type(scope): description (#<issue>)`. Before merging, fold any `fixup!` or `squash!` commits into the commits they fix with `git rebase -i --autosquash main`. If the PR changes what the app does, add the `release` label before merging so the merge becomes a pre-release (see "Releases").
 
 Never push directly to `main`.
 
@@ -197,7 +197,27 @@ Versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
 
 `CHANGELOG.md` follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and is generated from the commits on `main` by [git-cliff](https://git-cliff.org) using `cliff.toml`. `feat` commits go under "Added", `perf` under "Changed" and `fix` under "Fixed"; other types are left out. Do not edit `CHANGELOG.md` by hand: the next release regenerates it, so fix a bad entry by writing better commit messages. Install git-cliff with `brew install git-cliff` or `cargo install git-cliff`.
 
-To release:
+### Builds and pre-releases
+
+`.github/workflows/release.yml` builds ready-to-run archives for Windows (x64), macOS (Apple silicon) and Linux (x64 and ARM64), smoke-tests `cc-pipeline` on each, and attaches them with a `SHA256SUMS` file to a GitHub Release. Linux builds run inside a Debian 12 container and the workflow fails if they need a newer glibc than Debian 12 has, so they also start on older systems than the build machine. "Download and run" in `README.md` tells users how to open the unsigned apps. It runs in three ways:
+
+- **A PR merged into `main` with the `release` label** becomes the next alpha pre-release, `v<Cargo version>-alpha.N`, with notes from git-cliff covering the commits since the previous tag. Add the label when the PR changes what the app does (usually `feat`, `fix` or `perf` commits under `apps/`, `crates/` or `config/`). Leave it off for docs, chores, CI and prompt logs: merges without the label build nothing. The `label-hint` job adds a notice to a PR that changes the app without the label, or has the label without changing the app. If two labelled PRs merge at the same time, the second run fails to create its tag; rerun it to take the next number.
+- **A pre-release tag** (`vX.Y.Z-alpha.N`, `-beta.N` or `-rc.N`, with `N` from 1) pushed from any branch releases that commit. `X.Y.Z` must be at least the `Cargo.toml` version, and no version bump or changelog PR is needed. Use it for a beta or release candidate before a milestone:
+
+  ```
+  git tag -a v0.2.0-beta.1 -m "v0.2.0-beta.1"
+  git push origin v0.2.0-beta.1
+  ```
+
+- **A dev build:** in the Actions tab choose **Release**, then **Run workflow** on any branch, or run `gh workflow run release.yml --ref <branch>`. The archives are kept on the run page for 14 days and no release is made.
+
+Pre-releases are published straight away and are never shown as "Latest". A malformed tag, such as `v0.3-beta`, fails the workflow. `scripts/release-tag` holds these checks, and `scripts/test-release-tag` tests them in CI.
+
+Every release is a pre-release until the product works: while `FORCE_PRERELEASE` is `"true"` in `release.yml`, a final `vX.Y.Z` tag fails the workflow. Turning final releases on is its own PR. After that, a final tag must point at a commit on `main` and match the `Cargo.toml` version, and it creates a **draft** release that a lead checks (downloading the Windows and macOS builds and opening the viewer) and publishes. After a final release is published, delete that version's pre-releases and their tags with `gh release delete <tag> --cleanup-tag`.
+
+### Final releases
+
+Once final releases are turned on, to release:
 
 1. Create a release issue and a branch `chore/release-v<version>` from an up-to-date `main`.
 2. Set `version` under `[workspace.package]` in `Cargo.toml`.

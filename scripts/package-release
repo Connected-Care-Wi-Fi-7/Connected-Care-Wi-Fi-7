@@ -1,0 +1,85 @@
+#!/bin/sh
+# Packages a release build (cargo build --release) into dist/ for
+# .github/workflows/release.yml. See "Releases" in CONTRIBUTING.md.
+#
+# Usage: scripts/package-release <name> <platform>
+#   <name>      release tag, or <branch>-<short SHA> for a dev build
+#   <platform>  windows-x64, macos-arm64, linux-x64 or linux-arm64
+# Prints the folder it staged and the archive it wrote, one per line.
+set -eu
+
+[ $# -eq 2 ] || {
+    echo "usage: scripts/package-release <name> <platform>" >&2
+    exit 1
+}
+name=$1 platform=$2
+base=connected-care-$name-$platform
+stage=dist/$base
+bin=target/release
+version=$("$(dirname "$0")/release-tag" version)
+
+rm -rf "$stage"
+mkdir -p "$stage/config"
+cp config/*.example.toml "$stage/config/"
+# The example configs name scenes and radio layouts by relative path.
+mkdir -p "$stage/crates/cc-sim"
+cp -R crates/cc-sim/scenes crates/cc-sim/layouts "$stage/crates/cc-sim/"
+cp README.md LICENSE.md CHANGELOG.md "$stage/"
+
+case "$platform" in
+windows-x64)
+    cp "$bin/cc-viewer.exe" "$bin/cc-pipeline.exe" "$stage/"
+    archive=$base.zip
+    (cd dist && 7z a -tzip -bso0 "$archive" "$base")
+    ;;
+macos-arm64)
+    app="$stage/Connected Care.app"
+    mkdir -p "$app/Contents/MacOS"
+    cp "$bin/cc-viewer" "$app/Contents/MacOS/cc-viewer"
+    cat >"$app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Connected Care</string>
+    <key>CFBundleDisplayName</key>
+    <string>Connected Care</string>
+    <key>CFBundleIdentifier</key>
+    <string>uk.ac.ucl.connected-care</string>
+    <key>CFBundleExecutable</key>
+    <string>cc-viewer</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$version</string>
+    <key>CFBundleVersion</key>
+    <string>$version</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
+    # Ad-hoc signature: no certificate, but macOS treats the app as one bundle.
+    codesign --force --deep -s - "$app"
+    cp "$bin/cc-pipeline" "$stage/"
+    archive=$base.zip
+    # ditto keeps the bundle's signature and attributes; zip would not.
+    (cd dist && ditto -c -k --keepParent "$base" "$archive")
+    ;;
+linux-x64 | linux-arm64)
+    cp "$bin/cc-viewer" "$bin/cc-pipeline" "$stage/"
+    chmod +x "$stage/cc-viewer" "$stage/cc-pipeline"
+    archive=$base.tar.gz
+    tar -C dist -czf "dist/$archive" "$base"
+    ;;
+*)
+    echo "error: unknown platform $platform" >&2
+    exit 1
+    ;;
+esac
+
+echo "$stage"
+echo "dist/$archive"

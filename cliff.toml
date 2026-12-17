@@ -45,5 +45,6 @@ commit_parsers = [
   { message = ".*", skip = true },
 ]
 filter_commits = false
-tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+"
+# Anchored so pre-release tags (v0.2.0-alpha.1) never start a changelog section.
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 sort_commits = "oldest"

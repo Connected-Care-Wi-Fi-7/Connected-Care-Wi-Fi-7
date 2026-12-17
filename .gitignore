@@ -1,5 +1,7 @@
 # --- Rust / Cargo ---
 /target/
+# Release archives from scripts/package-release
+/dist/
 **/*.rs.bk
 # Debug symbols on Windows
 *.pdb
