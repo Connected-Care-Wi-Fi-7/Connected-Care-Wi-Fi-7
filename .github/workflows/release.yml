@@ -156,7 +156,9 @@ jobs:
       # needs a window, so it is only built here; a lead opens it by hand.
       - name: Smoke test cc-pipeline
         working-directory: ${{ steps.package.outputs.stage }}
-        run: ./cc-pipeline config/plugins.example.toml --frames 100
+        run: |
+          ./cc-pipeline config/plugins.example.toml --frames 100
+          ./cc-pipeline config/demo.example.toml --frames 200
 
       - uses: actions/upload-artifact@v7
         with:
