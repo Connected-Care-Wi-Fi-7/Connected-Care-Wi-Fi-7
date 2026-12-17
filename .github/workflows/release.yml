@@ -196,3 +196,32 @@ jobs:
           if [ "$KIND" = final ]; then flags=--draft; else flags=--prerelease; fi
           gh release create "$TAG" dist/connected-care-* dist/SHA256SUMS \
             --repo "$REPO" --verify-tag --title "$TAG" --notes-file notes.md $flags
+
+  # Reminds the author to add the "release" label when a PR changes the app,
+  # and notes when a labelled PR changes no app code. Never fails.
+  label-hint:
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
+        run: |
+          code=$(git diff --name-only "$BASE...$HEAD" -- apps crates config Cargo.toml Cargo.lock rust-toolchain.toml | head -n 1)
+          change=$(git log --format=%s "$BASE..$HEAD" | grep -E '^(feat|fix|perf)\(' | head -n 1 || true)
+          if [ "$LABELLED" = true ]; then
+            if [ -z "$code" ]; then
+              echo "::notice title=Release label::This PR has the release label but changes no app code. Merging it makes a pre-release with nothing new in it."
+            else
+              echo "Merging this PR makes the next alpha pre-release."
+            fi
+          elif [ -n "$code" ] && [ -n "$change" ]; then
+            echo "::notice title=Release label::This PR changes the app (\"$change\"). Add the \"release\" label if merging it should make an alpha pre-release."
+          else
+            echo "No app change found; no release label needed."
+          fi
