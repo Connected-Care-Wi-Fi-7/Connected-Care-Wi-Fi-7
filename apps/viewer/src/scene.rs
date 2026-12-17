@@ -2,13 +2,15 @@
 //! Coordinates stay independent of window pixels, the viewport and zoom.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
 
 use bevy::prelude::*;
 use cc_core::{OccupancyGrid, OccupancyState};
 use cc_mapping::SpaceConfig;
+use cc_pipeline::ESTIMATED_TRACK_ID;
 
 use crate::{
-    bridge::{BridgeStats, LatestOccupancy, LatestTracks},
+    bridge::{BridgeStats, LatestDiagnostics, LatestOccupancy, LatestTracks},
     telemetry::LATENCY_TARGET,
     theme::Theme,
 };
@@ -25,9 +27,31 @@ pub(crate) struct Room {
     footprint: Vec2,
     /// Grid pitch, in metres.
     pub(crate) voxel_size: f64,
-    access_points: Vec<Vec3>,
-    /// Configured receiver IDs and their positions, independent of tracking.
+    /// Devices to show when the running scenario has no radio layout of its own.
+    pub(crate) devices: Devices,
+}
+
+/// Named radio markers in the same floor coordinates as the tracks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Devices {
+    /// The simulated router or the access points from the space configuration.
+    pub(crate) access_points: Vec<(String, Vec3)>,
+    /// Receiver IDs and reference antenna positions, in layout order.
     pub(crate) receivers: Vec<(String, Vec3)>,
+}
+
+impl Devices {
+    /// Project the radios that actually generate the simulated CSI.
+    pub(crate) fn from_layout(layout: &cc_sim::RadioLayout, origin: [f64; 3]) -> Self {
+        let [x, y, _] = layout.router();
+        Self {
+            access_points: vec![("Router".into(), floor_position(x, y, origin))],
+            receivers: layout
+                .receivers()
+                .map(|(id, [x, y, _])| (id.to_owned(), floor_position(x, y, origin)))
+                .collect(),
+        }
+    }
 }
 
 impl ScenePlugin {
@@ -38,12 +62,17 @@ impl ScenePlugin {
                 origin: space.origin,
                 footprint: Vec2::new(space.width as f32, space.depth as f32),
                 voxel_size: space.voxel_size,
-                receivers: Vec::new(),
-                access_points: space
-                    .access_points
-                    .iter()
-                    .map(|&[x, y, _]| floor_position(x, y, space.origin))
-                    .collect(),
+                devices: Devices {
+                    access_points: space
+                        .access_points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &[x, y, _])| {
+                            (format!("AP {}", i + 1), floor_position(x, y, space.origin))
+                        })
+                        .collect(),
+                    receivers: Vec::new(),
+                },
             },
         }
     }
@@ -51,14 +80,13 @@ impl ScenePlugin {
     /// Overlay receiver locations from the simulator's validated radio layout.
     /// Access points still come from the mapped space.
     pub fn with_layout(mut self, layout: &cc_sim::RadioLayout) -> anyhow::Result<Self> {
-        for (id, [x, y, _]) in layout.receivers() {
-            let p = self.room.floor_position(x, y);
-            let size = self.room.footprint();
+        let size = self.room.footprint();
+        for (id, p) in Devices::from_layout(layout, self.room.origin).receivers {
             anyhow::ensure!(
                 (0.0..=size.x).contains(&p.x) && (-size.y..=0.0).contains(&p.z),
                 "receiver {id:?} falls outside the configured floor plan"
             );
-            self.room.receivers.push((id.to_owned(), p));
+            self.room.devices.receivers.push((id, p));
         }
         Ok(self)
     }
@@ -76,11 +104,6 @@ impl Room {
     /// Room width and depth in metres.
     pub(crate) fn footprint(&self) -> Vec2 {
         self.footprint
-    }
-
-    /// Access points projected onto the floor plane, in configuration order.
-    pub(crate) fn access_points(&self) -> &[Vec3] {
-        &self.access_points
     }
 
     /// Maps a floor-plane point back to project x and y in metres.
@@ -179,9 +202,52 @@ pub(crate) fn grid_lines(extent: f32, voxel_size: f64, every: u32) -> impl Itera
         .filter(move |&position| position < extent)
 }
 
-/// Current tracks in stable ID order, shared by the legend and plan.
+/// The longest gap between displayed estimates in Long walk is 2.1 s.
+const ESTIMATE_HOLD: Duration = Duration::from_millis(2_100);
+
+/// Current tracks and the last known position during a brief reflection gap.
 #[derive(Resource, Debug, Default)]
-pub(crate) struct TrackTrails(pub(crate) BTreeMap<u64, Trail>);
+pub(crate) struct TrackTrails {
+    /// Live tracks in stable ID order, shared by the legend and plan.
+    pub(crate) active: BTreeMap<u64, Trail>,
+    held: Option<HeldEstimate>,
+}
+
+#[derive(Debug)]
+struct HeldEstimate {
+    point: Vec3,
+    timestamp: u64,
+    expires: Duration,
+}
+
+impl TrackTrails {
+    /// The last measured point, for the plan only. Never counts as occupancy.
+    pub(crate) fn held_position(&self) -> Option<Vec3> {
+        self.held.as_ref().map(|held| held.point)
+    }
+
+    fn hold_estimate(&mut self, frame_ns: u64, now: Duration) {
+        if let Some(trail) = self.active.get(&ESTIMATED_TRACK_ID) {
+            self.held = Some(HeldEstimate {
+                point: trail.latest,
+                timestamp: trail.timestamp,
+                expires: now,
+            });
+        }
+        if let Some(held) = &mut self.held {
+            // Age by capture time. Run down the remaining time even if this
+            // is the last frame and the replay stops advancing.
+            let remaining = frame_ns
+                .checked_sub(held.timestamp)
+                .and_then(|age| ESTIMATE_HOLD.checked_sub(Duration::from_nanos(age)));
+            if let Some(remaining) = remaining {
+                held.expires = now + remaining;
+            } else {
+                self.held = None;
+            }
+        }
+    }
+}
 
 /// Display state for a single temporary track ID.
 #[derive(Debug)]
@@ -241,6 +307,7 @@ impl Trail {
 
 fn update_trails(
     tracks: Res<LatestTracks>,
+    (occupancy, diagnostics): (Res<LatestOccupancy>, Res<LatestDiagnostics>),
     stats: Res<BridgeStats>,
     room: Res<Room>,
     theme: Res<Theme>,
@@ -248,26 +315,44 @@ fn update_trails(
     mut trails: ResMut<TrackTrails>,
 ) {
     if !stats.positions_available() {
-        trails.0.clear();
+        *trails = TrackTrails::default();
         return;
+    }
+    if tracks.is_changed() {
+        if tracks.0.is_empty()
+            && diagnostics.estimated()
+            && diagnostics.frame.reflections.is_empty()
+            && let Some(frame) = &occupancy.0
+        {
+            trails.hold_estimate(frame.timestamp, time.elapsed());
+        } else {
+            trails.held = None;
+        }
+    }
+    if trails
+        .held
+        .as_ref()
+        .is_some_and(|held| time.elapsed() >= held.expires)
+    {
+        trails.held = None;
     }
     if !tracks.is_changed() && !theme.is_changed() {
         return;
     }
     let now = time.elapsed_secs_f64();
     trails
-        .0
+        .active
         .retain(|id, _| tracks.0.iter().any(|t| t.id == *id));
     for track in &tracks.0 {
         let point = room.floor_position(track.position.x, track.position.y);
         if point.is_finite() {
             trails
-                .0
+                .active
                 .entry(track.id)
                 .or_insert_with(|| Trail::new(point, track.timestamp))
                 .record(point, track.timestamp, now, &theme);
         } else {
-            trails.0.remove(&track.id);
+            trails.active.remove(&track.id);
         }
     }
 }
@@ -311,7 +396,7 @@ mod tests {
             .with_layout(&layout)
             .unwrap();
         assert_eq!(
-            scene.room.receivers,
+            scene.room.devices.receivers,
             [("rx1".to_owned(), Vec3::new(3., 0., 0.))]
         );
         let mut moved = space;
@@ -336,8 +421,9 @@ access_points = [[11.0, 1.0, 6.5]]
 
         assert_eq!(room.footprint, Vec2::new(5.0, 4.0));
         assert_eq!(room.centre(), Vec3::new(2.5, 0.0, -2.0));
-        assert_eq!(room.access_points, [Vec3::new(1.0, 0.0, -4.0)]);
-        assert_eq!(room.project_position(room.access_points[0]), [11.0, 1.0]);
+        let ap = room.devices.access_points[0].1;
+        assert_eq!(ap, Vec3::new(1.0, 0.0, -4.0));
+        assert_eq!(room.project_position(ap), [11.0, 1.0]);
     }
 
     #[test]
@@ -363,13 +449,20 @@ access_points = [[11.0, 1.0, 6.5]]
             }]))
             .init_resource::<Time>()
             .init_resource::<Theme>()
+            .init_resource::<LatestOccupancy>()
+            .init_resource::<LatestDiagnostics>()
             .init_resource::<TrackTrails>()
             .add_systems(Update, update_trails);
         app.update();
-        assert!(app.world().resource::<TrackTrails>().0.contains_key(&7));
+        assert!(
+            app.world()
+                .resource::<TrackTrails>()
+                .active
+                .contains_key(&7)
+        );
         app.world_mut().resource_mut::<BridgeStats>().connected = false;
         app.update();
-        assert!(app.world().resource::<TrackTrails>().0.is_empty());
+        assert!(app.world().resource::<TrackTrails>().active.is_empty());
     }
 
     #[test]

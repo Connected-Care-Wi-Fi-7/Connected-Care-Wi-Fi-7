@@ -9,3 +9,9 @@ scene = "../crates/cc-sim/scenes/viewer-walk.toml"
 space = "space.example.toml"
 frame_rate_hz = 30
 seed = 42
+
+# Tracks sit at half the body height, so fall.toml drops 0.75 m. The real
+# stages only see the last 0.5 m of it, once the reflection appears, and
+# sit.toml drops under 0.2 m in any 500 ms window. 0.35 m lies between.
+[threshold_fall]
+min_drop_m = 0.35

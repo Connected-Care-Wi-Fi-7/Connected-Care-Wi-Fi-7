@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use cc_core::{Alert, AlertSink, AlertSinkError};
+use cc_pipeline::IngestClock;
 
 use crate::bridge::PipelineSender;
 
@@ -28,9 +29,12 @@ pub const DEFAULT_DISPLAY_TIMEOUT: Duration = Duration::from_millis(100);
 ///
 /// - the viewer has closed;
 /// - the panel is collapsed, or has not been drawn yet. This fails at once,
-///   without waiting, so a collapsed panel adds no latency to the pipeline and
-///   a retrying caller does not wait on every attempt. The alert is still
-///   added to the log, so it is there when the panel is opened;
+///   without waiting, so this sink adds no latency for a collapsed panel and
+///   a retrying caller does not wait on every attempt. A retrying caller still
+///   sleeps between attempts: with `cc-alerts` retries, as for real-stage
+///   launches, each failed alert holds the alerts stage for the retry delays.
+///   The alert is still added to the log, so it is there when the panel is
+///   opened;
 /// - the panel is open but does not confirm within the timeout.
 ///
 /// Resending an alert that did reach the panel does not add it twice.
@@ -44,6 +48,7 @@ pub struct DashboardSink {
     shown: Receiver<u64>,
     panel_open: Arc<AtomicBool>,
     timeout: Duration,
+    ingest_clock: Option<IngestClock>,
 }
 
 /// The viewer's end of the confirmations. Insert it as a resource; the alert
@@ -80,6 +85,7 @@ impl DashboardSink {
             shown: rx,
             panel_open: Arc::clone(&panel_open),
             timeout,
+            ingest_clock: None,
         };
         let confirmations = AlertConfirmations {
             shown: tx,
@@ -91,7 +97,17 @@ impl DashboardSink {
 
 impl AlertSink for DashboardSink {
     fn publish(&mut self, alert: &Alert) -> Result<(), AlertSinkError> {
-        self.publish_timed(alert, None)
+        let ingested_at = self.ingest_clock.as_ref().and_then(IngestClock::get);
+        self.publish_timed(alert, ingested_at)
+    }
+}
+
+impl DashboardSink {
+    /// Measures each alert's latency from the ingest time of the frame that
+    /// raised it, when `cc-pipeline` publishes to this sink itself.
+    pub(crate) fn with_ingest_clock(mut self, clock: IngestClock) -> Self {
+        self.ingest_clock = Some(clock);
+        self
     }
 }
 

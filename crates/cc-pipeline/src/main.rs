@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use cc_core::AlertKind;
+use cc_core::{AlertKind, Track};
 use cc_pipeline::{
-    FakeOptions, PipelineOptions, PipelineOutput, build_stages, load_pipeline_config, spawn,
-    spawn_ground_truth,
+    FakeAlertSink, FakeOptions, PipelineOptions, PipelineOutput, build_stages,
+    load_pipeline_config, real_stage_source, spawn, spawn_ground_truth, spawn_real_stages,
 };
 use cc_sim::SimulatedSource;
 
@@ -42,20 +42,49 @@ fn main() -> Result<()> {
     if let Some(frames) = frames {
         fakes.frame_count = frames;
     }
-    let ((pipeline, outputs), verification) = if let Some(inputs) = ground_truth {
-        let source = SimulatedSource::new(inputs.scene, inputs.frame_rate_hz, inputs.seed)?
-            .with_frame_limit(frames);
-        (
-            spawn_ground_truth(&config, &fakes, source, &inputs.space)?,
-            "Scripted occupancy is simulator-verified. Latency is measured during unpaced replay and does not represent a real-time run.",
-        )
-    } else {
-        (
+    let ((pipeline, outputs), verification) = match ground_truth {
+        Some(mut inputs) => match inputs.real_stages.take() {
+            Some(real) => {
+                let source = real_stage_source(
+                    inputs.scene,
+                    inputs.frame_rate_hz,
+                    inputs.seed,
+                    &real.layout,
+                )?
+                .with_frame_limit(frames);
+                // The alert log records every alert; the console prints them below.
+                let sink = Box::new(FakeAlertSink::new());
+                (
+                    spawn_real_stages(&config, &fakes, source, &inputs.space, &real, sink, None)?,
+                    "Real cc-dsp, cc-mapping and cc-alerts stages on simulated CSI: every figure is simulator-verified, not hardware-verified. Latency is measured during unpaced replay and does not represent a real-time run.",
+                )
+            }
+            None => {
+                let source = SimulatedSource::new(inputs.scene, inputs.frame_rate_hz, inputs.seed)?
+                    .with_frame_limit(frames);
+                (
+                    spawn_ground_truth(&config, &fakes, source, &inputs.space)?,
+                    "Scripted occupancy is simulator-verified. Latency is measured during unpaced replay and does not represent a real-time run.",
+                )
+            }
+        },
+        None => (
             spawn(build_stages(&config, &fakes)?, PipelineOptions::default())?,
             "Stages are fakes: these figures are fake-verified, not hardware-verified.",
-        )
+        ),
     };
+    let mut errors = Vec::new();
     for output in outputs {
+        if let PipelineOutput::Frame {
+            tracks,
+            diagnostics,
+            ..
+        } = &output
+            && let [track] = tracks.as_slice()
+            && diagnostics.estimated
+        {
+            errors.extend(position_error(track, &diagnostics.ground_truth));
+        }
         if let PipelineOutput::Alert(alert) = output {
             let kind = match alert.kind {
                 AlertKind::PossibleFall => "possible fall",
@@ -68,6 +97,26 @@ fn main() -> Result<()> {
     let report = pipeline.join()?;
     println!();
     println!("{report}");
+    if !errors.is_empty() {
+        errors.sort_by(f64::total_cmp);
+        let mean = errors.iter().sum::<f64>() / errors.len() as f64;
+        let p95 = errors[(errors.len() * 95 / 100).min(errors.len() - 1)];
+        println!(
+            "position error to the nearest scripted occupant: mean {mean:.3} m, p95 {p95:.3} m over {} of {} frames with an estimate",
+            errors.len(),
+            report.frames
+        );
+    }
     println!("{verification}");
     Ok(())
+}
+
+/// Floor distance from an estimated track to the nearest scripted occupant.
+fn position_error(track: &Track, scripted: &[Track]) -> Option<f64> {
+    scripted
+        .iter()
+        .map(|truth| {
+            (track.position.x - truth.position.x).hypot(track.position.y - truth.position.y)
+        })
+        .min_by(f64::total_cmp)
 }

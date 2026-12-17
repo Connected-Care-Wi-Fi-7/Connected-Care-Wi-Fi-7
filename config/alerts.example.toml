@@ -6,3 +6,19 @@ max_attempts = 3
 # Wait between tries, in milliseconds. The worst-case added wait is
 # (max_attempts - 1) * delay_ms; keep it well under the 250 ms alert target.
 delay_ms = 50
+
+# Floor-area trigger zones in room coordinates (metres, ADR 0002), inside
+# space.example.toml. A track entering a zone raises a zone-entry alert.
+# min is included and max excluded on each axis. Each id must be unique.
+# There are no zones by default; these two are for the demo scenes.
+[[zones]]
+id = 1
+name = "Doorway"
+min = [0.0, 0.0]
+max = [1.0, 1.5]
+
+[[zones]]
+id = 2
+name = "Bed"
+min = [3.0, 1.5]
+max = [4.5, 3.0]

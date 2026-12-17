@@ -10,7 +10,10 @@ use cc_sim::Scene;
 
 use crate::{
     alert_log::AlertLog,
-    bridge::{self, BridgeStats, LatestOccupancy, LatestTracks, PipelineReceiver},
+    bridge::{
+        self, BridgeStats, LatestDiagnostics, LatestOccupancy, LatestTracks, PipelineReceiver,
+        StageLatency,
+    },
     dashboard_sink::AlertConfirmations,
     fake_source,
     pipeline_source::{self, PipelineSourcePlugin},
@@ -104,6 +107,11 @@ pub(crate) struct Scenarios {
     fits: Vec<bool>,
     /// The `--pipeline` file and the space given with it, if any.
     configured: Option<(PathBuf, Option<PathBuf>)>,
+    /// Run example scenes through the real DSP, mapping and alert stages
+    /// rather than replaying their scripted positions.
+    pub(crate) estimated: bool,
+    /// Where example scenes run through the real stages log their alerts.
+    logs: PathBuf,
 }
 
 impl Scenarios {
@@ -125,6 +133,17 @@ impl Scenarios {
         }
     }
 
+    /// Choose estimated or scripted positions for the example scenes. A
+    /// running example restarts in the new mode on the next update.
+    pub(crate) fn set_estimated(&mut self, estimated: bool) {
+        if self.estimated != estimated {
+            self.estimated = estimated;
+            if let Scenario::Example(_) = self.current {
+                self.requested = Some(self.current);
+            }
+        }
+    }
+
     /// Switch on the next update. Requesting the current scenario restarts it.
     pub(crate) fn request(&mut self, scenario: Scenario) {
         self.requested = Some(scenario);
@@ -142,6 +161,8 @@ impl ScenarioPlugin {
                 .as_ref()
                 .map_or(Scenario::Demo, |_| Scenario::Configured),
             requested: None,
+            estimated: true,
+            logs: pipeline_source::default_log_dir(),
             fits: examples_fitting(&space),
             space,
             configured,
@@ -176,6 +197,9 @@ fn switch(world: &mut World) {
     reset::<BridgeStats>(world);
     reset::<LatestOccupancy>(world);
     reset::<LatestTracks>(world);
+    reset::<LatestDiagnostics>(world);
+    reset::<StageLatency>(world);
+    reset::<pipeline_source::StageOverlay>(world);
     reset::<TrackTrails>(world);
     reset::<AlertLog>(world);
     reset::<InputRate>(world);
@@ -199,7 +223,12 @@ fn launch(world: &mut World, choice: Scenario, scenarios: &Scenarios) -> Result<
         Scenario::Example(i) => {
             let (name, scene) = EXAMPLES.get(i).context("unknown example scene")?;
             ensure!(scenarios.fits(choice), "{name}: {DOES_NOT_FIT}");
-            let launch = pipeline_source::example(scene, scenarios.space.clone())?;
+            let launch = pipeline_source::example(
+                scene,
+                scenarios.space.clone(),
+                scenarios.estimated,
+                &scenarios.logs,
+            )?;
             pipeline_source::queue(world, launch, name);
         }
     }
@@ -223,10 +252,17 @@ mod tests {
     use cc_sim::{Scene, SimulatedSource};
 
     use super::*;
+    use crate::bridge::LatestDiagnostics;
     use crate::bridge::{BridgePlugin, FeedName, ReplayStatus};
+    use cc_pipeline::HeightSource;
 
     fn example_space() -> SpaceConfig {
         SpaceConfig::from_toml(include_str!("../../../config/space.example.toml")).unwrap()
+    }
+
+    /// Alert logs for examples run through the real stages, outside the repo.
+    fn test_logs() -> PathBuf {
+        std::env::temp_dir().join(format!("cc-viewer-scenario-{}", std::process::id()))
     }
 
     #[test]
@@ -238,6 +274,7 @@ mod tests {
         small.validate().unwrap();
         let mut app = App::new();
         app.add_plugins((BridgePlugin, ScenarioPlugin::new(small, None)));
+        app.world_mut().resource_mut::<Scenarios>().logs = test_logs();
         let walk = Scenario::Example(0);
         assert!(!app.world().resource::<Scenarios>().fits(walk));
         assert!(app.world().resource::<Scenarios>().fits(Scenario::Demo));
@@ -289,6 +326,7 @@ mod tests {
             fake_source::FakeSourcePlugin::new(&space).unwrap(),
             ScenarioPlugin::new(space, None),
         ));
+        app.world_mut().resource_mut::<Scenarios>().logs = test_logs();
         wait_for_frame(&mut app);
         assert_eq!(app.world().resource::<FeedName>().0, "Simulated feed");
 
@@ -304,6 +342,28 @@ mod tests {
         );
         wait_for_frame(&mut app);
         assert_eq!(app.world().resource::<Scenarios>().current, fall);
+        let height = |app: &App| {
+            app.world()
+                .resource::<LatestDiagnostics>()
+                .frame
+                .height_source
+        };
+        assert_eq!(
+            height(&app),
+            HeightSource::Scripted,
+            "examples start estimated"
+        );
+        let estimated = |app: &App| app.world().resource::<LatestDiagnostics>().frame.estimated;
+        assert!(estimated(&app), "real stages");
+
+        app.world_mut()
+            .resource_mut::<Scenarios>()
+            .set_estimated(false);
+        app.update();
+        wait_for_frame(&mut app);
+        assert_eq!(app.world().resource::<FeedName>().0, "Fall");
+        assert_eq!(height(&app), HeightSource::Mapped, "scripted replay");
+        assert!(!estimated(&app), "scripted replay");
 
         app.world_mut()
             .resource_mut::<Scenarios>()

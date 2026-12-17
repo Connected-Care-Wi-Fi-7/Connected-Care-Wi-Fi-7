@@ -1,6 +1,7 @@
 //! Diagram markers with short leaders and collision-aware label placement.
 
 use bevy_egui::egui::{self, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
+use cc_pipeline::ESTIMATED_TRACK_ID;
 
 use super::{
     Feed,
@@ -17,6 +18,14 @@ struct Mark {
     selection: Option<Selection>,
     label: String,
     urgent: bool,
+    style: MarkStyle,
+}
+
+#[derive(PartialEq)]
+enum MarkStyle {
+    Normal,
+    Scripted,
+    Held,
 }
 
 pub(super) fn show(
@@ -30,7 +39,28 @@ pub(super) fn show(
 ) {
     let now = feed.time.elapsed_secs_f64();
     let mut points = Vec::new();
-    let trails = &feed.trails.0;
+    if plan.ghost && feed.pipeline.estimated() {
+        for truth in &feed.pipeline.frame.ground_truth {
+            let at = feed.room.floor_position(truth.position.x, truth.position.y);
+            points.push(Mark {
+                position: projection.project(at),
+                selection: None,
+                label: "Scripted position".into(),
+                urgent: false,
+                style: MarkStyle::Scripted,
+            });
+        }
+    }
+    if let Some(point) = feed.trails.held_position() {
+        points.push(Mark {
+            position: projection.project(point),
+            selection: Some(Selection::Track(ESTIMATED_TRACK_ID)),
+            label: "no reflection".into(),
+            urgent: false,
+            style: MarkStyle::Held,
+        });
+    }
+    let trails = &feed.trails.active;
     for (&id, trail) in trails {
         let position = projection.project(trail.position(now, theme));
         if plan.trails {
@@ -66,6 +96,7 @@ pub(super) fn show(
             selection: Some(Selection::Track(id)),
             label: format!("Track {id}"),
             urgent,
+            style: MarkStyle::Normal,
         });
     }
     for centre in feed
@@ -80,23 +111,26 @@ pub(super) fn show(
                 selection: None,
                 label: "Person".into(),
                 urgent: false,
+                style: MarkStyle::Normal,
             });
         }
     }
-    for (i, &ap) in feed.room.access_points().iter().enumerate() {
+    for (i, (name, ap)) in feed.devices().access_points.iter().enumerate() {
         points.push(Mark {
-            position: projection.project(ap),
+            position: projection.project(*ap),
             selection: Some(Selection::AccessPoint(i)),
-            label: format!("AP {}", i + 1),
+            label: name.clone(),
             urgent: false,
+            style: MarkStyle::Normal,
         });
     }
-    for (i, (id, point)) in feed.room.receivers.iter().enumerate() {
+    for (i, (id, point)) in feed.devices().receivers.iter().enumerate() {
         points.push(Mark {
             position: projection.project(*point),
             selection: Some(Selection::Receiver(i)),
             label: id.clone(),
             urgent: false,
+            style: MarkStyle::Normal,
         });
     }
     let bounds = p.clip_rect();
@@ -104,6 +138,17 @@ pub(super) fn show(
     points.retain(|point| bounds.contains(point.position));
     let marker_rect = |position| Rect::from_center_size(position, vec2(size, size));
     let mut occupied: Vec<_> = points.iter().map(|m| marker_rect(m.position)).collect();
+    // Reserve the warning first, even with ordinary labels hidden. The
+    // scripted ring still paints behind the last measured position.
+    if let Some(held) = points.iter().find(|m| m.style == MarkStyle::Held) {
+        label(
+            p,
+            theme,
+            held,
+            &mut occupied,
+            held.selection == plan.selection,
+        );
+    }
     for mark in &points {
         let target = marker_rect(mark.position);
         let selected = mark.selection.is_some() && mark.selection == plan.selection;
@@ -123,7 +168,7 @@ pub(super) fn show(
             }
         }
         marker(p, theme, mark, selected || hovered);
-        if plan.labels || selected || hovered {
+        if mark.style != MarkStyle::Held && (plan.labels || selected || hovered) {
             label(p, theme, mark, &mut occupied, selected);
         }
     }
@@ -148,6 +193,12 @@ fn marker(p: &Painter, t: &Theme, mark: &Mark, selected: bool) {
         _ => ink,
     };
     let radius = size * 0.48;
+    if mark.style == MarkStyle::Scripted {
+        let ring = Stroke::new(2.0, t.text.muted.egui());
+        p.circle_stroke(c, radius * 1.1, ring);
+        p.circle_stroke(c, radius * 0.45, Stroke::new(1.0, t.text.muted.egui()));
+        return;
+    }
     if selected || mark.urgent {
         p.circle_stroke(c, radius * 1.8, Stroke::new(1.5, ink.egui_alpha(156)));
     }
@@ -167,6 +218,11 @@ fn marker(p: &Painter, t: &Theme, mark: &Mark, selected: bool) {
             Icon::Signal
         };
         icon.paint(p, c, size * 0.69, ink.egui());
+    } else if mark.style == MarkStyle::Held {
+        p.circle_filled(c, radius, t.surface.panel.egui());
+        p.circle_filled(c, radius, ink.egui_alpha(42));
+        p.circle_stroke(c, radius, Stroke::new(1.25, ink.egui_alpha(135)));
+        Icon::Person.paint(p, c, size * 0.68, ink.egui());
     } else {
         p.circle_filled(c, radius * 1.68, colour.egui_alpha(38));
         p.circle_stroke(c, radius * 1.68, Stroke::new(1.25, colour.egui_alpha(95)));
@@ -205,7 +261,9 @@ fn label(p: &Painter, t: &Theme, mark: &Mark, occupied: &mut Vec<Rect>, selected
     };
     let text = p.layout_no_wrap(mark.label.clone(), t.strong(TypeStep::Meta), ink.egui());
     let body = t.size.body;
-    let track = if let Some(Selection::Track(id)) = mark.selection {
+    let track = if let Some(Selection::Track(id)) = mark.selection
+        && mark.style != MarkStyle::Held
+    {
         Some(id)
     } else {
         None

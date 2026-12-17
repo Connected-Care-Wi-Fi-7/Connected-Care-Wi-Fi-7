@@ -21,6 +21,7 @@
 //! `start_session` is for the walking demo. Pipeline frames carry their own
 //! `ingested_at` clock, shared with the corresponding alerts.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use cc_core::{Alert, OccupancyFrame, Track};
+use cc_pipeline::{FrameDiagnostics, StageTimings};
 
 /// How many state updates the channel holds before the producer starts dropping.
 pub const CHANNEL_CAPACITY: usize = 256;
@@ -49,6 +51,10 @@ pub enum PipelineOutput {
         tracks: Vec<Track>,
         /// Pipeline clock origin for this frame.
         ingested_at: Instant,
+        /// DSP features and scripted positions for this capture.
+        diagnostics: Box<FrameDiagnostics>,
+        /// Time this capture spent in each pipeline stage.
+        timings: StageTimings,
     },
     /// A new occupancy estimate.
     Occupancy(OccupancyFrame),
@@ -259,6 +265,75 @@ pub struct LatestOccupancy(pub Option<OccupancyFrame>);
 #[derive(Resource, Debug, Default)]
 pub struct LatestTracks(pub Vec<Track>);
 
+/// What the latest pipeline frame shows beyond occupancy and tracks.
+#[derive(Resource, Debug, Default)]
+pub struct LatestDiagnostics {
+    /// DSP features, scripted positions and height source.
+    pub frame: FrameDiagnostics,
+    /// Floor distance in metres from the estimated track to the nearest
+    /// scripted occupant. Simulator only.
+    pub position_error_m: Option<f64>,
+}
+
+impl LatestDiagnostics {
+    /// Whether the tracks are estimated by the real stages rather than
+    /// scripted. Only then is there a scripted position to compare.
+    pub fn estimated(&self) -> bool {
+        self.frame.estimated
+    }
+
+    fn update(&mut self, frame: FrameDiagnostics, tracks: &[Track]) {
+        self.position_error_m = match tracks {
+            [track] if frame.estimated => frame
+                .ground_truth
+                .iter()
+                .map(|truth| {
+                    (track.position.x - truth.position.x).hypot(track.position.y - truth.position.y)
+                })
+                .min_by(f64::total_cmp),
+            _ => None,
+        };
+        self.frame = frame;
+    }
+}
+
+/// Per-stage time of the latest pipeline frame and the mean over recent ones.
+#[derive(Resource, Debug, Default)]
+pub struct StageLatency {
+    recent: VecDeque<StageTimings>,
+}
+
+impl StageLatency {
+    /// How many recent frames the means cover.
+    pub const WINDOW: usize = 120;
+
+    pub(crate) fn record(&mut self, timings: StageTimings) {
+        if self.recent.len() == Self::WINDOW {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(timings);
+    }
+
+    /// One row per stage and end to end: name, latest time and mean time.
+    /// Times are `None` before the first pipeline frame.
+    pub fn rows(&self) -> [(&'static str, Option<Duration>, Option<Duration>); 5] {
+        type Field = fn(&StageTimings) -> Duration;
+        let pick: [(&'static str, Field); 5] = [
+            ("dsp", |t| t.dsp),
+            ("mapping", |t| t.mapping),
+            ("classifier", |t| t.classifier),
+            ("alerts", |t| t.alerts),
+            ("end-to-end", |t| t.end_to_end),
+        ];
+        pick.map(|(name, field)| {
+            let latest = self.recent.back().map(field);
+            let count = u32::try_from(self.recent.len()).unwrap_or(u32::MAX);
+            let mean = (count > 0).then(|| self.recent.iter().map(field).sum::<Duration>() / count);
+            (name, latest, mean)
+        })
+    }
+}
+
 /// Sent once for every alert that arrives from the pipeline.
 #[derive(Message, Debug, Clone)]
 pub struct AlertReceived {
@@ -340,6 +415,8 @@ impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LatestOccupancy>()
             .init_resource::<LatestTracks>()
+            .init_resource::<LatestDiagnostics>()
+            .init_resource::<StageLatency>()
             .init_resource::<BridgeStats>()
             .init_resource::<FeedName>()
             .add_message::<AlertReceived>()
@@ -353,6 +430,7 @@ pub fn drain_pipeline(
     mut stats: ResMut<BridgeStats>,
     mut occupancy: ResMut<LatestOccupancy>,
     mut tracks: ResMut<LatestTracks>,
+    (mut diagnostics, mut latency): (ResMut<LatestDiagnostics>, ResMut<StageLatency>),
     mut alerts: MessageWriter<AlertReceived>,
 ) {
     let Some(receiver) = receiver else {
@@ -386,9 +464,13 @@ pub fn drain_pipeline(
                         occupancy: frame,
                         tracks: latest,
                         ingested_at,
+                        diagnostics: frame_diagnostics,
+                        timings,
                     } => {
                         stats.frames += 1;
                         stats.state_latency = Some(now.saturating_duration_since(ingested_at));
+                        diagnostics.update(*frame_diagnostics, &latest);
+                        latency.record(timings);
                         occupancy.0 = Some(frame);
                         tracks.0 = latest;
                         if let Some(schedule) = schedule.as_mut() {
@@ -455,6 +537,9 @@ pub fn drain_pipeline(
         if !tracks.0.is_empty() {
             tracks.0.clear();
         }
+        if diagnostics.position_error_m.is_some() || !diagnostics.frame.ground_truth.is_empty() {
+            *diagnostics = LatestDiagnostics::default();
+        }
     }
 }
 
@@ -463,6 +548,7 @@ mod tests {
     use super::*;
     use bevy::ecs::message::Messages;
     use cc_core::{AlertKind, Position};
+    use cc_pipeline::{FrameDiagnostics, StageTimings};
 
     fn test_app() -> (App, PipelineSender) {
         let mut app = App::new();
@@ -513,6 +599,8 @@ mod tests {
             occupancy: frame,
             tracks: vec![track(13)],
             ingested_at: first,
+            diagnostics: Box::default(),
+            timings: StageTimings::default(),
         })
         .unwrap();
         tx.send_alert(alert(5), Some(first)).unwrap();
@@ -546,7 +634,58 @@ mod tests {
             },
             tracks: vec![track(timestamp)],
             ingested_at: Instant::now(),
+            diagnostics: Box::default(),
+            timings: StageTimings::default(),
         }
+    }
+
+    #[test]
+    fn real_stage_frames_update_the_diagnostics_and_stage_latency() {
+        let (mut app, tx) = test_app();
+        let PipelineOutput::Frame {
+            occupancy, tracks, ..
+        } = frame(1)
+        else {
+            unreachable!()
+        };
+        let scripted = Track {
+            position: Position {
+                x: 1.3,
+                y: 2.4,
+                z: Some(0.9),
+            },
+            ..track(1)
+        };
+        for (dsp, alerts) in [(4, 1), (2, 3)] {
+            tx.send(PipelineOutput::Frame {
+                occupancy: occupancy.clone(),
+                tracks: tracks.clone(),
+                ingested_at: Instant::now(),
+                diagnostics: Box::new(FrameDiagnostics {
+                    ground_truth: vec![scripted.clone()],
+                    motion_energy: Some(0.5),
+                    estimated: true,
+                    ..FrameDiagnostics::default()
+                }),
+                timings: StageTimings {
+                    dsp: Duration::from_millis(dsp),
+                    alerts: Duration::from_millis(alerts),
+                    ..StageTimings::default()
+                },
+            })
+            .unwrap();
+        }
+        app.update();
+        let latest = app.world().resource::<LatestDiagnostics>();
+        assert_eq!(latest.frame.motion_energy, Some(0.5));
+        // The track is at (1.0, 2.0); the scripted occupant at (1.3, 2.4).
+        assert!((latest.position_error_m.unwrap() - 0.5).abs() < 1e-9);
+        let latency = app.world().resource::<StageLatency>();
+        let rows = latency.rows();
+        assert_eq!(rows[0].0, "dsp");
+        assert_eq!(rows[0].1, Some(Duration::from_millis(2)));
+        assert_eq!(rows[0].2, Some(Duration::from_millis(3)));
+        assert_eq!(rows[3].2, Some(Duration::from_millis(2)));
     }
 
     #[test]

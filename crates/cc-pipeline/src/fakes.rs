@@ -13,7 +13,7 @@ use cc_core::{
 };
 use thiserror::Error;
 
-use crate::pipeline::{MappingOutput, StageError};
+use crate::pipeline::{FrameDiagnostics, MappingOutput, StageError};
 
 /// Settings for the fake source and classifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +240,7 @@ pub fn fake_mapping(frame: &ProcessedFrame) -> Result<MappingOutput, StageError>
             position: centre(),
             timestamp: frame.captured_at_ns,
         }],
+        diagnostics: FrameDiagnostics::default(),
     })
 }
 

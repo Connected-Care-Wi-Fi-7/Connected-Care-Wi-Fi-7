@@ -29,6 +29,7 @@ pub fn fake_stages(options: &FakeOptions) -> (Stages, SharedAlerts) {
         rules: Box::new(move |_, events| rules.apply(events)),
         aux: Box::new(FakeAuxSensor),
         sink: Box::new(sink),
+        ingest_clock: None,
     };
     (stages, alerts)
 }

@@ -5,7 +5,7 @@ use cc_mapping::{VoxelGrid, VoxelGridError};
 use cc_sim::Scene;
 use thiserror::Error;
 
-use crate::pipeline::MappingOutput;
+use crate::pipeline::{FrameDiagnostics, MappingOutput};
 
 /// A scene sample that cannot be represented in the configured grid.
 #[derive(Debug, Error)]
@@ -45,6 +45,30 @@ pub fn ground_truth_occupancy(
     timestamp_ns: u64,
 ) -> Result<OccupancyFrame, GroundTruthError> {
     ground_truth_mapping(scene, grid, timestamp_ns).map(|mapped| mapped.occupancy)
+}
+
+/// Scripted occupants at a capture time as tracks, each at half its body
+/// height like [`ground_truth_occupancy`]'s centroids, with that body height.
+///
+/// Returns `None` if the timestamp is outside the scene.
+pub(crate) fn scripted_tracks(scene: &Scene, timestamp_ns: u64) -> Option<Vec<(Track, f64)>> {
+    let poses = scene.sample_at_ns(timestamp_ns)?;
+    Some(
+        poses
+            .map(|pose| {
+                let track = Track {
+                    id: pose.id,
+                    position: Position {
+                        x: pose.x_m,
+                        y: pose.y_m,
+                        z: Some(pose.height_m / 2.0),
+                    },
+                    timestamp: timestamp_ns,
+                };
+                (track, pose.height_m)
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn ground_truth_mapping(
@@ -106,6 +130,10 @@ pub(crate) fn ground_truth_mapping(
             timestamp: timestamp_ns,
             grid: occupancy,
             centroids,
+        },
+        diagnostics: FrameDiagnostics {
+            ground_truth: tracks.clone(),
+            ..FrameDiagnostics::default()
         },
         tracks,
     })

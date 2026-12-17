@@ -6,7 +6,7 @@ use bevy_egui::egui::{
     self, Align2, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
-use super::{Feed, PanelVisibility, ViewMode, icons::Icon, map_labels, widgets};
+use super::{Feed, PanelVisibility, ViewMode, icons::Icon, map_labels, overlays, widgets};
 use crate::{
     alert_log::AlertLog,
     scene::{Room, grid_lines},
@@ -29,6 +29,10 @@ pub(super) struct Plan {
     cells: bool,
     pub(super) labels: bool,
     pub(super) trails: bool,
+    /// Draw the scripted occupant behind each estimated position.
+    pub(super) ghost: bool,
+    ray: bool,
+    zones: bool,
 }
 
 impl Default for Plan {
@@ -42,6 +46,9 @@ impl Default for Plan {
             cells: true,
             labels: true,
             trails: true,
+            ghost: true,
+            ray: true,
+            zones: true,
         }
     }
 }
@@ -165,6 +172,12 @@ impl Plan {
         if self.cells {
             occupied_cells(&area, theme, projection, feed);
         }
+        if self.zones {
+            overlays::zones(&area, theme, projection, feed);
+        }
+        if self.ray {
+            overlays::ray(&area, theme, projection, feed);
+        }
         map_labels::show(ui, &area, theme, projection, feed, log, self);
         self.tools(ui, theme, inner, panels);
         scale_bar(&p, theme, inner, projection.scale);
@@ -202,9 +215,18 @@ impl Plan {
         let now = feed.time.elapsed_secs_f64();
         if let Some(selection) = self.selection {
             let point = match selection {
-                Selection::Track(id) => feed.trails.0.get(&id).map(|t| t.position(now, theme)),
-                Selection::AccessPoint(i) => feed.room.access_points().get(i).copied(),
-                Selection::Receiver(i) => feed.room.receivers.get(i).map(|(_, p)| *p),
+                Selection::Track(id) => feed
+                    .trails
+                    .active
+                    .get(&id)
+                    .map(|t| t.position(now, theme))
+                    .or_else(|| {
+                        feed.trails
+                            .held_position()
+                            .filter(|_| id == cc_pipeline::ESTIMATED_TRACK_ID)
+                    }),
+                Selection::AccessPoint(i) => feed.devices().access_points.get(i).map(|(_, p)| *p),
+                Selection::Receiver(i) => feed.devices().receivers.get(i).map(|(_, p)| *p),
             };
             if let Some(point) = point {
                 self.offset = (base.project(feed.room.centre()) - base.project(point)) * self.zoom;
@@ -278,6 +300,9 @@ impl Plan {
             ui.checkbox(&mut self.grid, "Grid");
             ui.checkbox(&mut self.cells, "Occupied cells");
             ui.checkbox(&mut self.trails, "Movement trails");
+            ui.checkbox(&mut self.ghost, "Scripted position");
+            ui.checkbox(&mut self.ray, "Reflection ray");
+            ui.checkbox(&mut self.zones, "Zones");
         });
         let (icon, label) = if panels.expanded {
             (Icon::Restore, "Restore panels")

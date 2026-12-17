@@ -13,7 +13,9 @@ use cc_core::{AlertSink, AuxSensor, CsiFrame, CsiPoll, CsiSource, FallEvent};
 
 use crate::{
     metrics::{LatencyRecorder, Stage},
-    pipeline::{AlertRules, MappingOutput, PipelineError, PipelineOutput},
+    pipeline::{
+        AlertRules, IngestClock, MappingOutput, PipelineError, PipelineOutput, StageTimings,
+    },
 };
 
 /// A frame or stage result travelling between stages.
@@ -22,6 +24,8 @@ pub(crate) struct Timed<T> {
     pub(crate) seq: u64,
     /// When the source received the frame.
     pub(crate) ingested_at: Instant,
+    /// Time the frame has spent in each stage so far.
+    pub(crate) timings: StageTimings,
     /// The stage result.
     pub(crate) item: T,
 }
@@ -63,6 +67,7 @@ pub(crate) fn run_source(
                     .send(Timed {
                         seq,
                         ingested_at,
+                        timings: StageTimings::default(),
                         item,
                     })
                     .is_err()
@@ -80,6 +85,7 @@ pub(crate) fn run_source(
 
 /// Runs `work` on every item until the input closes or the output's consumer is gone.
 pub(crate) fn run_stage<I, O>(
+    stage: Stage,
     rx: Receiver<Timed<I>>,
     tx: SyncSender<Timed<O>>,
     mut work: impl FnMut(I) -> Result<O, PipelineError>,
@@ -88,16 +94,20 @@ pub(crate) fn run_stage<I, O>(
     for Timed {
         seq,
         ingested_at,
+        mut timings,
         item,
     } in rx
     {
         let started = Instant::now();
         let item = work(item)?;
-        outcome.latency.record(started.elapsed());
+        let elapsed = started.elapsed();
+        outcome.latency.record(elapsed);
+        timings.set(stage, elapsed);
         if tx
             .send(Timed {
                 seq,
                 ingested_at,
+                timings,
                 item,
             })
             .is_err()
@@ -116,15 +126,20 @@ pub(crate) fn run_alerts(
     mut rules: AlertRules,
     mut aux: Box<dyn AuxSensor>,
     mut sink: Box<dyn AlertSink>,
+    ingest_clock: Option<IngestClock>,
 ) -> StageResult {
     let mut outcome = StageOutcome::default();
     for Timed {
         seq,
         ingested_at,
+        mut timings,
         item: (mapped, events),
     } in rx
     {
         let started = Instant::now();
+        if let Some(clock) = &ingest_clock {
+            clock.set(ingested_at);
+        }
         let alerts = rules(&mapped.tracks, &events).map_err(|source| PipelineError::Stage {
             stage: Stage::Alerts,
             source,
@@ -154,7 +169,9 @@ pub(crate) fn run_alerts(
                 outcome.last_aux_error = Some(error.to_string());
             }
         }
-        outcome.latency.record(started.elapsed());
+        timings.alerts = started.elapsed();
+        timings.end_to_end = elapsed;
+        outcome.latency.record(timings.alerts);
         let raised = alerts.len() as u64;
         // A send fails only once the receiver is dropped; outputs are then discarded.
         let frame = PipelineOutput::Frame {
@@ -162,6 +179,8 @@ pub(crate) fn run_alerts(
             occupancy: mapped.occupancy,
             tracks: mapped.tracks,
             ingested_at,
+            diagnostics: mapped.diagnostics,
+            timings,
         };
         let _ = out.send(frame);
         for alert in alerts {
@@ -192,8 +211,66 @@ mod tests {
         Timed {
             seq,
             ingested_at: Instant::now(),
+            timings: StageTimings::default(),
             item,
         }
+    }
+
+    #[test]
+    fn each_stage_records_its_own_time_on_the_frame() {
+        let (in_tx, in_rx) = sync_channel(1);
+        let (out_tx, out_rx) = sync_channel(1);
+        in_tx.send(timed(0, 0_u64)).unwrap();
+        drop(in_tx);
+        run_stage(Stage::Mapping, in_rx, out_tx, |x: u64| {
+            thread::sleep(Duration::from_millis(5));
+            Ok(x)
+        })
+        .unwrap();
+        let timings = out_rx.recv().unwrap().timings;
+        assert!(timings.mapping >= Duration::from_millis(5));
+        assert_eq!(timings.dsp, Duration::ZERO);
+        assert_eq!(timings.get(Stage::Mapping), Some(timings.mapping));
+        assert_eq!(timings.get(Stage::Source), None);
+    }
+
+    #[test]
+    fn alerts_stage_sets_the_ingest_clock_and_frame_timings() {
+        let mut source = FakeCsiSource::new(&FakeOptions::default()).unwrap();
+        let Ok(cc_core::CsiPoll::Frame(raw)) = source.poll_frame() else {
+            panic!("expected a frame");
+        };
+        let frame = crate::fake_dsp(source.session(), raw).unwrap();
+        let mut mapped = fake_mapping(&frame).unwrap();
+        mapped.diagnostics.motion_energy = Some(0.25);
+        let (tx, rx) = sync_channel(1);
+        let item = timed(0, (mapped, Vec::new()));
+        let ingested_at = item.ingested_at;
+        tx.send(item).unwrap();
+        drop(tx);
+        let clock = IngestClock::default();
+        let (out_tx, out_rx) = sync_channel(4);
+        let mut rules = FakeAlertRules::new();
+        run_alerts(
+            rx,
+            out_tx,
+            Box::new(move |_, events| rules.apply(events)),
+            Box::new(FakeAuxSensor),
+            Box::new(FakeAlertSink::new()),
+            Some(clock.clone()),
+        )
+        .unwrap();
+        assert_eq!(clock.get(), Some(ingested_at));
+        let Ok(PipelineOutput::Frame {
+            diagnostics,
+            timings,
+            ..
+        }) = out_rx.recv()
+        else {
+            panic!("expected a frame");
+        };
+        assert_eq!(diagnostics.motion_energy, Some(0.25));
+        assert!(timings.end_to_end >= timings.alerts);
     }
 
     #[test]
@@ -219,7 +296,7 @@ mod tests {
             in_tx.send(timed(seq, seq * 10)).unwrap();
         }
         drop(in_tx);
-        let outcome = run_stage(in_rx, out_tx, |x: u64| Ok(x + 1)).unwrap();
+        let outcome = run_stage(Stage::Dsp, in_rx, out_tx, |x: u64| Ok(x + 1)).unwrap();
         let out: Vec<(u64, u64)> = out_rx.iter().map(|t| (t.seq, t.item)).collect();
         assert_eq!(out, [(0, 1), (1, 11), (2, 21)]);
         assert_eq!(outcome.latency.summary().count, 3);
@@ -227,7 +304,7 @@ mod tests {
         let (in_tx, in_rx) = sync_channel(1);
         let (out_tx, _out_rx) = sync_channel::<Timed<u64>>(1);
         in_tx.send(timed(0, 0_u64)).unwrap();
-        let failed = run_stage(in_rx, out_tx, |_| {
+        let failed = run_stage(Stage::Dsp, in_rx, out_tx, |_| {
             Err(PipelineError::Stage {
                 stage: Stage::Dsp,
                 source: StageError("boom".into()),
@@ -266,6 +343,7 @@ mod tests {
             }),
             Box::new(FakeAuxSensor),
             Box::new(FakeAlertSink::new()),
+            None,
         )
         .unwrap();
         assert_eq!(*seen.lock().unwrap(), expected);
@@ -296,6 +374,7 @@ mod tests {
             Box::new(move |_, events| rules.apply(events)),
             Box::new(FakeAuxSensor),
             Box::new(FakeAlertSink::new()),
+            None,
         )
         .unwrap();
         assert_eq!(reader.join().unwrap(), 1);
@@ -332,6 +411,7 @@ mod tests {
             Box::new(move |_, events| rules.apply(events)),
             Box::new(SlowAuxSensor),
             Box::new(FakeAlertSink::new()),
+            None,
         )
         .unwrap();
         assert_eq!(out_rx.iter().count(), 1);
@@ -368,6 +448,7 @@ mod tests {
             Box::new(move |_, events| rules.apply(events)),
             Box::new(FakeAuxSensor),
             Box::new(sink),
+            None,
         )
         .unwrap();
         assert_eq!(

@@ -132,10 +132,11 @@ impl Harness {
             .insert_resource(log_with_events(3))
             .init_resource::<LatestOccupancy>()
             .init_resource::<InputRate>()
+            .init_resource::<StageLatency>()
+            .init_resource::<crate::bridge::LatestDiagnostics>()
             .init_resource::<DiagnosticsStore>()
-            .init_resource::<Time>()
-            .init_resource::<PanelVisibility>()
-            .init_resource::<ViewMode>();
+            .init_resource::<Time>();
+        init_resources(&mut app);
         let state = bevy::ecs::system::SystemState::new(app.world_mut());
         Self {
             app,
@@ -340,5 +341,243 @@ fn dismiss_and_show_leave_a_fall_open_and_the_rail_can_acknowledge_it() {
             assert_eq!(h.log().unacknowledged_high(), 0);
             assert_eq!(h.log().unacknowledged(), 3);
         }
+    }
+}
+
+#[test]
+fn engineering_telemetry_lists_the_latency_of_each_pipeline_stage() {
+    let mut h = Harness::new(1280.0, 900.0);
+    h.click("Engineering");
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        !labels.iter().any(|l| l.starts_with("Stage latency")),
+        "{labels:?}"
+    );
+    h.app
+        .world_mut()
+        .resource_mut::<StageLatency>()
+        .record(cc_pipeline::StageTimings {
+            dsp: std::time::Duration::from_millis(2),
+            ..default()
+        });
+    h.draw(vec![]);
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    for expected in [
+        "Stage latency · latest / mean",
+        "dsp",
+        "end-to-end",
+        "2 ms / 2 ms",
+    ] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "missing {expected}: {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn demo_radios_replace_the_room_devices_on_the_plan_and_in_current_information() {
+    let mut h = Harness::new(1280.0, 900.0);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/demo.example.toml");
+    crate::pipeline_source::configure(&mut h.app, &path, None).unwrap();
+    let labels = h.draw(vec![]);
+    for name in ["Router", "rx1"] {
+        let places: Vec<_> = labels.iter().filter(|(text, _)| text == name).collect();
+        assert_eq!(
+            places.len(),
+            2,
+            "{name} on both the plan and panel: {labels:?}"
+        );
+    }
+    for coords in ["0.0, 0.0 m", "3.0, 0.0 m"] {
+        assert!(labels.iter().any(|(text, _)| text == coords), "{labels:?}");
+    }
+    assert!(!labels.iter().any(|(text, _)| text == "AP 1"));
+    h.click("rx1");
+    assert_eq!(
+        h.controls.plan.selection,
+        Some(plan::Selection::Receiver(0))
+    );
+
+    h.app.world_mut().insert_resource(StageOverlay::default());
+    let labels = h.draw(vec![]);
+    assert!(labels.iter().any(|(text, _)| text == "AP 1"));
+    assert!(
+        !labels
+            .iter()
+            .any(|(text, _)| text == "Router" || text == "rx1")
+    );
+    assert_eq!(h.controls.plan.selection, None);
+}
+
+#[test]
+fn real_stage_layers_show_zones_and_the_scripted_position() {
+    let mut h = Harness::new(1280.0, 900.0);
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l == "Bed" || l == "Scripted position")
+    );
+    let world = h.app.world_mut();
+    world.insert_resource(crate::pipeline_source::StageOverlay {
+        zones: vec![
+            ("Doorway".into(), [0.0, 0.0], [1.0, 1.5]),
+            ("Bed".into(), [3.0, 1.5], [4.5, 3.0]),
+        ],
+        ..default()
+    });
+    let truth = cc_core::Track {
+        id: 1,
+        position: cc_core::Position {
+            x: 2.0,
+            y: 2.0,
+            z: Some(0.9),
+        },
+        timestamp: 0,
+    };
+    world
+        .resource_mut::<crate::bridge::LatestDiagnostics>()
+        .frame = cc_pipeline::FrameDiagnostics {
+        ground_truth: vec![truth],
+        estimated: true,
+        ..default()
+    };
+    h.draw(vec![]);
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    for expected in ["Doorway", "Bed", "Scripted position"] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "missing {expected}: {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn a_reflection_gap_holds_only_the_plan_marker_until_recovery_or_timeout() {
+    use crate::bridge::{self, LatestTracks};
+    let mut h = Harness::new(1280., 760.);
+    let layout = cc_sim::RadioLayout::from_toml(include_str!(
+        "../../../../crates/cc-sim/layouts/demo-two-antenna.toml"
+    ))
+    .unwrap();
+    h.app.world_mut().resource_mut::<StageOverlay>().devices =
+        Some(Devices::from_layout(&layout, [0.; 3]));
+    let (tx, rx) = bridge::channel();
+    h.app.add_plugins(bridge::BridgePlugin).insert_resource(rx);
+    let frame = |h: &mut Harness, ms: u64, measured: bool| {
+        let timestamp = ms * 1_000_000;
+        // During the first Long walk crossing the scripted ring moves
+        // away from the estimate and competes with its label for space.
+        let mut track = cc_core::Track {
+            id: cc_pipeline::ESTIMATED_TRACK_ID,
+            timestamp,
+            position: cc_core::Position {
+                x: 0.84,
+                y: 0.77,
+                z: Some(1.75),
+            },
+        };
+        let tracks = measured.then(|| track.clone()).into_iter().collect();
+        if !measured {
+            track.position.x = 2.16;
+        }
+        tx.send(bridge::PipelineOutput::Frame {
+            occupancy: cc_core::OccupancyFrame {
+                timestamp,
+                grid: cc_core::OccupancyGrid {
+                    origin: [0.; 3],
+                    dimensions: [1; 3],
+                    extent: [5., 4., 2.5],
+                    voxel_size: [5., 4., 2.5],
+                    cells: vec![cc_core::OccupancyState::Unknown],
+                },
+                centroids: measured
+                    .then(|| track.position.clone())
+                    .into_iter()
+                    .collect(),
+            },
+            tracks,
+            diagnostics: Box::new(cc_pipeline::FrameDiagnostics {
+                estimated: true,
+                ground_truth: vec![track],
+                ..default()
+            }),
+            ingested_at: std::time::Instant::now(),
+            timings: default(),
+        })
+        .unwrap();
+        h.app.update();
+        h.draw(vec![])
+            .into_iter()
+            .any(|(text, _)| text == "no reflection")
+    };
+    assert!(!frame(&mut h, 0, false), "no position during warm-up");
+    assert!(!frame(&mut h, 100, true));
+    assert!(frame(&mut h, 135, false), "show the last measured position");
+    let world = h.app.world();
+    assert!(world.resource::<LatestTracks>().0.is_empty());
+    assert!(
+        world
+            .resource::<LatestOccupancy>()
+            .0
+            .as_ref()
+            .unwrap()
+            .centroids
+            .is_empty()
+    );
+    assert_eq!(world.resource::<LatestDiagnostics>().position_error_m, None);
+    assert!(!frame(&mut h, 500, true), "live estimate replaces the hold");
+    assert!(frame(&mut h, 535, false));
+    (h.width, h.height) = (640., 480.);
+    assert!(frame(&mut h, 2565, false), "cover the Long walk crossing");
+    assert!(
+        !frame(&mut h, 2635, false),
+        "empty frames must not extend the hold"
+    );
+}
+
+#[test]
+fn estimated_feeds_show_the_position_error_and_reflection() {
+    let mut h = Harness::new(1280.0, 1000.0);
+    h.click("Engineering");
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l == "Position error" || l == "Motion energy")
+    );
+    let mut diagnostics = h
+        .app
+        .world_mut()
+        .resource_mut::<crate::bridge::LatestDiagnostics>();
+    diagnostics.position_error_m = Some(0.034);
+    diagnostics.frame = cc_pipeline::FrameDiagnostics {
+        motion_energy: Some(0.25),
+        reflections: vec![cc_core::ReflectionObservation {
+            tx: 0,
+            rxs: [0, 1],
+            path_length_m: 4.5,
+            bearing_rad: std::f64::consts::FRAC_PI_2,
+        }],
+        estimated: true,
+        ..default()
+    };
+    h.draw(vec![]);
+    let labels: Vec<_> = h.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    for expected in [
+        "Position error",
+        "0.03 m",
+        "Simulator-verified · height: scripted",
+        "Alert zone",
+        "0.250",
+        "4.50 m",
+        "90°",
+    ] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "missing {expected}: {labels:?}"
+        );
     }
 }

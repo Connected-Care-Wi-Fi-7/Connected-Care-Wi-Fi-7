@@ -8,6 +8,7 @@ mod info_panel;
 #[cfg(test)]
 mod interaction_tests;
 mod map_labels;
+mod overlays;
 mod plan;
 mod telemetry;
 mod top_bar;
@@ -23,10 +24,11 @@ use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 
 use crate::{
     alert_log::AlertLog,
-    bridge::{BridgeStats, FeedName, LatestOccupancy},
+    bridge::{BridgeStats, FeedName, LatestDiagnostics, LatestOccupancy, StageLatency},
     dashboard_sink::AlertConfirmations,
+    pipeline_source::StageOverlay,
     scenario::Scenarios,
-    scene::{Room, TrackTrails},
+    scene::{Devices, Room, TrackTrails},
     telemetry::InputRate,
     theme::{ApplyTheme, Theme, ThemeFile, fonts_ready},
 };
@@ -165,18 +167,25 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(EguiPlugin::default())
-            .init_resource::<PanelVisibility>()
-            .init_resource::<ViewMode>()
-            .add_systems(Startup, |mut commands: Commands| {
-                commands.spawn((Camera2d, Msaa::Off));
-            })
-            .add_systems(Update, toggle_tuning)
-            .add_systems(
-                EguiPrimaryContextPass,
-                layout.after(ApplyTheme).run_if(fonts_ready),
-            );
+        app.add_plugins(EguiPlugin::default());
+        init_resources(app);
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.spawn((Camera2d, Msaa::Off));
+        })
+        .add_systems(Update, toggle_tuning)
+        .add_systems(
+            EguiPrimaryContextPass,
+            layout.after(ApplyTheme).run_if(fonts_ready),
+        );
     }
+}
+
+/// Resources the dashboard reads that no other plugin is sure to provide.
+fn init_resources(app: &mut App) {
+    app.init_resource::<PanelVisibility>()
+        .init_resource::<ViewMode>()
+        // Only real-stage launches fill it; the walking demo has none.
+        .init_resource::<StageOverlay>();
 }
 
 fn toggle_tuning(keys: Res<ButtonInput<KeyCode>>, mut panels: ResMut<PanelVisibility>) {
@@ -192,6 +201,9 @@ struct Feed<'w> {
     trails: Res<'w, TrackTrails>,
     name: Res<'w, FeedName>,
     input_rate: Res<'w, InputRate>,
+    stage_latency: Res<'w, StageLatency>,
+    pipeline: Res<'w, LatestDiagnostics>,
+    overlay: Res<'w, StageOverlay>,
     diagnostics: Res<'w, DiagnosticsStore>,
     room: Res<'w, Room>,
     time: Res<'w, Time>,
@@ -199,6 +211,10 @@ struct Feed<'w> {
 }
 
 impl Feed<'_> {
+    fn devices(&self) -> &Devices {
+        self.overlay.devices.as_ref().unwrap_or(&self.room.devices)
+    }
+
     fn render_fps(&self) -> Option<f64> {
         self.diagnostics
             .get(&FrameTimeDiagnosticsPlugin::FPS)

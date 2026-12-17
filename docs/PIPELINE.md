@@ -13,7 +13,7 @@
 
 Each stage runs on its own thread, named `cc-pipeline-<stage>`, and reads from a `std::sync::mpsc::sync_channel`. A full channel blocks the sender, so the pipeline applies backpressure and never drops a frame. Frames keep the order the source produced them in, and each carries a sequence number from 0.
 
-The alerts stage applies the alert rules to the frame's tracks and fall events, so zone-entry rules can use track positions. It then publishes every alert to the sink, polls the auxiliary sensor once per frame and sends the frame to the output channel, followed by its alerts. A failed publish does not stop the pipeline: it is counted as `alerts failed` in the report, and the alert still goes to the output channel. Retrying failed alerts is #42. The sensor is polled after publishing, and a failed poll is counted as `aux failed` without stopping the pipeline, so a faulty sensor cannot delay or block fall alerts. For both kinds of failure, the report also prints the most recent error message. Auxiliary readings are counted and then discarded until `cc-alerts` exists.
+The alerts stage applies the alert rules to the frame's tracks and fall events, so zone-entry rules can use track positions. It then publishes every alert to the sink, polls the auxiliary sensor once per frame and sends the frame to the output channel, followed by its alerts. A failed publish does not stop the pipeline: it is counted as `alerts failed` in the report, and the alert still goes to the output channel. `spawn_real_stages` retries failed alerts through `cc-alerts` (#42). The sensor is polled after publishing, and a failed poll is counted as `aux failed` without stopping the pipeline, so a faulty sensor cannot delay or block fall alerts. For both kinds of failure, the report also prints the most recent error message. Auxiliary readings are counted and then discarded.
 
 ## Stage seam
 
@@ -66,9 +66,19 @@ half the scripted full body height. The space must include the floor at z = 0 an
 It is a fake for integration and a reference for comparisons. It must not be used
 to claim localisation accuracy because the positions come directly from the script.
 
+### Real stages
+
+```text
+cargo run -p cc-pipeline -- config/demo.example.toml [--frames N]
+```
+
+A `[real_stages]` table inside `[ground_truth]` replaces the scripted mapping with the real stages: `cc-dsp` on the simulated CSI, the `cc-mapping` `PlanarMapper`, the configured fall classifier and the `cc-alerts` rules. Its keys are `layout` (a `cc-sim` radio layout with one two-antenna receiver), `alerts` (the zones and retry policy), the optional `reflector_height_m` (default: the receiver's height), `alert_log` and `undelivered_log`. Paths resolve against the pipeline config. `spawn_real_stages` starts this pipeline. Alerts go to the alert log and, through a `RetryingSink`, to the given sink; alerts the sink never accepts go to the undelivered log.
+
+The estimated track has ID 1. Its z is the nearest scripted occupant's body height, because the planar mapper gives floor position only. The binary prints the mean and 95th-percentile floor distance to the scripted occupant. See [DEMO.md](DEMO.md) for the limits.
+
 ## Using the library
 
-Each `PipelineOutput::Frame` carries `ingested_at`, the `Instant` the source received it, so a consumer such as the dashboard can show `ingested_at.elapsed()` as the frame's true end-to-end latency.
+Each `PipelineOutput::Frame` carries `ingested_at`, the `Instant` the source received it, so a consumer such as the dashboard can show `ingested_at.elapsed()` as the frame's true end-to-end latency. It also carries `timings`, the time the frame spent in each stage, and `diagnostics`: the scripted tracks, the DSP motion energy and reflections, and whether the track height is mapped or scripted. An optional `IngestClock` passed to `spawn_real_stages` holds the ingest time of the frame being published, so a sink can measure alert latency.
 
 For a visual run, use `cargo run -p cc-viewer -- --pipeline config/ground-truth.example.toml`. The [viewer](VIEWER.md) starts the same `spawn_ground_truth` pipeline with its `SimulatedSource` set to `Pacing::RealTime`, so each capture is released at its capture time. The headless command keeps unpaced replay.
 

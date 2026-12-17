@@ -5,6 +5,8 @@ use std::{fs, io, path::Path, time::Duration};
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::{AlertRules, AlertRulesError, Zone, ZoneError};
+
 /// A bounded policy for retrying an alert the sink did not accept.
 ///
 /// The sink is tried up to `max_attempts` times in total, waiting `delay`
@@ -67,10 +69,12 @@ pub enum RetryPolicyError {
 }
 
 /// Settings for `cc-alerts` read from a local TOML file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AlertsConfig {
     /// How failed deliveries are retried.
     pub retry: RetryPolicy,
+    /// Floor-area trigger zones, in file order. Each ID is unique.
+    pub zones: Vec<Zone>,
 }
 
 /// A failure reading, parsing or validating the alerts configuration file.
@@ -85,6 +89,18 @@ pub enum AlertsConfigError {
     /// The `[retry]` table describes an unusable policy.
     #[error("invalid retry policy: {0}")]
     Retry(#[from] RetryPolicyError),
+    /// A `[[zones]]` entry describes an unusable zone.
+    #[error("invalid zone {id}: {source}")]
+    Zone {
+        /// The zone's ID from the file.
+        id: u64,
+        /// Why the zone was rejected.
+        #[source]
+        source: ZoneError,
+    },
+    /// The zones cannot be used together, for example two share an ID.
+    #[error("invalid zones: {0}")]
+    Rules(#[from] AlertRulesError),
 }
 
 #[derive(Deserialize, Default)]
@@ -92,6 +108,17 @@ pub enum AlertsConfigError {
 struct RawConfig {
     #[serde(default)]
     retry: RawRetry,
+    #[serde(default)]
+    zones: Vec<RawZone>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawZone {
+    id: u64,
+    name: String,
+    min: [f64; 2],
+    max: [f64; 2],
 }
 
 #[derive(Deserialize)]
@@ -122,7 +149,8 @@ impl AlertsConfig {
     }
 
     /// Parses and validates the configuration from TOML text. A missing
-    /// `[retry]` table or key takes its default.
+    /// `[retry]` table or key takes its default, and no `[[zones]]` means
+    /// no zones.
     ///
     /// # Errors
     ///
@@ -133,7 +161,31 @@ impl AlertsConfig {
             raw.retry.max_attempts,
             Duration::from_millis(raw.retry.delay_ms),
         )?;
-        Ok(Self { retry })
+        let zones = raw
+            .zones
+            .into_iter()
+            .map(|zone| {
+                Zone::new(zone.id, zone.name, zone.min, zone.max).map_err(|source| {
+                    AlertsConfigError::Zone {
+                        id: zone.id,
+                        source,
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // Build the rules once so duplicate IDs are reported at load time.
+        AlertRules::new(zones.clone())?;
+        Ok(Self { retry, zones })
+    }
+
+    /// Creates alert rules for the configured zones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AlertRulesError::DuplicateZoneId`] if two zones share an ID,
+    /// which only happens if `zones` was changed after loading.
+    pub fn rules(&self) -> Result<AlertRules, AlertRulesError> {
+        AlertRules::new(self.zones.clone())
     }
 }
 
@@ -179,6 +231,90 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../config/alerts.example.toml"
         );
-        assert_eq!(AlertsConfig::load(path).unwrap(), AlertsConfig::default());
+        let config = AlertsConfig::load(path).unwrap();
+        assert_eq!(config.retry, RetryPolicy::default());
+        let names: Vec<_> = config.zones.iter().map(Zone::name).collect();
+        assert_eq!(names, ["Doorway", "Bed"]);
+    }
+
+    const TWO_ZONES: &str = "[[zones]]\nid = 1\nname = \"Doorway\"\nmin = [0.0, 0.0]\nmax = [1.0, 1.5]\n\
+        [[zones]]\nid = 2\nname = \"Bed\"\nmin = [3.0, 1.5]\nmax = [4.5, 3.0]\n";
+
+    #[test]
+    fn reads_zones_in_file_order() {
+        let config = AlertsConfig::from_toml(TWO_ZONES).unwrap();
+        assert_eq!(config.zones.len(), 2);
+        let bed = &config.zones[1];
+        assert_eq!((bed.id(), bed.name()), (2, "Bed"));
+        assert_eq!((bed.min(), bed.max()), ([3.0, 1.5], [4.5, 3.0]));
+    }
+
+    #[test]
+    fn no_zones_is_valid() {
+        let config = AlertsConfig::from_toml("[retry]\nmax_attempts = 2\n").unwrap();
+        assert!(config.zones.is_empty());
+        let mut rules = config.rules().unwrap();
+        let track = cc_core::Track {
+            id: 1,
+            position: cc_core::Position {
+                x: 0.5,
+                y: 0.5,
+                z: None,
+            },
+            timestamp: 0,
+        };
+        assert!(rules.on_tracks(&[track]).is_empty());
+    }
+
+    #[test]
+    fn rejects_a_zone_with_no_size() {
+        let text = TWO_ZONES.replace("max = [1.0, 1.5]", "max = [0.0, 1.5]");
+        let err = AlertsConfig::from_toml(&text).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                AlertsConfigError::Zone {
+                    id: 1,
+                    source: ZoneError::Empty { axis: "x" }
+                }
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_zone_ids() {
+        let text = TWO_ZONES.replace("id = 2", "id = 1");
+        let err = AlertsConfig::from_toml(&text).unwrap_err();
+        assert!(matches!(
+            err,
+            AlertsConfigError::Rules(AlertRulesError::DuplicateZoneId { id: 1 })
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_zone_keys() {
+        let text = TWO_ZONES.replace("name = \"Bed\"", "name = \"Bed\"\nheight = 2.0");
+        assert!(matches!(
+            AlertsConfig::from_toml(&text),
+            Err(AlertsConfigError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn rules_raise_a_zone_entry_for_a_configured_zone() {
+        let mut rules = AlertsConfig::from_toml(TWO_ZONES).unwrap().rules().unwrap();
+        let track = cc_core::Track {
+            id: 1,
+            position: cc_core::Position {
+                x: 4.0,
+                y: 2.0,
+                z: None,
+            },
+            timestamp: 5,
+        };
+        let alerts = rules.on_tracks(&[track]);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].zone_id, Some(2));
     }
 }
