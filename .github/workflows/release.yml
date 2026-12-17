@@ -137,3 +137,62 @@ jobs:
           path: ${{ steps.package.outputs.archive }}
           retention-days: 14
           if-no-files-found: error
+
+  release:
+    needs: [plan, build]
+    if: needs.plan.outputs.kind != 'none'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: connected-care-*
+          path: dist
+          merge-multiple: true
+
+      - run: cd dist && sha256sum connected-care-* | tee SHA256SUMS
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+
+      - name: Write release notes
+        env:
+          TAG: ${{ needs.plan.outputs.name }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$SHA^" 2>/dev/null || true)
+          git cliff --tag "$TAG" --strip header ${prev:+"$prev..$SHA"} >notes.md
+          cat >>notes.md <<EOF
+
+          This is a pre-release of a research demonstrator, not a finished product. The apps are unsigned: see [Download and run](https://github.com/$REPO/blob/main/README.md#download-and-run) for how to open them, and check your download against \`SHA256SUMS\`.
+          EOF
+          cat notes.md
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          KIND: ${{ needs.plan.outputs.kind }}
+          TAG: ${{ needs.plan.outputs.name }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          # A labelled merge has no tag yet. Creating it through the API fails
+          # if the tag exists, so two merges cannot take the same number; rerun
+          # the losing run to give it the next one.
+          if [ "$EVENT" = pull_request ]; then
+            gh api "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" >/dev/null
+          fi
+          # Pre-releases are published at once and never shown as "Latest".
+          # A final release is a draft until a lead checks and publishes it.
+          if [ "$KIND" = final ]; then flags=--draft; else flags=--prerelease; fi
+          gh release create "$TAG" dist/connected-care-* dist/SHA256SUMS \
+            --repo "$REPO" --verify-tag --title "$TAG" --notes-file notes.md $flags
